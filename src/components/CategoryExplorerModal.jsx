@@ -1,6 +1,6 @@
 import React from 'react';
 import { X, Utensils, Check, ChevronRight } from 'lucide-react';
-import { CATEGORIES, MENU_ITEMS } from '../data/tajData';
+import { CATEGORIES, MENU_ITEMS, r2Media } from '../data/tajData';
 
 export function CategoryExplorerModal({
   open,
@@ -15,7 +15,7 @@ export function CategoryExplorerModal({
       id: null,
       label: 'All Dishes',
       subtitle: 'Complete SMM Taj bowls, grills, biryani & sweets',
-      image: '/images/hero-taj.jpg',
+      image: r2Media('menu/hero-taj.jpg'),
       count: MENU_ITEMS.length,
     },
     ...CATEGORIES.map((cat) => ({

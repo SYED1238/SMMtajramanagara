@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ChevronRight, ChevronDown, ChevronUp, Check } from 'lucide-react';
-import { CATEGORIES } from '../data/tajData';
+import { CATEGORIES, r2Media } from '../data/tajData';
 
 export function CategoryStrip({
   activeCategory,
@@ -10,7 +10,7 @@ export function CategoryStrip({
   const [expanded, setExpanded] = useState(false);
 
   const entries = [
-    { id: null, label: 'All', image: '/images/hero-taj.jpg', tint: '#F4EAE6' },
+    { id: null, label: 'All', image: r2Media('menu/hero-taj.jpg'), tint: '#F4EAE6' },
     ...CATEGORIES,
   ];
 

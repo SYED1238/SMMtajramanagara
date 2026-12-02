@@ -1,3 +1,10 @@
+const R2_BASE = (
+  import.meta.env.VITE_R2_PUBLIC_URL ||
+  'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev'
+).replace(/\/+$/, '');
+
+export const r2Media = (key) => `${R2_BASE}/${key.replace(/^\/+/, '')}`;
+
 export const STORE_BRANCHES = [
   {
     id: 'branch-station',
@@ -41,7 +48,7 @@ export const HERO_SLIDES = [
     line3: 'Anytime.',
     subtitle: 'Handcrafted royal bowls, charcoal grills & fresh harvest plates — warm, balanced, and always ready when you are.',
     featuredItemId: 'taj-royal-shahi-bowl',
-    image: '/images/hero-taj.jpg',
+    image: r2Media('menu/hero-taj.jpg'),
     badgeLeft: '4.9 ★ Loved',
     badgeRight: '18 Min',
     statPrice: '₹349',
@@ -55,7 +62,7 @@ export const HERO_SLIDES = [
     line3: 'Bowls.',
     subtitle: 'Charred paneer, saffron quinoa, herb dressings & live tandoor specials prepared fresh to order.',
     featuredItemId: 'harvest-herb-paneer-bowl',
-    image: '/images/bowl-harvest.jpg',
+    image: r2Media('menu/bowl-harvest.jpg'),
     badgeLeft: '36g Protein',
     badgeRight: '15 Min',
     statPrice: '₹289',
@@ -69,7 +76,7 @@ export const HERO_SLIDES = [
     line3: 'To Share.',
     subtitle: 'Succulent charcoal-kissed cuts, warm saffron rice, blistered tomatoes & house mint-garlic drizzle.',
     featuredItemId: 'charcoal-tikka-platter',
-    image: '/images/grill-platter.jpg',
+    image: r2Media('menu/grill-platter.jpg'),
     badgeLeft: "Chef's Cut",
     badgeRight: '22 Min',
     statPrice: '₹399',
@@ -81,49 +88,49 @@ export const CATEGORIES = [
     id: 'royal-bowls',
     label: 'Royal Bowls',
     subtitle: 'Balanced saffron & grain chef bowls',
-    image: '/images/hero-taj.jpg',
+    image: r2Media('menu/hero-taj.jpg'),
     tint: '#F4EAE6',
   },
   {
     id: 'fresh-harvest',
     label: 'Fresh Bowls',
     subtitle: 'Crisp garden greens & warm proteins',
-    image: '/images/bowl-harvest.jpg',
+    image: r2Media('menu/bowl-harvest.jpg'),
     tint: '#E8F1EC',
   },
   {
     id: 'charcoal-grill',
     label: 'Grills',
     subtitle: 'Live charcoal skewers & platters',
-    image: '/images/grill-platter.jpg',
+    image: r2Media('menu/grill-platter.jpg'),
     tint: '#F8EDE4',
   },
   {
     id: 'dum-biryani',
     label: 'Dum Biryani',
     subtitle: 'Slow-steamed aged basmati pots',
-    image: '/images/nizami-biryani.jpg',
+    image: r2Media('menu/nizami-biryani.jpg'),
     tint: '#F5ECE2',
   },
   {
     id: 'artisan-wraps',
     label: 'Wraps & Naan',
     subtitle: 'Tandoor melts & folded flatbreads',
-    image: '/images/wrap-melt.jpg',
+    image: r2Media('menu/wrap-melt.jpg'),
     tint: '#F4EDE9',
   },
   {
     id: 'desserts',
     label: 'Desserts',
     subtitle: 'Saffron tres leches & rose sweets',
-    image: '/images/dessert-saffron.jpg',
+    image: r2Media('menu/dessert-saffron.jpg'),
     tint: '#FAEEEA',
   },
   {
     id: 'coolers',
     label: 'Coolers',
     subtitle: 'Craft shikanji & cardamom lassi',
-    image: '/images/cooler-drinks.jpg',
+    image: r2Media('menu/cooler-drinks.jpg'),
     tint: '#EAF3EE',
   },
 ];
@@ -146,7 +153,7 @@ export const MENU_ITEMS = [
     dietary: 'Non-Veg',
     rating: '4.9',
     tint: '#F5EAE7',
-    image: '/images/hero-taj.jpg',
+    image: r2Media('menu/hero-taj.jpg'),
     portions: [
       { id: 'regular', label: 'Regular Chef Bowl', delta: 0 },
       { id: 'royal', label: 'Royal Double Protein', delta: 110 },
@@ -182,7 +189,7 @@ export const MENU_ITEMS = [
     dietary: 'Veg',
     rating: '4.9',
     tint: '#EAF2EE',
-    image: '/images/bowl-harvest.jpg',
+    image: r2Media('menu/bowl-harvest.jpg'),
     portions: [
       { id: 'regular', label: 'Single Harvest Bowl', delta: 0 },
       { id: 'protein-plus', label: 'Extra Paneer + Quinoa', delta: 85 },
@@ -217,7 +224,7 @@ export const MENU_ITEMS = [
     dietary: 'Non-Veg',
     rating: '4.8',
     tint: '#F8EDE4',
-    image: '/images/grill-platter.jpg',
+    image: r2Media('menu/grill-platter.jpg'),
     portions: [
       { id: 'solo', label: 'Solo Grill Plate', delta: 0 },
       { id: 'feast', label: 'Double Skewer Feast', delta: 150 },
@@ -251,7 +258,7 @@ export const MENU_ITEMS = [
     dietary: 'Non-Veg',
     rating: '5.0',
     tint: '#F4EAE2',
-    image: '/images/nizami-biryani.jpg',
+    image: r2Media('menu/nizami-biryani.jpg'),
     portions: [
       { id: 'handi', label: 'Signature Clay Handi', delta: 0 },
       { id: 'family', label: 'Royal Family Pot (Serves 2)', delta: 290 },
@@ -285,7 +292,7 @@ export const MENU_ITEMS = [
     dietary: 'Veg',
     rating: '4.8',
     tint: '#EBF3EE',
-    image: '/images/bowl-harvest.jpg',
+    image: r2Media('menu/bowl-harvest.jpg'),
     portions: [
       { id: 'regular', label: 'Regular Fresh Bowl', delta: 0 },
       { id: 'with-chicken', label: 'Add Herb Grilled Chicken', delta: 85 },
@@ -319,7 +326,7 @@ export const MENU_ITEMS = [
     dietary: 'Non-Veg',
     rating: '4.8',
     tint: '#F5EDE9',
-    image: '/images/wrap-melt.jpg',
+    image: r2Media('menu/wrap-melt.jpg'),
     portions: [
       { id: 'single', label: 'Single Folded Wrap', delta: 0 },
       { id: 'combo', label: 'Wrap + Rose Cooler Combo', delta: 95 },
@@ -352,7 +359,7 @@ export const MENU_ITEMS = [
     dietary: 'Non-Veg',
     rating: '4.9',
     tint: '#F3EAE6',
-    image: '/images/hero-taj.jpg',
+    image: r2Media('menu/hero-taj.jpg'),
     portions: [
       { id: 'regular', label: 'Regular Bowl', delta: 0 },
       { id: 'large', label: 'Feast Bowl', delta: 100 },
@@ -385,7 +392,7 @@ export const MENU_ITEMS = [
     dietary: 'Veg',
     rating: '4.8',
     tint: '#F7EEE6',
-    image: '/images/grill-platter.jpg',
+    image: r2Media('menu/grill-platter.jpg'),
     portions: [
       { id: 'solo', label: 'Solo Grill Plate', delta: 0 },
       { id: 'duo', label: 'Sharing Platter', delta: 130 },
@@ -417,7 +424,7 @@ export const MENU_ITEMS = [
     dietary: 'Veg',
     rating: '5.0',
     tint: '#FAEEEA',
-    image: '/images/dessert-saffron.jpg',
+    image: r2Media('menu/dessert-saffron.jpg'),
     portions: [
       { id: 'slice', label: 'Individual Royal Tin', delta: 0 },
       { id: 'box-2', label: 'Celebration Duo Box', delta: 190 },
@@ -449,7 +456,7 @@ export const MENU_ITEMS = [
     dietary: 'Veg',
     rating: '4.9',
     tint: '#EAF3EE',
-    image: '/images/cooler-drinks.jpg',
+    image: r2Media('menu/cooler-drinks.jpg'),
     portions: [
       { id: 'glass', label: 'Chilled 350ml Bottle', delta: 0 },
       { id: 'duo', label: 'Couple Cooler Pack (2x)', delta: 110 },

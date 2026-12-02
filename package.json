@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint src",
+    "r2:upload": "node scripts/upload-r2.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
