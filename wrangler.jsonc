@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "smm-taj",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "html_handling": "auto-trailing-slash"
+  },
+  "r2_buckets": [
+    {
+      "binding": "R2_BUCKET",
+      "bucket_name": "smm-taj-media"
+    }
+  ],
+  "vars": {
+    "VITE_R2_PUBLIC_URL": "https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev"
+  }
+}
