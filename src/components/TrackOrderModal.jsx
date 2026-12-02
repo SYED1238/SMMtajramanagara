@@ -1,0 +1,211 @@
+import React, { useState } from 'react';
+import { X, Clock, ArrowRight, PhoneCall, MessageCircle, ShoppingBag } from 'lucide-react';
+import { ORDER_TRACK_STAGES } from '../data/tajData';
+
+export function TrackOrderModal({
+  open,
+  orders,
+  onClose,
+  onViewMyOrders,
+  onBrowseMenu,
+}) {
+  const activeOrders = orders.filter((o) => o.status !== 'Delivered');
+  const [selectedId, setSelectedId] = useState(null);
+
+  if (!open) return null;
+
+  const currentOrder =
+    activeOrders.find((o) => o.id === selectedId) || activeOrders[0] || null;
+  const stageIdx = currentOrder ? currentOrder.stageIndex : 0;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      onClick={onClose}
+    >
+      <div
+        className="w-full md:max-w-[540px] max-h-[86dvh] bg-[var(--taj-bg)] rounded-t-[28px] md:rounded-[28px] overflow-hidden flex flex-col shadow-2xl animate-sheet-up"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-[var(--taj-border)] flex items-center justify-between bg-[var(--taj-surface)]">
+          <div>
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--taj-coral)]">
+              Live Kitchen &amp; Rider Status
+            </span>
+            <h3 className="text-[18px] font-extrabold text-[var(--taj-ink)]">
+              Track Your Order
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close tracker"
+            className="w-9 h-9 rounded-full taj-pill flex items-center justify-center text-[var(--taj-ink)] cursor-pointer"
+          >
+            <X className="w-4 h-4 stroke-[2.4]" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto no-scrollbar p-5 space-y-4">
+          {!currentOrder ? (
+            <div className="taj-surface rounded-[22px] p-6 text-center space-y-3">
+              <div className="text-[34px]">🛵</div>
+              <h4 className="text-[16px] font-extrabold text-[var(--taj-ink)]">
+                No Active Orders Right Now
+              </h4>
+              <p className="text-[12px] text-[var(--taj-ink-muted)]">
+                Once you place an order, follow all 5 live SMM Taj kitchen &amp; delivery steps here.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onBrowseMenu();
+                }}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[var(--taj-pine)] text-white text-[12px] font-bold cursor-pointer"
+              >
+                <span>Order Fresh Bowls</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <>
+              {activeOrders.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                  {activeOrders.map((ord) => (
+                    <button
+                      key={ord.id}
+                      type="button"
+                      onClick={() => setSelectedId(ord.id)}
+                      className={`px-3 py-1.5 rounded-full text-[11px] font-extrabold whitespace-nowrap cursor-pointer ${
+                        ord.id === currentOrder.id
+                          ? 'bg-[var(--taj-pine)] text-white'
+                          : 'taj-pill text-[var(--taj-ink-muted)]'
+                      }`}
+                    >
+                      #{ord.id} • {ord.status}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Savera 5-Step Progress Timeline */}
+              <div className="taj-surface rounded-[22px] p-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10.5px] font-extrabold text-[var(--taj-coral)] uppercase">
+                      #{currentOrder.id}
+                    </span>
+                    <h4 className="text-[16px] font-extrabold text-[var(--taj-ink)]">
+                      {ORDER_TRACK_STAGES[stageIdx]?.label || currentOrder.status}
+                    </h4>
+                  </div>
+                  <div className="px-3 py-1.5 rounded-full bg-[var(--taj-coral-soft)] text-[var(--taj-ink)] text-[11.5px] font-extrabold inline-flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
+                    <span>{currentOrder.eta || '16–22 mins'}</span>
+                  </div>
+                </div>
+
+                <div className="relative pt-1">
+                  <div className="absolute top-[19px] left-[10%] right-[10%] h-1 bg-[var(--taj-surface-soft)] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[var(--taj-pine)] transition-all duration-500"
+                      style={{ width: `${(stageIdx / 4) * 100}%` }}
+                    />
+                  </div>
+                  <div className="relative grid grid-cols-5 gap-1">
+                    {ORDER_TRACK_STAGES.map((st, idx) => {
+                      const done = idx <= stageIdx;
+                      const current = idx === stageIdx;
+                      return (
+                        <div key={st.key} className="flex flex-col items-center text-center">
+                          <div
+                            className={`w-9 h-9 rounded-full flex items-center justify-center text-[13px] border-2 transition ${
+                              current
+                                ? 'bg-[var(--taj-coral)] text-[var(--taj-plum-deep)] border-white ring-4 ring-[var(--taj-coral)]/25 scale-105 font-extrabold'
+                                : done
+                                ? 'bg-[var(--taj-pine)] text-white border-white font-bold'
+                                : 'bg-[var(--taj-bg)] text-[var(--taj-ink-muted)] border-[var(--taj-border)]'
+                            }`}
+                          >
+                            {st.icon}
+                          </div>
+                          <span
+                            className={`text-[9.5px] mt-1.5 leading-tight ${
+                              done ? 'font-extrabold text-[var(--taj-ink)]' : 'font-medium text-[var(--taj-ink-muted)]'
+                            }`}
+                          >
+                            {st.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="taj-surface rounded-[18px] p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)]">
+                    Order Summary
+                  </span>
+                  <span className="text-[13.5px] font-black text-[var(--taj-ink)] tabular-nums">
+                    ₹{currentOrder.total.toFixed(0)}
+                  </span>
+                </div>
+                <p className="text-[12px] text-[var(--taj-ink)] font-semibold leading-relaxed">
+                  {currentOrder.items.join(' • ')}
+                </p>
+                {currentOrder.rider && (
+                  <p className="text-[11px] text-[var(--taj-ink-muted)]">
+                    Assigned Rider: <strong className="text-[var(--taj-ink)]">{currentOrder.rider}</strong>
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <a
+                  href="tel:+919876543210"
+                  className="taj-pill rounded-2xl p-2.5 flex items-center justify-center gap-2 text-[12px] font-bold text-[var(--taj-ink)]"
+                >
+                  <PhoneCall className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
+                  <span>Call Kitchen</span>
+                </a>
+                <a
+                  href="https://wa.me/919876543210"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="taj-pill rounded-2xl p-2.5 flex items-center justify-center gap-2 text-[12px] font-bold text-[#15803D]"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp Help</span>
+                </a>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="px-5 py-3.5 bg-[var(--taj-surface)] border-t border-[var(--taj-border)] flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onViewMyOrders();
+            }}
+            className="inline-flex items-center gap-1.5 text-[12px] font-extrabold text-[var(--taj-pine)] cursor-pointer"
+          >
+            <ShoppingBag className="w-3.5 h-3.5" />
+            <span>View Order History</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-full bg-[var(--taj-pine)] text-white text-[11.5px] font-bold cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

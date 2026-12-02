@@ -1,0 +1,164 @@
+import React, { useState } from 'react';
+import { X, RotateCcw, Bike, ShoppingBag } from 'lucide-react';
+
+export function MyOrdersModal({
+  open,
+  orders,
+  onClose,
+  onReorder,
+  onTrackOrder,
+  onExploreMenu,
+}) {
+  const [filter, setFilter] = useState('all');
+
+  if (!open) return null;
+
+  const activeCount = orders.filter((o) => o.status !== 'Delivered').length;
+  const deliveredCount = orders.filter((o) => o.status === 'Delivered').length;
+
+  const filtered = orders.filter((o) => {
+    if (filter === 'active') return o.status !== 'Delivered';
+    if (filter === 'delivered') return o.status === 'Delivered';
+    return true;
+  });
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      onClick={onClose}
+    >
+      <div
+        className="w-full md:max-w-[540px] max-h-[86dvh] bg-[var(--taj-bg)] rounded-t-[28px] md:rounded-[28px] overflow-hidden flex flex-col shadow-2xl animate-sheet-up"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 bg-[var(--taj-surface)] border-b border-[var(--taj-border)] flex items-start justify-between">
+          <div className="flex items-center gap-3">
+            <span className="w-10 h-10 rounded-2xl bg-[var(--taj-coral-soft)] flex items-center justify-center text-[19px]">
+              🛍️
+            </span>
+            <div>
+              <h3 className="text-[18px] font-extrabold text-[var(--taj-ink)] leading-tight">
+                My Orders
+              </h3>
+              <p className="text-[11px] text-[var(--taj-ink-muted)]">
+                Active deliveries, past bowls &amp; receipts
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close My Orders"
+            className="w-8 h-8 rounded-full taj-pill flex items-center justify-center text-[var(--taj-ink)] cursor-pointer"
+          >
+            <X className="w-4 h-4 stroke-[2.4]" />
+          </button>
+        </div>
+
+        <div className="px-5 pt-3 pb-2 flex items-center gap-2 overflow-x-auto no-scrollbar">
+          {[
+            { id: 'all', label: `All (${orders.length})` },
+            { id: 'active', label: `🛵 Active (${activeCount})` },
+            { id: 'delivered', label: `✅ Delivered (${deliveredCount})` },
+          ].map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`px-3.5 py-1.5 rounded-full text-[11.5px] font-bold whitespace-nowrap transition cursor-pointer ${
+                  active
+                    ? 'bg-[var(--taj-pine)] text-white shadow-sm'
+                    : 'taj-pill text-[var(--taj-ink-muted)]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex-1 overflow-y-auto no-scrollbar p-5 pt-2 space-y-3">
+          {filtered.length === 0 ? (
+            <div className="taj-surface rounded-[22px] p-6 text-center space-y-2.5">
+              <ShoppingBag className="w-9 h-9 text-[var(--taj-coral)] mx-auto" />
+              <h4 className="text-[15px] font-extrabold text-[var(--taj-ink)]">
+                No Orders Found
+              </h4>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onExploreMenu();
+                }}
+                className="px-5 py-2 rounded-full bg-[var(--taj-pine)] text-white text-[12px] font-bold cursor-pointer"
+              >
+                Explore Menu
+              </button>
+            </div>
+          ) : (
+            filtered.map((ord) => {
+              const isLive = ord.status !== 'Delivered';
+              return (
+                <div key={ord.id} className="taj-surface rounded-[20px] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-[12px] font-extrabold text-[var(--taj-ink)]">
+                        #{ord.id}
+                      </span>
+                      <p className="text-[10.5px] text-[var(--taj-ink-muted)]">{ord.date}</p>
+                    </div>
+                    <span
+                      className={`text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-full ${
+                        isLive
+                          ? 'bg-[var(--taj-coral-soft)] text-[var(--taj-plum)]'
+                          : 'bg-[#ECFDF5] text-[#15803D]'
+                      }`}
+                    >
+                      {ord.status}
+                    </span>
+                  </div>
+                  <p className="text-[12px] font-semibold text-[var(--taj-ink)]">
+                    {ord.items.join(' • ')}
+                  </p>
+                  <div className="pt-2 border-t border-[var(--taj-border)] flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-black text-[var(--taj-ink)] tabular-nums">
+                      ₹{ord.total.toFixed(0)}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {isLive && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onTrackOrder();
+                          }}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--taj-plum)] text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          <Bike className="w-3 h-3" />
+                          <span>Track Live</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onReorder(ord);
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--taj-pine)] text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reorder</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
