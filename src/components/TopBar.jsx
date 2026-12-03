@@ -400,7 +400,7 @@ export function TopBar({
           <div className="absolute right-3 md:right-6 top-1 w-[278px] rounded-2xl taj-surface p-3 z-50 animate-pop-in">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink)]">
-                SMM Taj Live Updates
+                SMM Taj Imperia Live Updates
               </span>
               <button
                 type="button"

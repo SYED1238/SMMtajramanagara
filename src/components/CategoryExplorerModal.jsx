@@ -14,7 +14,7 @@ export function CategoryExplorerModal({
     {
       id: null,
       label: 'All Dishes',
-      subtitle: 'Complete SMM Taj bowls, grills, biryani & sweets',
+      subtitle: 'Complete SMM Taj Imperia bowls, grills, biryani & sweets',
       image: r2Media('menu/hero-taj.jpg'),
       count: MENU_ITEMS.length,
     },

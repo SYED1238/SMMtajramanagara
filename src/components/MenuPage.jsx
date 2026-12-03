@@ -77,7 +77,7 @@ export function MenuPage({
             </span>
           </div>
           <span className="text-[10.5px] md:text-[11px] font-extrabold text-[var(--taj-ink)] leading-[1.1] pr-1">
-            SMM Taj
+            SMM Taj Imperia
             <br />
             Kitchen
           </span>

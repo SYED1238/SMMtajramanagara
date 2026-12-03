@@ -54,7 +54,7 @@ export function TrackOrderModal({
                 No Active Orders Right Now
               </h4>
               <p className="text-[12px] text-[var(--taj-ink-muted)]">
-                Once you place an order, follow all 5 live SMM Taj kitchen &amp; delivery steps here.
+                Once you place an order, follow all 5 live SMM Taj Imperia kitchen &amp; delivery steps here.
               </p>
               <button
                 type="button"

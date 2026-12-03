@@ -8,7 +8,7 @@ export function BrandLogo({ addressLabel, mapUrl }) {
       <span className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-[#2B0E1A] border border-[#D4AA5E]/55 shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
         <img
           src={r2Media('menu/taj-logo.png')}
-          alt="SMM Taj Restaurant Logo"
+          alt="SMM Taj Imperia Logo"
           className="w-full h-full object-contain"
           loading="eager"
           decoding="async"
@@ -17,11 +17,11 @@ export function BrandLogo({ addressLabel, mapUrl }) {
 
       <div className="flex flex-col leading-none shrink-0">
         <div className="flex items-baseline gap-1">
-          <span className="text-[15px] md:text-[17px] font-extrabold tracking-tight text-[var(--taj-ink)] whitespace-nowrap">
+          <span className="text-[13.5px] sm:text-[15px] lg:text-[17px] font-extrabold tracking-tight text-[var(--taj-ink)] whitespace-nowrap">
             SMM
           </span>
-          <span className="font-editorial italic font-bold text-[17px] md:text-[19px] text-[var(--taj-coral)] whitespace-nowrap">
-            Taj
+          <span className="font-editorial italic font-bold text-[15px] sm:text-[17px] lg:text-[18.5px] text-[var(--taj-coral)] whitespace-nowrap">
+            Taj Imperia
           </span>
         </div>
 

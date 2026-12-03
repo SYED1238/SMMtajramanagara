@@ -9,7 +9,7 @@ export function StoreFooter({ selectedBranch, statusMode, openTime, closeTime, o
           <div className="flex items-center gap-2">
             <span className="text-[17px] font-extrabold text-[var(--taj-ink)]">SMM</span>
             <span className="font-editorial italic font-bold text-[19px] text-[var(--taj-coral)]">
-              Taj
+              Taj Imperia
             </span>
             <span className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--taj-coral-soft)] text-[10px] font-extrabold text-[var(--taj-ink)]">
               <Sparkles className="w-3 h-3 text-[var(--taj-coral)]" />

@@ -93,7 +93,7 @@ export function CartPage({
               Order Confirmed • #{orderNumber}
             </span>
             <h2 className="text-[20px] font-extrabold text-[var(--taj-ink)] mt-1">
-              SMM Taj Kitchen Has Your Order!
+              SMM Taj Imperia Kitchen Has Your Order!
             </h2>
             <p className="text-[12px] text-[var(--taj-ink-muted)] mt-1">
               Preparing fresh at {selectedBranch.branch}. Arriving in{' '}
@@ -169,7 +169,7 @@ export function CartPage({
             <Flame className="w-7 h-7" />
           </div>
           <h2 className="text-[18px] font-extrabold text-[var(--taj-ink)]">
-            Your SMM Taj Basket Is Empty
+            Your SMM Taj Imperia Basket Is Empty
           </h2>
           <p className="text-[12px] text-[var(--taj-ink-muted)] leading-relaxed">
             Explore our Royal Shahi Bowls, Harvest Paneer Quinoa, Charcoal Platters &amp; Saffron Tres Leches.

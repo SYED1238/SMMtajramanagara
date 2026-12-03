@@ -9,7 +9,7 @@ export const STORE_BRANCHES = [
   {
     id: 'branch-station',
     label: 'Station Road, Central Square',
-    branch: 'SMM Taj • Flagship Kitchen',
+    branch: 'SMM Taj Imperia • Flagship Kitchen',
     eta: '18–25 mins',
     distance: '1.4 km away',
     mapUrl: 'https://www.google.com/maps/search/?api=1&query=Station+Road+Central+Square',
@@ -17,7 +17,7 @@ export const STORE_BRANCHES = [
   {
     id: 'branch-palace',
     label: 'Taj Residency, Lakefront Enclave',
-    branch: 'SMM Taj • Lakefront Grill',
+    branch: 'SMM Taj Imperia • Lakefront Grill',
     eta: '24–30 mins',
     distance: '3.2 km away',
     mapUrl: 'https://www.google.com/maps/search/?api=1&query=Lakefront+Enclave',
@@ -25,7 +25,7 @@ export const STORE_BRANCHES = [
   {
     id: 'branch-highstreet',
     label: 'Heritage Arcade, Ring Road',
-    branch: 'SMM Taj • Express Counter',
+    branch: 'SMM Taj Imperia • Express Counter',
     eta: '15–20 mins',
     distance: '2.1 km away',
     mapUrl: 'https://www.google.com/maps/search/?api=1&query=Heritage+Arcade',
@@ -41,7 +41,7 @@ export const HERO_METRICS = [
 export const HERO_SLIDES = [
   {
     id: 'royal-shahi-bowl',
-    eyebrow: 'SMM Taj Signature Kitchen',
+    eyebrow: 'SMM Taj Imperia Signature Kitchen',
     line1: 'Royal',
     italicWord: 'Meals',
     line2: 'In Your Mobile',
@@ -524,7 +524,7 @@ export const PROMO_CODES = [
   {
     code: 'TAJ15',
     title: '15% Off Royal Bowls & Platters',
-    desc: 'Save 15% on orders above ₹299 across all SMM Taj kitchens.',
+    desc: 'Save 15% on orders above ₹299 across all SMM Taj Imperia kitchens.',
     badge: '15% OFF',
   },
   {

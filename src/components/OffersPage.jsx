@@ -24,7 +24,7 @@ export function OffersPage({ points, onBrowseMenu }) {
             You Have <span className="font-editorial italic text-[var(--taj-coral)]">{points} Pts</span>
           </h2>
           <p className="text-[12px] text-white/80 mt-1">
-            Earn points on every bowl &amp; platter ordered directly from SMM Taj.
+            Earn points on every bowl &amp; platter ordered directly from SMM Taj Imperia.
           </p>
         </div>
 

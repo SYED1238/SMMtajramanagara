@@ -113,7 +113,7 @@ export function ProfilePage({
             </button>
             <div>
               <h3 className="text-[18px] font-extrabold text-[var(--taj-ink)] leading-tight">
-                Welcome to SMM Taj 👋
+                Welcome to SMM Taj Imperia 👋
               </h3>
               <p className="text-[12.5px] font-semibold text-[var(--taj-ink-muted)]">
                 Good food, good mood
@@ -192,7 +192,7 @@ export function ProfilePage({
 
         <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[var(--taj-ink-muted)] pt-1">
           <Lock className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
-          <span>Encrypted &amp; Secured by SMM Taj</span>
+          <span>Encrypted &amp; Secured by SMM Taj Imperia</span>
         </div>
       </div>
     );
@@ -728,7 +728,7 @@ export function ProfilePage({
                       Help &amp; Support
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
-                      Call or WhatsApp SMM Taj directly
+                      Call or WhatsApp SMM Taj Imperia directly
                     </p>
                   </div>
                   {openSection === 'support' ? (
@@ -792,7 +792,7 @@ export function ProfilePage({
                   </span>
                   <div className="flex-1 min-w-0">
                     <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">
-                      About SMM Taj
+                      About SMM Taj Imperia
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
                       Kitchen hours, freshness &amp; quality standards
@@ -808,7 +808,7 @@ export function ProfilePage({
                 {openSection === 'about' && (
                   <div className="px-4 py-3 bg-[var(--taj-bg)]/60 text-[11.5px] text-[var(--taj-ink-muted)] space-y-1.5 animate-pop-in">
                     <p className="font-bold text-[var(--taj-ink)]">
-                      SMM Taj — Royal Bowls, Charcoal Grills &amp; Fresh Plates
+                      SMM Taj Imperia — Royal Bowls, Charcoal Grills &amp; Fresh Plates
                     </p>
                     <p>
                       Every bowl and platter is prepared fresh to order with saffron basmati, charcoal-seared proteins, and stone-ground herb emulsions.
@@ -838,7 +838,7 @@ export function ProfilePage({
             </span>
             <span className="inline-flex items-center gap-1">
               <Lock className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
-              Secured by SMM Taj
+              Secured by SMM Taj Imperia
             </span>
           </div>
         </div>
