@@ -16,10 +16,22 @@ export function StoreFooter({ selectedBranch, statusMode, openTime, closeTime, o
               {statusMode === 'open' ? 'Open Now' : statusMode === 'rush' ? 'High Rush' : 'Closed'}
             </span>
           </div>
-          <p className="text-[11.5px] text-[var(--taj-ink-muted)] flex items-center gap-1.5">
-            <MapPin className="w-3.5 h-3.5 text-[var(--taj-coral)] shrink-0" />
-            <span>{selectedBranch.label}</span>
-          </p>
+          {selectedBranch.mapUrl ? (
+            <a
+              href={selectedBranch.mapUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[11.5px] text-[var(--taj-ink-muted)] hover:text-[var(--taj-pine)] flex items-center gap-1.5 transition"
+            >
+              <MapPin className="w-3.5 h-3.5 text-[var(--taj-coral)] shrink-0" />
+              <span>{selectedBranch.fullAddress || selectedBranch.label}</span>
+            </a>
+          ) : (
+            <p className="text-[11.5px] text-[var(--taj-ink-muted)] flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-[var(--taj-coral)] shrink-0" />
+              <span>{selectedBranch.fullAddress || selectedBranch.label}</span>
+            </p>
+          )}
           <p className="text-[11px] text-[var(--taj-ink-muted)] flex items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 text-[var(--taj-pine)] shrink-0" />
             <span>

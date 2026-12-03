@@ -741,7 +741,7 @@ export function ProfilePage({
                 {openSection === 'support' && (
                   <div className="px-3.5 py-3 bg-[var(--taj-bg)]/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5 animate-pop-in">
                     <a
-                      href="https://wa.me/919876543210"
+                      href="https://wa.me/917829742661"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-2.5 rounded-2xl bg-[var(--taj-surface)] border border-[#16A34A]/25 flex items-center justify-between"
@@ -752,7 +752,7 @@ export function ProfilePage({
                         </span>
                         <div>
                           <p className="text-[11.5px] font-extrabold text-[var(--taj-ink)]">WhatsApp</p>
-                          <p className="text-[10px] text-[var(--taj-ink-muted)]">+91 98765 43210</p>
+                          <p className="text-[10px] text-[var(--taj-ink-muted)]">+91 78297 42661</p>
                         </div>
                       </div>
                       <span className="px-2.5 py-1 rounded-full bg-[#15803D] text-white text-[10px] font-bold">
@@ -761,7 +761,7 @@ export function ProfilePage({
                     </a>
 
                     <a
-                      href="tel:+919876543210"
+                      href="tel:+917829742661"
                       className="p-2.5 rounded-2xl bg-[var(--taj-surface)] border border-[var(--taj-border)] flex items-center justify-between"
                     >
                       <div className="flex items-center gap-2.5">
@@ -770,7 +770,7 @@ export function ProfilePage({
                         </span>
                         <div>
                           <p className="text-[11.5px] font-extrabold text-[var(--taj-ink)]">Call Kitchen</p>
-                          <p className="text-[10px] text-[var(--taj-ink-muted)]">+91 98765 43210</p>
+                          <p className="text-[10px] text-[var(--taj-ink-muted)]">+91 78297 42661</p>
                         </div>
                       </div>
                       <span className="px-2.5 py-1 rounded-full bg-[var(--taj-pine)] text-white text-[10px] font-bold">

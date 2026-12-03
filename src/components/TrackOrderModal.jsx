@@ -165,14 +165,14 @@ export function TrackOrderModal({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <a
-                  href="tel:+919876543210"
+                  href="tel:+917829742661"
                   className="taj-pill rounded-2xl p-2.5 flex items-center justify-center gap-2 text-[12px] font-bold text-[var(--taj-ink)]"
                 >
                   <PhoneCall className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
                   <span>Call Kitchen</span>
                 </a>
                 <a
-                  href="https://wa.me/919876543210"
+                  href="https://wa.me/917829742661"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="taj-pill rounded-2xl p-2.5 flex items-center justify-center gap-2 text-[12px] font-bold text-[#15803D]"

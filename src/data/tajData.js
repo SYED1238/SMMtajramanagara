@@ -7,28 +7,13 @@ export const r2Media = (key) => `${R2_BASE}/${key.replace(/^\/+/, '')}`;
 
 export const STORE_BRANCHES = [
   {
-    id: 'branch-station',
-    label: 'Station Road, Central Square',
-    branch: 'SMM Taj Imperia • Flagship Kitchen',
-    eta: '18–25 mins',
-    distance: '1.4 km away',
-    mapUrl: 'https://www.google.com/maps/search/?api=1&query=Station+Road+Central+Square',
-  },
-  {
-    id: 'branch-palace',
-    label: 'Taj Residency, Lakefront Enclave',
-    branch: 'SMM Taj Imperia • Lakefront Grill',
-    eta: '24–30 mins',
-    distance: '3.2 km away',
-    mapUrl: 'https://www.google.com/maps/search/?api=1&query=Lakefront+Enclave',
-  },
-  {
-    id: 'branch-highstreet',
-    label: 'Heritage Arcade, Ring Road',
-    branch: 'SMM Taj Imperia • Express Counter',
-    eta: '15–20 mins',
-    distance: '2.1 km away',
-    mapUrl: 'https://www.google.com/maps/search/?api=1&query=Heritage+Arcade',
+    id: 'branch-ramanagara',
+    label: 'Old BM Rd, Opp. Railway Station, Ramanagara',
+    fullAddress: '#20/4283, Old BM Road, Opp. Railway Station, Ramanagara, Karnataka 562159',
+    branch: 'SMM Taj Imperia • Ramanagara',
+    eta: '20–25 mins',
+    distance: 'Opp. Railway Station',
+    mapUrl: 'https://maps.app.goo.gl/uNRbdsH6PcHLvGSU6',
   },
 ];
 
