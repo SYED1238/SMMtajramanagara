@@ -1,14 +1,18 @@
 import React from 'react';
 import { MapPin } from 'lucide-react';
+import { r2Media } from '../data/tajData';
 
 export function BrandLogo({ addressLabel, mapUrl }) {
   return (
     <div className="flex items-center gap-2.5 select-none shrink-0">
-      <span className="w-9 h-9 md:w-10 md:h-10 rounded-full bg-[var(--taj-plum)] border border-[var(--taj-coral)]/40 shadow-sm flex items-center justify-center shrink-0 relative overflow-hidden">
-        <span className="font-editorial italic font-bold text-[18px] md:text-[19px] text-[var(--taj-coral)] leading-none">
-          T
-        </span>
-        <span className="absolute bottom-1 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--taj-coral)]" />
+      <span className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-[#2B0E1A] border border-[#D4AA5E]/55 shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
+        <img
+          src={r2Media('menu/taj-logo.png')}
+          alt="SMM Taj Restaurant Logo"
+          className="w-full h-full object-contain"
+          loading="eager"
+          decoding="async"
+        />
       </span>
 
       <div className="flex flex-col leading-none shrink-0">
