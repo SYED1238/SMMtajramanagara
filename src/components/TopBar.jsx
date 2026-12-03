@@ -85,7 +85,7 @@ export function TopBar({
 
   return (
     <header className="relative z-30 shrink-0 md:sticky md:top-0 bg-[var(--taj-bg)]/94 backdrop-blur-md border-b border-[var(--taj-border)]">
-      <div className="max-w-[1280px] mx-auto px-3.5 md:px-5 xl:px-6 py-2.5 md:py-3 flex items-center justify-between gap-3">
+      <div className="max-w-[1280px] mx-auto px-3 md:px-4 xl:px-6 py-2.5 md:py-3 flex items-center justify-between gap-2 lg:gap-3">
         {/* Left: Brand Logo + Savera Location Subtitle & Desktop Branch Picker */}
         <div className="flex items-center gap-2.5 shrink-0">
           <button
@@ -158,7 +158,7 @@ export function TopBar({
                 key={tab.id}
                 type="button"
                 onClick={tab.onClick}
-                className={`relative px-3 lg:px-3.5 py-1.5 rounded-full text-[11.5px] font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                className={`relative px-2 lg:px-3.5 py-1.5 rounded-full text-[11px] lg:text-[11.5px] font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
                   active
                     ? 'bg-[var(--taj-pine)] text-white shadow-sm'
                     : 'text-[var(--taj-ink)] hover:bg-[var(--taj-surface)]'
@@ -174,13 +174,13 @@ export function TopBar({
         </nav>
 
         {/* Right: Working Status + Search + Theme + Alerts + Desktop Profile + Cart */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 lg:gap-1.5 shrink-0">
           {/* Live Working Status Pill (Tap to preview Open / Rush / Closed states) */}
           <button
             type="button"
             onClick={onCycleStatusMode}
             title={`Live Kitchen Working Status (${statusMeta.fullLabel}) — Click to preview Open / High Rush / Closed`}
-            className={`px-2.5 py-1.5 rounded-full border text-[10.5px] font-extrabold flex items-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap ${statusMeta.pill}`}
+            className={`px-2 lg:px-2.5 py-1.5 rounded-full border text-[10px] lg:text-[10.5px] font-extrabold flex items-center gap-1 lg:gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap ${statusMeta.pill}`}
           >
             <span className={`w-2 h-2 rounded-full ${statusMeta.dot} ${statusMode === 'open' ? 'animate-pulse' : ''}`} />
             <span className="hidden 2xl:inline tabular-nums">{statusMeta.fullLabel}</span>
@@ -257,7 +257,7 @@ export function TopBar({
                 setShowNotifs(false);
                 setShowBranchMenu(false);
               }}
-              className={`taj-pill rounded-full pl-1 pr-2.5 py-1 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
+              className={`taj-pill rounded-full pl-1 pr-1 lg:pr-2.5 py-1 flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap ${
                 activeTab === 'profile' ? 'ring-1 ring-[var(--taj-coral)]' : ''
               }`}
             >

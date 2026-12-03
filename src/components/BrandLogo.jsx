@@ -35,7 +35,7 @@ export function BrandLogo({ addressLabel, mapUrl }) {
               e.stopPropagation();
             }}
             title={`${addressLabel} • Open in Maps`}
-            className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--taj-ink-muted)] hover:text-[var(--taj-coral)] transition max-w-[145px] sm:max-w-[175px] truncate"
+            className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--taj-ink-muted)] hover:text-[var(--taj-coral)] transition max-w-[120px] lg:max-w-[175px] truncate"
           >
             <MapPin className="w-2.5 h-2.5 text-[var(--taj-coral)] shrink-0" />
             <span className="truncate">{addressLabel}</span>
