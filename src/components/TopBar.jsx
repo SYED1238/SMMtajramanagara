@@ -96,7 +96,7 @@ export function TopBar({
             <BrandLogo addressLabel={selectedBranch.label} mapUrl={selectedBranch.mapUrl} />
           </button>
 
-          <div className="hidden xl:block relative shrink-0">
+          <div className="hidden 2xl:block relative shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -158,7 +158,7 @@ export function TopBar({
                 key={tab.id}
                 type="button"
                 onClick={tab.onClick}
-                className={`relative px-2 lg:px-3.5 py-1.5 rounded-full text-[11px] lg:text-[11.5px] font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
+                className={`relative px-2 lg:px-2.5 2xl:px-3.5 py-1.5 rounded-full text-[11px] lg:text-[11.5px] font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1.5 ${
                   active
                     ? 'bg-[var(--taj-pine)] text-white shadow-sm'
                     : 'text-[var(--taj-ink)] hover:bg-[var(--taj-surface)]'
@@ -188,7 +188,7 @@ export function TopBar({
           </button>
 
           {/* Desktop Inline Search */}
-          <div className="hidden xl:flex items-center gap-1.5 taj-pill rounded-full px-3 py-1.5 w-[132px] 2xl:w-[160px]">
+          <div className="hidden xl:flex items-center gap-1.5 taj-pill rounded-full px-2.5 py-1.5 w-[118px] 2xl:w-[156px]">
             <Search className="w-3.5 h-3.5 text-[var(--taj-ink-muted)] shrink-0" />
             <input
               type="text"
