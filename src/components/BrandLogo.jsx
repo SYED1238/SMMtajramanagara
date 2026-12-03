@@ -7,7 +7,7 @@ export function BrandLogo({ addressLabel, mapUrl }) {
     <div className="flex items-center gap-2.5 select-none shrink-0">
       <span className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-[#2B0E1A] border border-[#D4AA5E]/55 shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
         <img
-          src={r2Media('menu/taj-logo.png?v=2')}
+          src={r2Media('menu/taj-logo.png?v=3')}
           alt="SMM Taj Imperia Logo"
           className="w-full h-full object-contain"
           loading="eager"
