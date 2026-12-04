@@ -9,8 +9,6 @@ import { AppShell } from './components/AppShell';
 import { StoreStatusBanner } from './components/StoreStatusBanner';
 import { TopBar } from './components/TopBar';
 import { HeroBanner } from './components/HeroBanner';
-import { CategoryStrip } from './components/CategoryStrip';
-import { PopularPicks } from './components/PopularPicks';
 import { StoreFooter } from './components/StoreFooter';
 import { MenuPage } from './components/MenuPage';
 import { CartPage } from './components/CartPage';
@@ -327,7 +325,7 @@ export default function App() {
         className="flex-1 overflow-y-auto md:overflow-visible no-scrollbar"
       >
         {activeTab === 'home' && (
-          <div className="space-y-3 md:space-y-5 animate-pop-in">
+          <div className="space-y-2 md:space-y-3 animate-pop-in">
             <HeroBanner
               statusMode={statusMode}
               rushRemainingSeconds={rushRemainingSeconds}
@@ -337,28 +335,34 @@ export default function App() {
                 const match = MENU_ITEMS.find((m) => m.id === id) || MENU_ITEMS[0];
                 setSelectedDish(match);
               }}
-              onExploreMenu={() => setActiveTab('menu')}
+              onExploreMenu={() => {
+                document
+                  .getElementById('home-menu-section')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
             />
 
-            <CategoryStrip
-              activeCategory={activeCategory}
-              onSelectCategory={(cat) => setActiveCategory(cat)}
-              onOpenAllCategories={() => setCategoryExplorerOpen(true)}
-            />
-
-            <PopularPicks
-              items={MENU_ITEMS}
-              cart={cart}
-              favorites={favorites}
-              activeCategory={activeCategory}
-              onSelectDish={(dish) => setSelectedDish(dish)}
-              onQuickAdd={handleQuickAdd}
-              onIncrementDish={handleQuickAdd}
-              onDecrementDish={handleDecrementDish}
-              onToggleFavorite={handleToggleFavorite}
-              onExploreMenu={() => setActiveTab('menu')}
-              onResetFilter={() => setActiveCategory(null)}
-            />
+            <div id="home-menu-section" className="scroll-mt-20">
+              <MenuPage
+                items={MENU_ITEMS}
+                cart={cart}
+                activeCategory={activeCategory}
+                onSelectCategory={setActiveCategory}
+                onOpenCategoriesModal={() => setCategoryExplorerOpen(true)}
+                searchQuery={searchQuery}
+                onSearchChange={setSearchQuery}
+                onSelectDish={(dish) => setSelectedDish(dish)}
+                onQuickAdd={handleQuickAdd}
+                onIncrementDish={handleQuickAdd}
+                onDecrementDish={handleDecrementDish}
+                favorites={favorites}
+                onToggleFavorite={handleToggleFavorite}
+                userName={userName}
+                isLoggedIn={isLoggedIn}
+                activeAvatar={activeAvatar}
+                isEmbedded
+              />
+            </div>
 
             <StoreFooter
               selectedBranch={selectedBranch}

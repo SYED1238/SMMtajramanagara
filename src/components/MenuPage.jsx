@@ -20,6 +20,7 @@ export function MenuPage({
   userName,
   isLoggedIn,
   activeAvatar,
+  isEmbedded = false,
 }) {
   const [dietFilter, setDietFilter] = useState('All'); // 'All' | 'Veg' | 'Non-Veg'
 
@@ -52,7 +53,11 @@ export function MenuPage({
   const firstName = isLoggedIn ? userName.split(' ')[0] : 'Guest';
 
   return (
-    <div className="max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pb-6 md:py-5 space-y-4 animate-pop-in">
+    <div
+      className={`max-w-[1260px] mx-auto w-full px-3.5 md:px-6 space-y-4 animate-pop-in ${
+        isEmbedded ? 'pt-1 pb-4 md:pt-2 md:pb-5' : 'pb-6 md:py-5'
+      }`}
+    >
       {/* 1. Savera-style Greeting Header + Taj Kitchen Capsule */}
       <div className="flex items-center justify-between gap-3 pt-1">
         <div>
