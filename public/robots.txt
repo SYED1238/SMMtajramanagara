@@ -1,0 +1,17 @@
+# SMM Taj Imperia - Search Engine Robots Configuration
+# https://smmtaj-ramanagara.foodbliz.in/
+
+User-agent: *
+Allow: /
+Allow: /index.html
+Allow: /manifest.json
+Allow: /icon-*.svg
+
+# Disallow internal restaurant operations, financials & staff portals
+Disallow: /admin
+Disallow: /admin.html
+Disallow: /delivery
+Disallow: /delivery.html
+Disallow: /owner
+Disallow: /owner.html
+Disallow: /api/

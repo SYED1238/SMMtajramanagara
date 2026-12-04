@@ -3,6 +3,7 @@ import { ChevronRight, ChevronDown, ChevronUp, Check } from 'lucide-react';
 import { CATEGORIES, r2Media } from '../data/tajData';
 
 export function CategoryStrip({
+  categories = CATEGORIES,
   activeCategory,
   onSelectCategory,
   onOpenAllCategories,
@@ -11,7 +12,7 @@ export function CategoryStrip({
 
   const entries = [
     { id: null, label: 'All', image: r2Media('menu/hero-taj.jpg'), tint: '#F4EAE6' },
-    ...CATEGORIES,
+    ...(Array.isArray(categories) && categories.length > 0 ? categories : CATEGORIES),
   ];
 
   return (

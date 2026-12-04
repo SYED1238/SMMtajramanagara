@@ -1,0 +1,1947 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>SMM Taj Imperia — Owner Portal | Sales, Cash Drawer & Delivery Settlements</title>
+  <meta name="description" content="SMM Taj Imperia Owner Portal. Live sales analytics, counter cash drawer management, delivery fleet tracking and rider nighttime payouts.">
+  <meta name="robots" content="noindex, nofollow">
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+
+  <!-- FontAwesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+
+  <!-- PWA & Mobile Web App Meta -->
+  <link rel="manifest" href="/manifest-owner.json">
+  <link rel="icon" type="image/x-icon" href="/favicon-owner.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-owner-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-owner-16x16.png">
+  <link rel="icon" type="image/svg+xml" href="/icon-owner-192.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-owner-apple-touch.png">
+  <link rel="apple-touch-icon" href="/icon-owner-192.png">
+  <meta name="theme-color" content="#F5F0E7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SMM Taj Owner">
+
+  <!-- Base & Passcode Styles -->
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/passcodeLock.css">
+  <link rel="stylesheet" href="/owner.css">
+  <link rel="stylesheet" href="/pwa.css">
+  <script>
+    (function() {
+      try {
+        if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
+          document.documentElement.classList.add('pwa-owner-installed');
+        }
+      } catch (e) {}
+      window.__deferredPwaPrompt = null;
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.__deferredPwaPrompt = e;
+      });
+      window.addEventListener('appinstalled', function() {
+        window.__deferredPwaPrompt = null;
+        document.documentElement.classList.add('pwa-owner-installed');
+      });
+    })();
+  </script>
+</head>
+<body class="owner-body">
+
+  <!-- ============================================================== -->
+  <!-- 1. EXECUTIVE PASSCODE LOCK OVERLAY (ON-SCREEN KEYPAD)           -->
+  <!-- ============================================================== -->
+  <div class="portal-lock-overlay" id="owner-lock-overlay" role="dialog" aria-modal="true" aria-label="Owner Access Passcode Lock">
+    <div class="lock-card">
+      <div class="lock-brand-badge">
+        <div class="logo-icon-bubble owner-lock-bubble" style="width: 72px; height: 72px; margin: 0 auto 12px; background: #FFF; border-radius: 50%; box-shadow: 0 4px 20px rgba(245, 158, 11, 0.3); padding: 3px; display: flex; align-items: center; justify-content: center;">
+          <img src="/owner-logo.png" alt="SMM Taj Imperia Owner Portal" class="brand-logo-img" width="66" height="66" loading="eager" decoding="async" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
+        </div>
+        <h2>SMM Taj Imperia</h2>
+        <span class="lock-portal-label">EXECUTIVE OWNER PORTAL</span>
+      </div>
+
+      <p class="lock-subtitle">Enter 4-digit Owner PIN to access read-only financials, revenue reports, and delivery fleet settlements.</p>
+
+      <div class="lock-pin-display" id="owner-pin-display" aria-live="polite">
+        <span class="lock-pin-dot"></span>
+        <span class="lock-pin-dot"></span>
+        <span class="lock-pin-dot"></span>
+        <span class="lock-pin-dot"></span>
+      </div>
+
+      <div class="lock-error-text" id="owner-lock-error" style="display: none;" role="alert">
+        <i class="fa-solid fa-circle-exclamation"></i> Invalid Owner Passcode
+      </div>
+
+      <!-- Circular Touch Keypad -->
+      <div class="lock-keypad" id="owner-keypad">
+        <button type="button" class="keypad-btn" data-key="1">1</button>
+        <button type="button" class="keypad-btn" data-key="2">2</button>
+        <button type="button" class="keypad-btn" data-key="3">3</button>
+        <button type="button" class="keypad-btn" data-key="4">4</button>
+        <button type="button" class="keypad-btn" data-key="5">5</button>
+        <button type="button" class="keypad-btn" data-key="6">6</button>
+        <button type="button" class="keypad-btn" data-key="7">7</button>
+        <button type="button" class="keypad-btn" data-key="8">8</button>
+        <button type="button" class="keypad-btn" data-key="9">9</button>
+        <button type="button" class="keypad-btn btn-clear-pin" data-key="clear" title="Clear PIN">C</button>
+        <button type="button" class="keypad-btn" data-key="0">0</button>
+        <button type="button" class="keypad-btn btn-backspace-pin" data-key="backspace" title="Delete Digit">⌫</button>
+      </div>
+
+      <div class="lock-footer-info">
+        <span><i class="fa-solid fa-shield-halved"></i> Read-Only Audit Mode • Zero Accidental Changes</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 2. OWNER EXECUTIVE DASHBOARD CONTAINER                          -->
+  <!-- ============================================================== -->
+  <div class="owner-container" id="owner-dashboard" style="display: none;">
+
+    <!-- Top Executive Navigation Bar -->
+    <header class="owner-header">
+      <div class="owner-header-main">
+        <div class="owner-brand">
+          <div class="logo-icon-bubble owner-header-bubble">
+            <img src="/owner-logo.png" alt="SMM Taj Imperia Owner" class="brand-logo-img" width="40" height="40" loading="eager" decoding="async" style="width: 100%; height: 100%; object-fit: contain; border-radius: 50%;" />
+          </div>
+          <div class="owner-brand-text">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <h1 class="owner-title">SMM Taj Imperia</h1>
+              <span class="owner-crown-chip"><i class="fa-solid fa-crown"></i> OWNER</span>
+            </div>
+            <span class="owner-sub">Sales, Cash Drawer & Rider Settlements</span>
+          </div>
+        </div>
+
+        <!-- 3-Lines Menu Toggle (Pinned to Top Right on ALL Devices) -->
+        <div class="owner-menu-dropdown-wrap" id="owner-menu-dropdown-wrap">
+          <button type="button" class="btn-owner-menu-toggle" id="btn-owner-menu-toggle" aria-expanded="false" aria-haspopup="true" aria-label="Open Actions Menu" title="Quick Actions & Reports">
+            <i class="fa-solid fa-bars" id="owner-menu-icon"></i>
+          </button>
+
+          <div class="owner-menu-dropdown" id="owner-menu-dropdown" style="display: none;" role="menu" aria-label="Owner Quick Actions">
+            <div class="owner-menu-dropdown-header">
+              <span class="omd-title">Executive Actions</span>
+              <span class="omd-badge"><i class="fa-solid fa-crown"></i> Owner</span>
+            </div>
+
+            <div class="owner-menu-dropdown-list">
+              <!-- 1. Refresh Live Data -->
+              <button type="button" class="owner-dropdown-item" id="btn-owner-refresh" role="menuitem">
+                <div class="odi-icon odi-blue"><i class="fa-solid fa-rotate"></i></div>
+                <div class="odi-text">
+                  <span class="odi-title">Refresh Live Data</span>
+                  <span class="odi-desc">Sync orders, riders & counter cash</span>
+                </div>
+              </button>
+
+              <!-- 2. Calendar & Sales Reports -->
+              <button type="button" class="owner-dropdown-item" id="btn-owner-calendar" role="menuitem">
+                <div class="odi-icon odi-amber"><i class="fa-solid fa-calendar-days"></i></div>
+                <div class="odi-text">
+                  <span class="odi-title">Calendar & Reports</span>
+                  <span class="odi-desc">Sales audits & date-range reports</span>
+                </div>
+              </button>
+
+              <!-- 3. Print Daily Statement -->
+              <button type="button" class="owner-dropdown-item" id="btn-owner-print" role="menuitem">
+                <div class="odi-icon odi-purple"><i class="fa-solid fa-print"></i></div>
+                <div class="odi-text">
+                  <span class="odi-title">Print Statement</span>
+                  <span class="odi-desc">Print daily or weekly report</span>
+                </div>
+              </button>
+
+              <!-- 4. Export Orders to CSV -->
+              <button type="button" class="owner-dropdown-item" id="btn-owner-export-csv" role="menuitem">
+                <div class="odi-icon odi-emerald"><i class="fa-solid fa-file-csv"></i></div>
+                <div class="odi-text">
+                  <span class="odi-title">Export CSV</span>
+                  <span class="odi-desc">Download financial ledger sheet</span>
+                </div>
+              </button>
+
+              <!-- 5. Sound & Alert Chimes -->
+              <button type="button" class="owner-dropdown-item" id="btn-owner-sound-test" role="menuitem" title="Test Executive Alert Sounds">
+                <div class="odi-icon odi-indigo"><i class="fa-solid fa-bell" id="owner-sound-icon"></i></div>
+                <div class="odi-text">
+                  <span class="odi-title" id="owner-sound-text">Alerts: Active</span>
+                  <span class="odi-desc">Test chime and push alerts</span>
+                </div>
+              </button>
+
+              <!-- 5. Lock Dashboard -->
+
+              <div class="owner-dropdown-divider"></div>
+
+              <!-- 7. Lock Owner Portal -->
+              <button type="button" class="owner-dropdown-item odi-danger" id="btn-owner-lock" role="menuitem" title="Lock Owner Dashboard">
+                <div class="odi-icon odi-rose"><i class="fa-solid fa-arrow-right-from-bracket"></i></div>
+                <div class="odi-text">
+                  <span class="odi-title">Lock Dashboard</span>
+                  <span class="odi-desc">Secure session with PIN</span>
+                </div>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="owner-header-sub">
+        <div class="owner-verified-chip">
+          <i class="fa-solid fa-shield-halved"></i> RESTAURANT OWNER
+        </div>
+
+        <div class="owner-live-status-chip" id="owner-sync-status">
+          <span class="status-live-dot"></span>
+          <span class="status-live-text">Live Sync Active</span>
+        </div>
+
+        <div class="owner-clock-badge hide-mobile">
+          <i class="fa-regular fa-clock"></i>
+          <span id="owner-live-clock">--:-- --</span>
+        </div>
+      </div>
+
+      <!-- Backdrop overlay to dismiss dropdown on mobile tap outside -->
+      <div class="owner-menu-backdrop" id="owner-menu-backdrop" style="display: none;"></div>
+    </header>
+
+    <!-- Real-time Notification Permission Opt-In Banner -->
+    <div class="owner-notif-optin-banner" id="owner-notif-optin-banner" style="display: none;" role="region" aria-label="Notification Setup">
+      <div class="owner-notif-optin-content">
+        <div class="notif-optin-text-group">
+          <i class="fa-solid fa-bell notif-optin-icon"></i>
+          <div class="notif-optin-body">
+            <strong class="notif-optin-title">Enable Executive Audio & Push Alerts:</strong>
+            <span class="notif-optin-desc">Hear instant chimes when riders request Cash Handovers, when UPI Payouts execute, and when new Orders arrive.</span>
+          </div>
+        </div>
+        <div class="notif-optin-actions">
+          <button type="button" class="btn-owner-action btn-notif-enable" id="btn-owner-enable-notifs">
+            <i class="fa-solid fa-check"></i> Enable Alerts
+          </button>
+          <button type="button" id="btn-owner-dismiss-notifs" aria-label="Dismiss" class="btn-notif-dismiss" title="Dismiss banner">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Content Area -->
+    <main class="owner-main">
+
+      <!-- ========================================================== -->
+      <!-- OWNER CAPSULE NAVIGATION BAR (Kitchen-Style Master Bar)    -->
+      <!-- ========================================================== -->
+      <nav class="owner-floating-bar" id="owner-floating-bar" aria-label="Owner Executive Navigation">
+        <div class="owner-floating-capsule">
+          <!-- 1. OVERVIEW -->
+          <button type="button" class="owner-nav-btn active" id="owner-nav-overview" data-target="view-overview" aria-label="Financial Overview">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-chart-pie"></i>
+            </div>
+            <span class="owner-nav-label">Overview</span>
+          </button>
+
+          <!-- 2. LIVE ORDERS -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-orders" data-target="view-orders" aria-label="Live Orders Stream">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-clipboard-list"></i>
+              <span class="owner-nav-badge" id="nav-badge-orders">0</span>
+            </div>
+            <span class="owner-nav-label">Orders</span>
+          </button>
+
+          <!-- 3. CASH SETTLEMENT -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-cash" data-target="view-cash" aria-label="COD Cash Settlement">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-money-bill-transfer"></i>
+              <span class="owner-nav-badge alert" id="nav-badge-cash" style="display: none;">!</span>
+            </div>
+            <span class="owner-nav-label">Cash</span>
+          </button>
+
+          <!-- 4. KM PAYOUTS -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-payouts" data-target="view-payouts" aria-label="KM Rates & Payouts">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-calculator"></i>
+            </div>
+            <span class="owner-nav-label">Payouts</span>
+          </button>
+
+          <!-- 5. DELIVERY FLEET -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-fleet" data-target="view-fleet" aria-label="Delivery Fleet Directory">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-motorcycle"></i>
+              <span class="owner-nav-badge" id="nav-badge-fleet">0</span>
+            </div>
+            <span class="owner-nav-label">Fleet</span>
+          </button>
+
+          <!-- 6. CORNERS LEDGER & MARKUPS -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-corners" data-target="view-owner-corners" aria-label="Corners Ledger & Settlements">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-store"></i>
+              <span class="owner-nav-badge" id="nav-badge-corners" style="display: none;">0</span>
+            </div>
+            <span class="owner-nav-label">Corners</span>
+          </button>
+
+          <!-- 7. CALENDAR & REPORTS -->
+          <button type="button" class="owner-nav-btn" id="owner-nav-reports" data-target="view-reports" aria-label="Sales Calendar & Reports">
+            <div class="owner-icon-bubble">
+              <i class="fa-solid fa-calendar-days"></i>
+            </div>
+            <span class="owner-nav-label">Reports</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- ========================================================== -->
+      <!-- VIEW 1: EXECUTIVE FINANCIAL OVERVIEW                       -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab active" id="view-overview">
+
+      <!-- ========================================================== -->
+      <!-- SECTION A: DATE HORIZON FILTER & PAYOUT SETTINGS BAR       -->
+      <!-- ========================================================== -->
+      <section class="owner-filter-bar">
+        <div class="filter-presets-group">
+          <span class="filter-label"><i class="fa-regular fa-calendar"></i> Period:</span>
+          <div class="filter-pills-row" id="owner-period-pills">
+            <button type="button" class="period-pill active" data-period="today">
+              <span class="pill-dot live"></span> Today (Live)
+            </button>
+            <button type="button" class="period-pill" data-period="yesterday">Yesterday</button>
+            <button type="button" class="period-pill" data-period="week">This Week (7 Days)</button>
+            <button type="button" class="period-pill" data-period="month">This Month (30 Days)</button>
+            <button type="button" class="period-pill" data-period="all">All-Time</button>
+            <button type="button" class="period-pill" data-period="custom" id="btn-period-custom">
+              <i class="fa-solid fa-sliders"></i> Custom
+            </button>
+            <button type="button" class="period-pill period-calendar-pill" id="btn-period-calendar" title="Open Interactive Sales Calendar & Range Report">
+              <i class="fa-solid fa-calendar-days"></i> Calendar
+            </button>
+          </div>
+        </div>
+
+        <div class="filter-period-display" id="owner-active-period-label">
+          <i class="fa-solid fa-calendar-check"></i>
+          <span id="period-text-display">Showing: Today's Live Performance</span>
+        </div>
+      </section>
+
+      <!-- Custom Date Range Picker Dropdown (Hidden by default) -->
+      <div class="custom-range-card" id="custom-range-card" style="display: none;">
+        <div class="custom-range-inner">
+          <div class="range-field">
+            <label for="custom-start-date">Start Date:</label>
+            <input type="date" id="custom-start-date">
+          </div>
+          <div class="range-field">
+            <label for="custom-end-date">End Date:</label>
+            <input type="date" id="custom-end-date">
+          </div>
+          <button type="button" class="btn-apply-custom-range" id="btn-apply-custom-range">
+            <i class="fa-solid fa-check"></i> Apply Filter
+          </button>
+          <button type="button" class="btn-open-calendar-from-card" id="btn-open-calendar-from-card" title="Open Full Sales Calendar">
+            <i class="fa-solid fa-calendar-days"></i> Open Calendar
+          </button>
+          <button type="button" class="btn-close-custom-range" id="btn-close-custom-range">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- ========================================================== -->
+      <!-- SECTION B: EXECUTIVE FINANCIAL & OPERATIONAL OVERVIEW      -->
+      <!-- ========================================================== -->
+
+      <!-- 1. MASTER FINANCIAL HERO: Total Sales + 2 Payment Destinations (Parent & Children) -->
+      <section class="owner-revenue-hero-card kpi-card card-revenue" id="owner-revenue-hero-card">
+        <!-- Hero Header: Gross Sales & Real-time Order Summary -->
+        <div class="revenue-hero-main">
+          <div class="revenue-hero-left">
+            <div class="revenue-hero-badge-wrap">
+              <span class="kpi-icon-wrap icon-gold hero-gold-bubble">
+                <i class="fa-solid fa-indian-rupee-sign"></i>
+              </span>
+              <div>
+                <span class="revenue-hero-eyebrow">TOTAL SALES REVENUE</span>
+                <div class="revenue-hero-amount-row">
+                  <h2 class="kpi-main-num hero-sales-number" id="kpi-total-revenue">₹0</h2>
+                  <span class="kpi-tag success" id="kpi-delivered-revenue-tag">Delivered Orders</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="revenue-hero-right">
+            <div class="revenue-meta-pill">
+              <i class="fa-solid fa-circle-check text-emerald"></i>
+              <span id="kpi-delivered-count">0 orders delivered</span>
+            </div>
+            <div class="revenue-meta-pill">
+              <i class="fa-solid fa-chart-line text-blue"></i>
+              <span id="kpi-aov">AOV: ₹0</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Two Payment Channel Cards: Where the Money is Right Now -->
+        <div class="revenue-channels-row">
+          <!-- Channel 1: COD Cash Drawer -->
+          <div class="channel-tile kpi-card card-cash" id="card-cod-drawer">
+            <div class="channel-tile-header">
+              <div class="channel-title-group">
+                <span class="kpi-icon-wrap icon-amber small">
+                  <i class="fa-solid fa-vault"></i>
+                </span>
+                <div>
+                  <span class="channel-tile-tag">COUNTER DRAWER</span>
+                  <div class="kpi-title">COD CASH (DRAWER)</div>
+                </div>
+              </div>
+              <span class="kpi-percent-chip amber-chip" id="kpi-cod-percent">0% of Sales</span>
+            </div>
+            <div class="channel-value-row">
+              <h3 class="kpi-main-num num-amber channel-main-num" id="kpi-cod-revenue">₹0</h3>
+            </div>
+            <div class="channel-sub-stats">
+              <span id="kpi-cod-orders-count">0 cash orders</span>
+              <span class="kpi-dot">•</span>
+              <span class="channel-descriptor">Physical Cash Handover</span>
+            </div>
+          </div>
+
+          <!-- Channel 2: Online & UPI Bank -->
+          <div class="channel-tile kpi-card card-online" id="card-online-bank">
+            <div class="channel-tile-header">
+              <div class="channel-title-group">
+                <span class="kpi-icon-wrap icon-teal small">
+                  <i class="fa-solid fa-building-columns"></i>
+                </span>
+                <div>
+                  <span class="channel-tile-tag">BANK ACCOUNT</span>
+                  <div class="kpi-title">ONLINE &amp; UPI (BANK)</div>
+                </div>
+              </div>
+              <span class="kpi-percent-chip teal-chip" id="kpi-online-percent">0% of Sales</span>
+            </div>
+            <div class="channel-value-row">
+              <h3 class="kpi-main-num num-teal channel-main-num" id="kpi-online-revenue">₹0</h3>
+            </div>
+            <div class="channel-sub-stats">
+              <span id="kpi-online-orders-count">0 prepaid orders</span>
+              <span class="kpi-dot">•</span>
+              <span class="channel-descriptor">Direct Bank Deposit</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Integrated Payment Split Bar inside the Hero Card -->
+        <div class="owner-ratio-section integrated" id="owner-ratio-section">
+          <div class="ratio-bar-header">
+            <span class="ratio-title"><i class="fa-solid fa-scale-balanced"></i> Cash vs Online Payment Split</span>
+            <div class="ratio-legend">
+              <span class="legend-item legend-cash"><span class="legend-square"></span> Cash in Drawer (COD)</span>
+              <span class="legend-item legend-online"><span class="legend-square"></span> Online &amp; UPI (Direct Bank)</span>
+            </div>
+          </div>
+          <div class="ratio-bar-track">
+            <div class="ratio-segment segment-cash" id="bar-segment-cash" style="width: 50%;"></div>
+            <div class="ratio-segment segment-online" id="bar-segment-online" style="width: 50%;"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. OPERATIONS & FLEET PULSE (2 Focused Operational Cards) -->
+      <section class="owner-kpi-grid owner-ops-grid" id="owner-kpi-grid">
+        <!-- Total Orders & Pipeline -->
+        <article class="kpi-card card-orders interactive-kpi" onclick="document.getElementById('owner-nav-orders').click()" title="View Customer Orders">
+          <div class="kpi-card-header">
+            <span class="kpi-icon-wrap icon-blue">
+              <i class="fa-solid fa-boxes-stacked"></i>
+            </span>
+            <div class="kpi-header-titles">
+              <span class="kpi-title">TOTAL ORDERS</span>
+              <span class="kpi-quick-nav">View <i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </div>
+          <div class="kpi-value-row">
+            <h2 class="kpi-main-num" id="kpi-total-orders">0</h2>
+            <span class="kpi-tag blue" id="kpi-active-live-tag">0 Live Right Now</span>
+          </div>
+          <div class="kpi-sub-stats">
+            <span id="kpi-cancelled-count" style="color: #EF4444;">0 cancelled</span>
+            <span class="kpi-dot">•</span>
+            <span id="kpi-success-rate">100% completion</span>
+          </div>
+        </article>
+
+        <!-- Delivery Fleet Total KMs & Deliveries -->
+        <article class="kpi-card card-fleet interactive-kpi" onclick="document.getElementById('owner-nav-fleet').click()" title="View Fleet Roster">
+          <div class="kpi-card-header">
+            <span class="kpi-icon-wrap icon-purple">
+              <i class="fa-solid fa-route"></i>
+            </span>
+            <div class="kpi-header-titles">
+              <span class="kpi-title">DELIVERY FLEET KMs</span>
+              <span class="kpi-quick-nav">Fleet <i class="fa-solid fa-arrow-right"></i></span>
+            </div>
+          </div>
+          <div class="kpi-value-row">
+            <h2 class="kpi-main-num num-purple" id="kpi-fleet-kms">0.0 km</h2>
+            <span class="kpi-tag purple" id="kpi-avg-km-tag">0.0 km / order</span>
+          </div>
+          <div class="kpi-sub-stats">
+            <span id="kpi-active-riders-count">0 riders active</span>
+            <span class="kpi-dot">•</span>
+            <span>Total Road Driven</span>
+          </div>
+        </article>
+      </section>
+
+      <!-- 3. SHIFT INFLOW & PAYOUT RECONCILIATION SUMMARY CARD (High Visibility, Real-World Till Math) -->
+      <section class="owner-drawer-summary-card" id="owner-drawer-summary-card">
+        <div class="drawer-summary-header">
+          <div class="drawer-summary-title-box">
+            <span class="drawer-icon-bubble"><i class="fa-solid fa-vault"></i></span>
+            <div>
+              <span class="drawer-tag">REVENUE &amp; PAYOUT RECONCILIATION</span>
+              <h3 class="drawer-title">Shift Balance: Cash &amp; Online Inflow vs Rider Payouts</h3>
+            </div>
+          </div>
+          <div class="drawer-headline-box">
+            <span class="drawer-headline-label">NET BALANCE RETAINED:</span>
+            <div class="drawer-headline-amount num-emerald" id="drawer-net-total">₹0</div>
+          </div>
+        </div>
+
+        <div class="drawer-math-breakdown">
+          <div class="math-col math-cod math-inflow">
+            <span class="math-step-indicator plus"><i class="fa-solid fa-plus"></i> Inflow</span>
+            <span class="math-label"><i class="fa-solid fa-coins"></i> Total Inflow (Cash + Online)</span>
+            <span class="math-val num-emerald" id="drawer-inflow-total">₹0</span>
+            <div class="math-inflow-split">
+              <div class="inflow-split-item">
+                <span class="inflow-split-label"><i class="fa-solid fa-hand-holding-dollar"></i> COD Cash</span>
+                <span class="inflow-split-val num-amber" id="drawer-cod-total">₹0</span>
+              </div>
+              <div class="inflow-split-item">
+                <span class="inflow-split-label"><i class="fa-solid fa-credit-card"></i> Online &amp; UPI</span>
+                <span class="inflow-split-val num-teal" id="drawer-online-total">₹0</span>
+              </div>
+            </div>
+            <span class="math-hint">Counter cash + direct bank UPI received</span>
+          </div>
+          <span class="math-operator">−</span>
+          <div class="math-col math-payout">
+            <span class="math-step-indicator minus"><i class="fa-solid fa-minus"></i> Outflow</span>
+            <span class="math-label"><i class="fa-solid fa-motorcycle"></i> Rider Delivery Payouts</span>
+            <span class="math-val num-purple" id="drawer-payout-total">₹0</span>
+            <span class="math-hint">Owed to delivery fleet</span>
+          </div>
+          <span class="math-operator">=</span>
+          <div class="math-col highlight math-retained">
+            <span class="math-step-indicator equal"><i class="fa-solid fa-check"></i> Net</span>
+            <span class="math-label"><i class="fa-solid fa-vault"></i> Net Balance Retained</span>
+            <span class="math-val num-emerald" id="drawer-net-sub-total">₹0</span>
+            <span class="math-hint" id="drawer-net-formula-hint">(₹0 Cash + ₹0 Online) − ₹0 Payouts</span>
+          </div>
+        </div>
+
+        <div class="drawer-footer-row">
+          <div class="drawer-plain-english-note">
+            <i class="fa-solid fa-circle-info"></i>
+            <span><strong>How Balance Flow Works:</strong> Total inflow combines <strong>100% of COD food cash</strong> deposited into your counter drawer and <strong>Online &amp; UPI payments</strong> credited to your bank. Riders do NOT deduct money from food orders — their delivery earnings are subtracted as outflow and paid separately in the <strong>Payouts</strong> tab.</span>
+          </div>
+          <div class="drawer-footer-actions">
+            <button type="button" class="btn-drawer-cash-link" onclick="document.getElementById('owner-nav-cash')?.click()">
+              <i class="fa-solid fa-hand-holding-dollar"></i> Collect Cash Handovers
+            </button>
+            <button type="button" class="btn-drawer-settle-link" onclick="document.getElementById('owner-nav-payouts')?.click()">
+              <i class="fa-solid fa-money-bill-transfer"></i> Settle Shift Payouts <i class="fa-solid fa-chevron-right"></i>
+            </button>
+          </div>
+        </div>
+      </section>
+      </div><!-- End #view-overview -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 2: LIVE ORDERS AUDIT & REVENUE STREAM                 -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-orders" style="display: none;">
+        <section class="owner-section" id="section-orders">
+          <!-- Top Row: Section Title + Full Search Input -->
+          <div class="section-header-row orders-section-header">
+            <div class="orders-header-title-box">
+              <h2 class="section-title"><i class="fa-solid fa-clipboard-list"></i> Customer Orders &amp; Live Stream</h2>
+              <p class="section-sub">Real-time order audit &amp; invoice tracking. Instant search by customer, ID, phone, or rider.</p>
+            </div>
+
+            <!-- Full/Flexible Search Bar -->
+            <div class="search-input-wrap orders-search-wrap">
+              <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+              <input type="text" id="order-search-input" aria-label="Search orders by ID, customer, phone, rider, or address" placeholder="Search order ID, customer, phone, rider, address...">
+              <button type="button" id="btn-clear-order-search" class="btn-clear-search" aria-label="Clear search" title="Clear search" style="display: none;">
+                <i class="fa-solid fa-xmark"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Secondary Toolbar: Filter Status Pills on Left + Cards/Table Switcher on Right -->
+          <div class="orders-toolbar-bar">
+            <div class="status-pills-row" id="order-status-filter-pills">
+              <button type="button" class="order-filter-pill active" data-status="all">All (<span id="count-all">0</span>)</button>
+              <button type="button" class="order-filter-pill" data-status="active"><span class="pill-dot live"></span> Live (<span id="count-active">0</span>)</button>
+              <button type="button" class="order-filter-pill" data-status="delivered"><i class="fa-solid fa-check"></i> Delivered (<span id="count-delivered">0</span>)</button>
+              <button type="button" class="order-filter-pill" data-status="cash"><i class="fa-solid fa-money-bill-wave"></i> Cash</button>
+              <button type="button" class="order-filter-pill" data-status="online"><i class="fa-solid fa-credit-card"></i> UPI/Online</button>
+              <button type="button" class="order-filter-pill" data-status="cancelled"><i class="fa-solid fa-xmark"></i> Cancelled (<span id="count-cancelled">0</span>)</button>
+              <button type="button" class="order-filter-pill" data-status="cod_blocked"><i class="fa-solid fa-ban"></i> COD Blocked (<span id="count-cod-blocked">0</span>)</button>
+            </div>
+
+            <!-- View Toggle: Cards vs Table -->
+            <div class="view-toggle-wrap" id="orders-view-toggle">
+              <button type="button" class="btn-view-toggle active" data-view="cards" title="Show Mobile Cards View">
+                <i class="fa-solid fa-table-cells-large"></i> Cards
+              </button>
+              <button type="button" class="btn-view-toggle" data-view="table" title="Show Spreadsheet Table View">
+                <i class="fa-solid fa-table"></i> Table
+              </button>
+            </div>
+          </div>
+
+          <!-- Stale / Refund Review Alert Banner -->
+          <div class="owner-stale-alert-banner" id="owner-stale-alert-banner" style="display: none; background: #FFFBEB; border: 1.5px solid #FDE68A; border-radius: 12px; padding: 12px 16px; margin: 12px 0; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span style="font-size: 1.5rem;">⚠️</span>
+              <div>
+                <strong style="color: #92400E; font-size: 0.92rem;" id="owner-stale-banner-title">Orders Requiring Review</strong>
+                <p style="color: #B45309; font-size: 0.8rem; margin: 2px 0 0;" id="owner-stale-banner-desc">Prior shift unresolved orders or pending refunds detected.</p>
+              </div>
+            </div>
+            <button type="button" id="btn-owner-filter-stale" style="background: #D97706; color: #FFF; border: none; border-radius: 8px; padding: 6px 14px; font-size: 0.82rem; font-weight: 700; cursor: pointer;">
+              Review Orders
+            </button>
+          </div>
+
+          <!-- COD Blocked Customers Control Panel (shown when COD Blocked pill active) -->
+          <div class="owner-cod-blocked-panel" id="owner-cod-blocked-panel" style="display: none;">
+            <div class="owner-cod-blocked-header">
+              <div>
+                <h4 style="margin: 0; color: #991B1B; font-size: 0.96rem;"><i class="fa-solid fa-ban"></i> COD Blocked Customers</h4>
+                <p style="margin: 2px 0 0; color: #B91C1C; font-size: 0.78rem;">Blocked numbers can still pay Online via Cashfree UPI/Cards, but Cash on Delivery is disabled.</p>
+              </div>
+              <form id="owner-manual-cod-block-form" class="owner-cod-manual-form">
+                <input type="tel" id="owner-manual-cod-phone" placeholder="10-digit phone" maxlength="14" required />
+                <input type="text" id="owner-manual-cod-name" placeholder="Customer name (optional)" maxlength="60" />
+                <button type="submit" class="btn-owner-cod-block" style="padding: 8px 12px; font-size: 0.8rem;">
+                  <i class="fa-solid fa-ban"></i> Block Phone COD
+                </button>
+              </form>
+            </div>
+            <div class="owner-cod-blocked-list" id="owner-cod-blocked-list"></div>
+          </div>
+
+          <!-- Mobile Orders Cards (Clean & easy to browse on phones) -->
+          <div class="owner-cards-grid" id="orders-cards-container">
+            <!-- Populated dynamically -->
+          </div>
+
+          <!-- Orders Table (Spreadsheet view) -->
+          <div class="owner-table-wrapper" id="orders-table-wrapper">
+            <table class="owner-table" id="owner-orders-table">
+              <thead>
+                <tr>
+                  <th>Order &amp; Time</th>
+                  <th>Customer &amp; Phone</th>
+                  <th>Delivery Location</th>
+                  <th>Items Ordered</th>
+                  <th>Payment Mode</th>
+                  <th>Assigned Rider</th>
+                  <th class="text-right">Total Amount</th>
+                  <th class="text-center">Status</th>
+                  <th class="text-center sticky-action">Receipt</th>
+                </tr>
+              </thead>
+              <tbody id="orders-table-body">
+                <!-- Dynamically populated -->
+                <tr>
+                  <td colspan="9" class="table-loading">
+                    <div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i> Loading orders stream...</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div><!-- End #view-orders -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 3: COD CASH COLLECTIONS & HANDOVER                     -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-cash" style="display: none;">
+        <!-- Live Handover Alert Banner -->
+        <div class="cash-alert-banner" id="cash-alert-banner" style="display: none;">
+          <div class="cash-alert-icon"><i class="fa-solid fa-bell fa-shake"></i></div>
+          <div class="cash-alert-content">
+            <h4 id="cash-alert-title">Rider Ready to Deposit Cash!</h4>
+            <p id="cash-alert-desc">A delivery boy has submitted cash collected from orders. Collect the cash bag and click "Mark as Taken" to deposit into your counter drawer.</p>
+          </div>
+        </div>
+
+        <section class="owner-section" id="section-cash">
+          <div class="section-header-row">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-money-bill-transfer"></i> Rider COD Cash Collection</h2>
+              <p class="section-sub">Collect physical food cash from delivery boys. When a rider hands over their cash bag, click "Mark as Taken" to deposit into your counter drawer.</p>
+            </div>
+            <div class="section-badge-info">
+              <!-- View Toggle: Cards vs Table -->
+              <div class="view-toggle-wrap" id="cash-view-toggle">
+                <button type="button" class="btn-view-toggle active" data-view="cards" title="Show Mobile Cards View">
+                  <i class="fa-solid fa-table-cells-large"></i> Cards
+                </button>
+                <button type="button" class="btn-view-toggle" data-view="table" title="Show Spreadsheet Table View">
+                  <i class="fa-solid fa-table"></i> Table
+                </button>
+              </div>
+              <span class="info-pill hide-mobile"><i class="fa-solid fa-vault"></i> Physical Counter Cash Drawer</span>
+            </div>
+          </div>
+
+          <!-- Mobile Cash Cards Grid -->
+          <div class="owner-cards-grid" id="cash-cards-container">
+            <!-- Populated dynamically via owner.js -->
+          </div>
+
+          <!-- Cash Settlements Table (Desktop) -->
+          <div class="owner-table-wrapper" id="cash-table-wrapper">
+            <table class="owner-table" id="owner-cash-table">
+              <thead>
+                <tr>
+                  <th>Delivery Boy</th>
+                  <th>Vehicle</th>
+                  <th class="text-center">COD Orders</th>
+                  <th class="text-right">COD Cash in Hand</th>
+                  <th>Deposit Status</th>
+                  <th class="text-center">Action</th>
+                </tr>
+              </thead>
+              <tbody id="cash-table-body">
+                <!-- Populated dynamically via owner.js -->
+                <tr>
+                  <td colspan="6" class="table-loading">
+                    <div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i> Loading cash records...</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div><!-- End #view-cash -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 4: KM RATES & DAILY RIDER PAYOUTS                     -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-payouts" style="display: none;">
+        <section class="owner-section" id="section-payouts">
+          <div class="section-header-row">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-calculator"></i> Rider Delivery Payouts & Night Settlement</h2>
+              <p class="section-sub">Review rider delivery earnings, calculate distance pay, and settle shifts via Cash or instant UPI.</p>
+            </div>
+            <div class="section-badge-info">
+              <button type="button" class="active-model-pill-btn" id="btn-jump-payout-config" title="Click to view and configure compensation rates">
+                <span class="active-model-pill" id="active-model-badge">
+                  <i class="fa-solid fa-circle-check"></i> <span id="active-model-name-text">Tiered Standard Base Pay</span>
+                </span>
+                <span class="pill-gear-icon"><i class="fa-solid fa-sliders"></i> Rates</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Payout View Toggle Toolbar -->
+          <div class="payout-toolbar-row">
+            <div class="payout-toolbar-info">
+              <span class="payout-count-badge"><i class="fa-solid fa-motorcycle"></i> Active Delivery Fleet</span>
+            </div>
+            <div class="view-toggle-wrap" id="payout-view-toggle">
+              <button type="button" class="btn-view-toggle active" data-view="cards" title="Show Mobile Cards View">
+                <i class="fa-solid fa-table-cells-large"></i> Cards
+              </button>
+              <button type="button" class="btn-view-toggle" data-view="table" title="Show Spreadsheet Table View">
+                <i class="fa-solid fa-table"></i> Table
+              </button>
+            </div>
+          </div>
+
+          <!-- Mobile Payout Cards Grid -->
+          <div class="owner-cards-grid" id="payout-cards-container">
+            <!-- Populated dynamically via owner.js -->
+          </div>
+
+          <!-- Payout Table (Desktop) -->
+          <div class="owner-table-wrapper" id="payout-table-wrapper">
+            <table class="owner-table" id="owner-payout-table">
+              <thead>
+                <tr>
+                  <th>Delivery Boy</th>
+                  <th>Vehicle</th>
+                  <th class="text-center">Orders Delivered</th>
+                  <th class="text-center">Total KMs Driven</th>
+                  <th class="text-center">Compensation Model</th>
+                  <th class="text-right">Calculated Payout</th>
+                  <th class="text-right">COD Cash in Hand</th>
+                  <th class="text-center">Payout Status</th>
+                  <th class="text-center">Action</th>
+                </tr>
+              </thead>
+              <tbody id="payout-table-body">
+                <!-- Populated dynamically via owner.js -->
+                <tr>
+                  <td colspan="9" class="table-loading">
+                    <div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i> Loading payout records...</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- ========================================================== -->
+          <!-- COLLAPSIBLE PAYOUT COMPENSATION SETTINGS (AT SECTION END) -->
+          <!-- ========================================================== -->
+          <div class="payout-config-collapsible" id="payout-config-collapsible">
+            <button type="button" class="payout-config-collapsible-trigger" id="btn-toggle-payout-settings-accordion" aria-expanded="false" aria-controls="payout-config-collapsible-body">
+              <div class="pcc-left">
+                <div class="pcc-icon">
+                  <i class="fa-solid fa-sliders"></i>
+                </div>
+                <div class="pcc-text">
+                  <span class="pcc-title">Delivery Compensation Model & Rate Settings</span>
+                  <span class="pcc-subtitle">Choose between Tiered Standard, Milestone Incentive, or Flat Linear KM rates & test trip simulator</span>
+                </div>
+              </div>
+              <div class="pcc-right">
+                <span class="pcc-state-pill" id="pcc-state-pill"><i class="fa-solid fa-gear"></i> Configure Rates</span>
+                <span class="pcc-chevron" id="pcc-chevron"><i class="fa-solid fa-chevron-down"></i></span>
+              </div>
+            </button>
+
+            <div class="payout-config-collapsible-body" id="payout-config-collapsible-body" style="display: none;">
+              <!-- 3 COMPACT QUICK-SELECT BUTTONS FOR PAYOUT MODELS -->
+              <div class="payout-methods-grid" id="payout-methods-selector" role="tablist" aria-label="Payout compensation models">
+                <!-- Button 1: Tiered Standard Base Pay -->
+                <button type="button" class="payout-method-card active" data-method="tiered_standard" id="pm-card-tiered-standard" role="tab" aria-selected="true">
+                  <div class="pm-card-top">
+                    <span class="pm-badge badge-green"><i class="fa-solid fa-shield-halved"></i> Recommended</span>
+                    <span class="pm-radio"><i class="fa-solid fa-circle-check"></i></span>
+                  </div>
+                  <h3 class="pm-title">1. Tiered Standard</h3>
+                  <div class="pm-formula-tag">
+                    <i class="fa-solid fa-calculator"></i> <span id="formula-tag-ts">₹25 first 1.0 km + ₹10/km extra</span>
+                  </div>
+                  <div class="pm-open-hint"><i class="fa-solid fa-pen-to-square"></i> Tap to Edit Settings</div>
+                  <p class="pm-desc" style="display:none;">Guaranteed ₹25 base pay for first 1.0 km + ₹10/km after. Protects profit margins while ensuring fair pay for short deliveries.</p>
+                  <div class="pm-example-row" style="display:none;">
+                    <span>Trip 1.31 km:</span> <strong class="pm-highlight" id="example-ts-calc">₹28.10</strong>
+                  </div>
+                </button>
+
+                <!-- Button 2: Tiered + Milestone Volume Incentive -->
+                <button type="button" class="payout-method-card" data-method="tiered_milestone" id="pm-card-tiered-milestone" role="tab" aria-selected="false">
+                  <div class="pm-card-top">
+                    <span class="pm-badge badge-purple"><i class="fa-solid fa-fire"></i> High Volume</span>
+                    <span class="pm-radio"><i class="fa-regular fa-circle"></i></span>
+                  </div>
+                  <h3 class="pm-title">2. Milestone Incentive</h3>
+                  <div class="pm-formula-tag">
+                    <i class="fa-solid fa-trophy"></i> <span id="formula-tag-tm">₹25 base + ₹10/km (1-10) → ₹15/km (11+)</span>
+                  </div>
+                  <div class="pm-open-hint"><i class="fa-solid fa-sliders"></i> Open Settings</div>
+                  <p class="pm-desc" style="display:none;">Regular ₹25 + ₹10/km for first 10 orders. After 10 orders, rate surges to ₹15/km to reward fast, hardworking riders.</p>
+                  <div class="pm-example-row" style="display:none;">
+                    <span>Trip 1.31 km:</span> <span id="example-tm-calc">1-10: <strong>₹28.10</strong> • 11+: <strong class="pm-highlight-purple">₹29.65</strong></span>
+                  </div>
+                </button>
+
+                <!-- Button 3: Flat Linear Rate -->
+                <button type="button" class="payout-method-card" data-method="flat_linear" id="pm-card-flat-linear" role="tab" aria-selected="false">
+                  <div class="pm-card-top">
+                    <span class="pm-badge badge-amber"><i class="fa-solid fa-ruler-horizontal"></i> Direct KM</span>
+                    <span class="pm-radio"><i class="fa-regular fa-circle"></i></span>
+                  </div>
+                  <h3 class="pm-title">3. Flat Linear Rate</h3>
+                  <div class="pm-formula-tag">
+                    <i class="fa-solid fa-road"></i> <span id="formula-tag-fl">₹30 per exact road km</span>
+                  </div>
+                  <div class="pm-open-hint"><i class="fa-solid fa-sliders"></i> Open Settings</div>
+                  <p class="pm-desc" style="display:none;">Straight ₹30 per kilometer driven without fixed base fare. Traditional benchmark model.</p>
+                  <div class="pm-example-row" style="display:none;">
+                    <span>Trip 1.31 km:</span> <strong class="pm-highlight" id="example-fl-calc">₹39.30</strong>
+                  </div>
+                </button>
+              </div>
+
+              <!-- INTERACTIVE PARAMETER CONFIGURATION & STEPPERS PANEL -->
+              <div class="payout-settings-panel" id="payout-settings-panel" style="display: none;">
+                <div class="panel-header-row">
+                  <div class="panel-title-wrap">
+                    <h4 class="panel-title"><i class="fa-solid fa-sliders"></i> <span id="panel-active-title">Tiered Standard Base Pay Settings</span></h4>
+                    <p class="panel-subtitle">Use the <strong>+</strong> and <strong>−</strong> buttons to adjust rates. All changes calculate instantly.</p>
+                  </div>
+                  <div class="panel-actions">
+                    <button type="button" class="btn-close-payout-config" id="btn-close-payout-config" title="Close settings panel without saving">
+                      <i class="fa-solid fa-xmark"></i> Close
+                    </button>
+                    <button type="button" class="btn-save-payout-config" id="btn-save-payout-config">
+                      <i class="fa-solid fa-floppy-disk"></i> Save Payout Settings
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Active Model Summary Card (Shows description & example right inside settings panel) -->
+                <div class="active-model-summary-card" id="active-model-summary-card">
+                  <div class="ams-top">
+                    <span class="ams-badge badge-green" id="ams-badge"><i class="fa-solid fa-shield-halved"></i> Recommended Model</span>
+                    <span class="ams-formula-text" id="ams-rate-pill">₹25 first 1.0 km + ₹10/km extra</span>
+                    <span class="ams-example-text">Trip 1.31 km: <strong id="ams-calc-text">₹28.10</strong></span>
+                  </div>
+                  <p class="ams-desc" id="ams-desc">Guaranteed ₹25 base pay for first 1.0 km + ₹10/km after. Protects profit margins while ensuring fair pay for short deliveries.</p>
+                </div>
+
+                <!-- Form Controls for Method 1: Tiered Standard -->
+                <div class="payout-controls-group" id="controls-tiered-standard">
+                  <div class="stepper-grid">
+                    <!-- Base Fare -->
+                    <div class="stepper-item">
+                      <label for="cfg-ts-base-pay">Guaranteed Base Pay</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-ts-base-pay" data-step="1" title="Decrease base pay">− ₹1</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-ts-base-pay" min="0" max="200" step="1" value="25" />
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-ts-base-pay" data-step="1" title="Increase base pay">+ ₹1</button>
+                      </div>
+                      <span class="stepper-hint">Fixed minimum fare for nearby trips</span>
+                    </div>
+
+                    <!-- Base Distance -->
+                    <div class="stepper-item">
+                      <label for="cfg-ts-base-km">Base Distance Threshold</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-ts-base-km" data-step="0.1" title="Decrease base km">− 0.1</button>
+                        <div class="stepper-input-wrap">
+                          <input type="number" id="cfg-ts-base-km" min="0.1" max="10" step="0.1" value="1.0" />
+                          <span class="step-unit-suffix">km</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-ts-base-km" data-step="0.1" title="Increase base km">+ 0.1</button>
+                      </div>
+                      <span class="stepper-hint">Initial distance covered by base pay</span>
+                    </div>
+
+                    <!-- Extra KM Surcharge -->
+                    <div class="stepper-item">
+                      <label for="cfg-ts-extra-km">Extra Distance Surcharge</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-ts-extra-km" data-step="1" title="Decrease extra km rate">− ₹1</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-ts-extra-km" min="0" max="100" step="1" value="10" />
+                          <span class="step-unit-suffix">/ km</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-ts-extra-km" data-step="1" title="Increase extra km rate">+ ₹1</button>
+                      </div>
+                      <span class="stepper-hint">Added for every km beyond base threshold</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Form Controls for Method 2: Tiered Milestone -->
+                <div class="payout-controls-group" id="controls-tiered-milestone" style="display: none;">
+                  <div class="stepper-grid">
+                    <!-- Base Fare -->
+                    <div class="stepper-item">
+                      <label for="cfg-tm-base-pay">Guaranteed Base Pay</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-tm-base-pay" data-step="1">− ₹1</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-tm-base-pay" min="0" max="200" step="1" value="25" />
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-tm-base-pay" data-step="1">+ ₹1</button>
+                      </div>
+                      <span class="stepper-hint">Base pay per delivery</span>
+                    </div>
+
+                    <!-- Base Distance -->
+                    <div class="stepper-item">
+                      <label for="cfg-tm-base-km">Base Distance Threshold</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-tm-base-km" data-step="0.1">− 0.1</button>
+                        <div class="stepper-input-wrap">
+                          <input type="number" id="cfg-tm-base-km" min="0.1" max="10" step="0.1" value="1.0" />
+                          <span class="step-unit-suffix">km</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-tm-base-km" data-step="0.1">+ 0.1</button>
+                      </div>
+                      <span class="stepper-hint">Distance covered by base pay</span>
+                    </div>
+
+                    <!-- Regular Extra KM -->
+                    <div class="stepper-item">
+                      <label for="cfg-tm-extra-km">Regular Extra KM Rate</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-tm-extra-km" data-step="1">− ₹1</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-tm-extra-km" min="0" max="100" step="1" value="10" />
+                          <span class="step-unit-suffix">/ km</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-tm-extra-km" data-step="1">+ ₹1</button>
+                      </div>
+                      <span class="stepper-hint">For orders up to milestone</span>
+                    </div>
+
+                    <!-- Milestone Order Count -->
+                    <div class="stepper-item">
+                      <label for="cfg-tm-milestone">Milestone Target Orders</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-tm-milestone" data-step="1">− 1</button>
+                        <div class="stepper-input-wrap">
+                          <input type="number" id="cfg-tm-milestone" min="1" max="50" step="1" value="10" />
+                          <span class="step-unit-suffix">trips</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-tm-milestone" data-step="1">+ 1</button>
+                      </div>
+                      <span class="stepper-hint">Threshold before surge kicks in</span>
+                    </div>
+
+                    <!-- Surge Extra KM -->
+                    <div class="stepper-item">
+                      <label for="cfg-tm-surge-km">Surge Extra KM Rate (Post-Milestone)</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-tm-surge-km" data-step="1">− ₹1</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-tm-surge-km" min="0" max="100" step="1" value="15" />
+                          <span class="step-unit-suffix">/ km</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-tm-surge-km" data-step="1">+ ₹1</button>
+                      </div>
+                      <span class="stepper-hint">Earned from order (Milestone + 1) onwards</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Form Controls for Method 3: Flat Linear Rate -->
+                <div class="payout-controls-group" id="controls-flat-linear" style="display: none;">
+                  <div class="stepper-grid">
+                    <!-- Flat Rate per KM -->
+                    <div class="stepper-item">
+                      <label for="cfg-fl-rate">Flat Rate per Road KM</label>
+                      <div class="stepper-control">
+                        <button type="button" class="btn-step" data-action="dec" data-target="cfg-fl-rate" data-step="1">− ₹1</button>
+                        <div class="stepper-input-wrap">
+                          <span class="step-unit-prefix">₹</span>
+                          <input type="number" id="cfg-fl-rate" min="1" max="100" step="1" value="30" />
+                          <span class="step-unit-suffix">/ km</span>
+                        </div>
+                        <button type="button" class="btn-step" data-action="inc" data-target="cfg-fl-rate" data-step="1">+ ₹1</button>
+                      </div>
+                      <span class="stepper-hint">Linear payout per kilometer driven</span>
+                    </div>
+
+                    <!-- Presets for Flat Linear -->
+                    <div class="stepper-item presets-container">
+                      <label>Quick Presets</label>
+                      <div class="fl-presets-chips">
+                        <button type="button" class="btn-fl-preset" data-rate="15">₹15/km</button>
+                        <button type="button" class="btn-fl-preset" data-rate="20">₹20/km</button>
+                        <button type="button" class="btn-fl-preset" data-rate="25">₹25/km</button>
+                        <button type="button" class="btn-fl-preset active" data-rate="30">₹30/km</button>
+                        <button type="button" class="btn-fl-preset" data-rate="35">₹35/km</button>
+                      </div>
+                      <span class="stepper-hint">Tap preset to set rate immediately</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Customer Unreachable Doorstep Compensation Policy -->
+                <div class="payout-controls-group" id="controls-unreachable-policy">
+                  <div class="unreachable-policy-label-row">
+                    <label for="payout-undelivered-mode" class="unreachable-policy-label">
+                      <i class="fa-solid fa-phone-slash" style="color: #F59E0B;"></i> Customer Unreachable Compensation
+                    </label>
+                    <span class="unreachable-badge">When returned to kitchen</span>
+                  </div>
+                  <div class="unreachable-controls-row">
+                    <select id="payout-undelivered-mode" class="unreachable-select">
+                      <option value="zero">₹0 (No Compensation - Default)</option>
+                      <option value="half">50% Half Distance Pay (Compensate rider trip)</option>
+                      <option value="base">Fixed Base Fare (₹25 standard trip base)</option>
+                      <option value="full">100% Full Trip Pay (Returned / Customer Refused)</option>
+                      <option value="custom">Custom Fixed Fuel Allowance (₹)</option>
+                    </select>
+                    <div id="wrap-undelivered-custom" class="unreachable-custom-wrap">
+                      <span class="unreachable-currency">₹</span>
+                      <input type="number" id="payout-undelivered-amount" min="0" max="200" step="5" value="20" class="unreachable-custom-input" />
+                    </div>
+                  </div>
+                  <span class="stepper-hint" id="undelivered-mode-hint">
+                    If rider waited 10 minutes at doorstep and had to return food to kitchen, choose trip compensation policy.
+                  </span>
+                </div>
+
+                <!-- LIVE INTERACTIVE TRIP CALCULATOR PREVIEW -->
+                <div class="live-calc-card">
+                  <div class="calc-row">
+                    <div class="calc-input-block">
+                      <label for="sim-trip-distance"><i class="fa-solid fa-route"></i> Test Trip Distance:</label>
+                      <div class="sim-input-wrap">
+                        <button type="button" class="btn-sim-step" id="btn-sim-dec">− 0.1</button>
+                        <input type="number" id="sim-trip-distance" min="0.1" max="25" step="0.05" value="1.31" />
+                        <span class="sim-unit">km</span>
+                        <button type="button" class="btn-sim-step" id="btn-sim-inc">+ 0.1</button>
+                      </div>
+                    </div>
+                    <div class="calc-result-block">
+                      <div class="calc-result-tag">Trip Payout Preview:</div>
+                      <div class="calc-result-val" id="sim-payout-val">₹28.10</div>
+                      <div class="calc-breakdown-text" id="sim-breakdown-text">₹25.00 (first 1.0 km) + ₹3.10 (0.31 km × ₹10/km)</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Hidden input to maintain backward compatibility with legacy scripts looking for #input-km-rate -->
+                <input type="hidden" id="input-km-rate" value="15" />
+                <button type="button" id="btn-save-km-rate" style="display: none;"></button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div><!-- End #view-payouts -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 5: DELIVERY BOY FLEET DIRECTORY & PASSCODES           -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-fleet" style="display: none;">
+        <section class="owner-section" id="section-riders">
+          <div class="section-header-row">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-motorcycle"></i> Delivery Boys & Login PINs</h2>
+              <p class="section-sub">Manage your delivery team, set vehicle types, and view secret 4-digit PINs they use to log in.</p>
+            </div>
+            <div class="section-badge-info">
+              <button type="button" class="btn-owner-add-rider" id="btn-owner-add-rider" title="Onboard New Delivery Boy">
+                <i class="fa-solid fa-user-plus"></i> Add Delivery Boy
+              </button>
+              <!-- View Toggle: Cards vs Table -->
+              <div class="view-toggle-wrap" id="rider-view-toggle">
+                <button type="button" class="btn-view-toggle active" data-view="cards" title="Show Mobile Cards View">
+                  <i class="fa-solid fa-table-cells-large"></i> Cards
+                </button>
+                <button type="button" class="btn-view-toggle" data-view="table" title="Show Spreadsheet Table View">
+                  <i class="fa-solid fa-table"></i> Table
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Live Fleet Duty Status Summary -->
+          <div class="fleet-duty-summary-bar" id="fleet-duty-summary-bar" aria-live="polite">
+            <span class="fleet-duty-summary-chip online"><span class="duty-dot"></span> <strong id="fleet-count-online">0</strong> On Duty</span>
+            <span class="fleet-duty-summary-chip offline"><span class="duty-dot"></span> <strong id="fleet-count-offline">0</strong> Off Duty</span>
+            <span class="fleet-duty-summary-chip inactive" id="fleet-chip-inactive" style="display: none;"><span class="duty-dot"></span> <strong id="fleet-count-inactive">0</strong> Deactivated</span>
+          </div>
+
+          <!-- Mobile Delivery Boy Cards -->
+          <div class="owner-cards-grid" id="rider-cards-container">
+            <!-- Populated dynamically via owner.js -->
+          </div>
+
+          <!-- Rider Fleet Table -->
+          <div class="owner-table-wrapper" id="rider-table-wrapper">
+            <table class="owner-table" id="owner-rider-table">
+              <thead>
+                <tr>
+                  <th>Delivery Boy</th>
+                  <th>Vehicle</th>
+                  <th>Login PIN</th>
+                  <th class="text-center">Orders Delivered</th>
+                  <th class="text-center">Total KMs Driven</th>
+                  <th class="text-center">Avg KM / Trip</th>
+                  <th class="text-right">COD Cash in Hand</th>
+                  <th class="text-right">Online Orders</th>
+                  <th class="text-right">Rider Payout</th>
+                  <th class="text-right">Net Cash to Drawer</th>
+                  <th class="text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rider-table-body">
+                <!-- Dynamically populated -->
+                <tr>
+                  <td colspan="11" class="table-loading">
+                    <div class="loading-spinner"><i class="fa-solid fa-spinner fa-spin"></i> Loading delivery fleet data...</div>
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot id="rider-table-footer" style="display: none;">
+                <tr class="table-totals-row">
+                  <td colspan="3"><strong>FLEET TOTALS</strong></td>
+                  <td class="text-center" id="foot-total-deliveries">0</td>
+                  <td class="text-center" id="foot-total-kms">0.0 km</td>
+                  <td class="text-center" id="foot-avg-km">0.0 km</td>
+                  <td class="text-right num-amber" id="foot-total-cash">₹0</td>
+                  <td class="text-right" id="foot-total-online">0</td>
+                  <td class="text-right num-purple" id="foot-total-payouts">₹0</td>
+                  <td class="text-right num-emerald" id="foot-total-net-deposit">₹0</td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </section>
+      </div><!-- End #view-fleet -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 6: SALES CALENDAR & HISTORICAL AUDIT REPORTS (READ-ONLY)-->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-reports" style="display: none;">
+        <section class="owner-section" id="section-reports">
+          <!-- Section Header -->
+          <div class="section-header-row">
+            <div>
+              <div class="reports-header-title-wrap">
+                <h2 class="section-title"><i class="fa-solid fa-calendar-days"></i> Sales Calendar & Financial Audit Reports</h2>
+                <span class="readonly-badge-pill" title="This view is strictly read-only for financial auditing">
+                  <i class="fa-solid fa-shield-halved"></i> 100% Read-Only
+                </span>
+              </div>
+              <p class="section-sub">Pick any date (current or past) to audit that day's earnings, or select a date range ("till this date to this date") for a comprehensive sales, cash, UPI, and rider payout report.</p>
+            </div>
+            <div class="section-badge-info">
+              <button type="button" class="btn-owner-action" id="btn-print-calendar-report" title="Print Selected Period Executive Report">
+                <i class="fa-solid fa-print"></i> <span class="hide-mobile">Print Statement</span>
+              </button>
+              <button type="button" class="btn-owner-action" id="btn-export-calendar-csv" title="Export Selected Period to CSV">
+                <i class="fa-solid fa-file-csv"></i> <span class="hide-mobile">Export CSV</span>
+              </button>
+              <button type="button" class="btn-owner-action" id="btn-sync-to-overview" title="Apply this date selection across all Owner views">
+                <i class="fa-solid fa-sliders"></i> <span class="hide-mobile">Filter Entire Portal</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Mobile-Optimized Compact Calendar Dropdown Bar -->
+          <div class="calendar-compact-bar" id="calendar-compact-bar">
+            <div class="cal-compact-main" id="btn-toggle-calendar-panel" role="button" tabindex="0" title="Tap to open or close calendar">
+              <div class="cal-compact-date-wrap">
+                <span class="cal-compact-icon"><i class="fa-solid fa-calendar-days"></i></span>
+                <div>
+                  <div class="cal-compact-horizon-label" id="cal-bar-type-tag">SINGLE DAY REPORT</div>
+                  <div class="cal-compact-date" id="cal-bar-date-display">Today, 04 Nov 2026</div>
+                </div>
+              </div>
+              <div class="cal-compact-action-wrap">
+                <span class="cal-compact-hint-badge" id="cal-compact-hint-badge"><i class="fa-solid fa-sliders"></i> Change Date</span>
+                <i class="fa-solid fa-chevron-down cal-dropdown-arrow" id="cal-toggle-chevron"></i>
+              </div>
+            </div>
+
+            <!-- Quick 1-Tap Presets Strip (Instant Switching Without Scrolling) -->
+            <div class="calendar-presets-pills cal-quick-strip" id="calendar-presets-pills">
+              <button type="button" class="cal-preset-pill active" data-preset="today">Today</button>
+              <button type="button" class="cal-preset-pill" data-preset="yesterday">Yesterday</button>
+              <button type="button" class="cal-preset-pill" data-preset="last7">7 Days</button>
+              <button type="button" class="cal-preset-pill" data-preset="thismonth">This Month</button>
+              <button type="button" class="cal-preset-pill" data-preset="lastmonth">Last Month</button>
+              <button type="button" class="cal-preset-pill" data-preset="all">All-Time</button>
+            </div>
+          </div>
+
+          <!-- Collapsible Calendar Drawer / Dropdown Panel -->
+          <div class="owner-calendar-collapsible-wrapper" id="owner-calendar-collapsible-wrapper" style="display: none;">
+            <div class="owner-calendar-card" id="owner-calendar-card">
+              <div class="calendar-top-controls">
+                <!-- Mode Switcher -->
+                <div class="calendar-mode-toggle" id="calendar-mode-toggle">
+                  <button type="button" class="cal-mode-btn active" data-mode="single" id="btn-cal-mode-single">
+                    <i class="fa-solid fa-calendar-day"></i> Single Day View
+                  </button>
+                  <button type="button" class="cal-mode-btn" data-mode="range" id="btn-cal-mode-range">
+                    <i class="fa-solid fa-calendar-week"></i> Date Range (From – To)
+                  </button>
+                </div>
+                <button type="button" class="btn-cal-close-panel" id="btn-done-calendar-top" title="Close Calendar">
+                  <i class="fa-solid fa-xmark"></i> Close
+                </button>
+              </div>
+
+              <div class="calendar-body-layout">
+                <!-- Left/Center: Visual Calendar Month -->
+                <div class="calendar-month-widget">
+                  <div class="calendar-month-header">
+                    <button type="button" class="btn-cal-nav" id="btn-cal-prev" title="Previous Month">
+                      <i class="fa-solid fa-chevron-left"></i>
+                    </button>
+                    <div class="calendar-month-title-wrap">
+                      <h3 class="calendar-month-name" id="cal-month-year-label">November 2026</h3>
+                      <button type="button" class="btn-cal-jump-today" id="btn-cal-jump-today">Jump to Today</button>
+                    </div>
+                    <button type="button" class="btn-cal-nav" id="btn-cal-next" title="Next Month">
+                      <i class="fa-solid fa-chevron-right"></i>
+                    </button>
+                  </div>
+
+                  <!-- Calendar Weekdays -->
+                  <div class="calendar-weekdays-row">
+                    <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+                  </div>
+
+                  <!-- Calendar Days Grid (Populated dynamically) -->
+                  <div class="calendar-days-grid" id="calendar-days-grid">
+                    <!-- Populated by renderCalendarMonth() -->
+                  </div>
+
+                  <div class="calendar-legend-hint">
+                    <span class="legend-item"><span class="cal-dot-sample has-sales"></span> Has Orders / Sales</span>
+                    <span class="legend-item"><span class="cal-dot-sample today"></span> Today</span>
+                    <span class="legend-item"><span class="cal-dot-sample selected"></span> Selected</span>
+                    <span class="legend-item"><span class="cal-dot-sample range"></span> Date Range Span</span>
+                  </div>
+                </div>
+
+                <!-- Right: Direct Date Input & Selection Meta -->
+                <div class="calendar-direct-panel">
+                  <h4 class="direct-panel-title"><i class="fa-solid fa-clock-rotate-left"></i> Date Horizon Selection</h4>
+                  <div class="direct-inputs-grid">
+                    <div class="direct-input-group">
+                      <label for="report-input-start">From / Single Date:</label>
+                      <input type="date" id="report-input-start" class="cal-native-input" />
+                    </div>
+                    <div class="direct-input-group" id="report-input-end-group" style="display: none;">
+                      <label for="report-input-end">Till Date:</label>
+                      <input type="date" id="report-input-end" class="cal-native-input" />
+                    </div>
+                  </div>
+
+                  <button type="button" class="btn-cal-apply-direct" id="btn-cal-apply-direct">
+                    <i class="fa-solid fa-magnifying-glass-chart"></i> Generate Audit Report
+                  </button>
+
+                  <div class="calendar-selected-summary-card" id="cal-selected-summary-card">
+                    <span class="summary-card-label">CURRENT AUDIT HORIZON</span>
+                    <div class="summary-card-date" id="cal-active-range-label">Wednesday, 04 Nov 2026</div>
+                    <div class="summary-card-sub" id="cal-active-range-sub">Single day sales & rider payout audit</div>
+                  </div>
+
+                  <div class="calendar-readonly-note">
+                    <i class="fa-solid fa-lock"></i>
+                    <span><strong>Audit Protection:</strong> Historical financial figures, cash transactions, and rider settlement calculations are displayed in strict read-only mode to preserve ledger accuracy.</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Close Done Bar at bottom of calendar -->
+              <div class="calendar-bottom-done-row">
+                <button type="button" class="btn-done-calendar" id="btn-done-calendar">
+                  <i class="fa-solid fa-check"></i> Done (Apply & View Report)
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dynamic Report Content Area (Updated upon selecting date or date range) -->
+          <div class="report-dynamic-content" id="report-dynamic-content">
+            <!-- Active Horizon Banner -->
+            <div class="report-horizon-banner">
+              <div class="horizon-badge-group">
+                <span class="horizon-calendar-icon"><i class="fa-solid fa-calendar-check"></i></span>
+                <div>
+                  <div class="horizon-type-tag" id="report-banner-type-tag">SINGLE DAY REPORT</div>
+                  <h3 class="horizon-date-heading" id="report-banner-date-heading">Wednesday, 04 November 2026</h3>
+                </div>
+              </div>
+              <div class="horizon-meta-group">
+                <span class="report-meta-chip"><i class="fa-solid fa-shield-halved"></i> Read-Only Record</span>
+                <span class="report-meta-chip" id="report-banner-orders-count">0 Delivered Orders</span>
+                <span class="report-meta-chip" id="report-banner-timestamp">Generated: Live</span>
+              </div>
+            </div>
+
+            <!-- Executive Metric Cards -->
+            <div class="report-kpi-grid">
+              <!-- Card 1: Total Sales -->
+              <div class="report-kpi-card card-revenue">
+                <div class="report-kpi-top">
+                  <span class="report-kpi-icon icon-gold"><i class="fa-solid fa-indian-rupee-sign"></i></span>
+                  <span class="report-kpi-title">TOTAL SALES EARNINGS</span>
+                </div>
+                <div class="report-kpi-val" id="rep-total-revenue">₹0</div>
+                <div class="report-kpi-sub">
+                  <span id="rep-delivered-count">0 delivered orders</span>
+                  <span class="kpi-dot">•</span>
+                  <span id="rep-aov">AOV: ₹0</span>
+                </div>
+              </div>
+
+              <!-- Card 2: Cash (COD) -->
+              <div class="report-kpi-card card-cash">
+                <div class="report-kpi-top">
+                  <span class="report-kpi-icon icon-amber"><i class="fa-solid fa-money-bill-wave"></i></span>
+                  <span class="report-kpi-title">CASH (COD) COLLECTED</span>
+                </div>
+                <div class="report-kpi-val num-amber" id="rep-cod-revenue">₹0</div>
+                <div class="report-kpi-sub">
+                  <span id="rep-cod-count">0 cash orders</span>
+                  <span class="kpi-dot">•</span>
+                  <span id="rep-cod-percent">0% of Sales</span>
+                </div>
+              </div>
+
+              <!-- Card 3: Online & UPI -->
+              <div class="report-kpi-card card-online">
+                <div class="report-kpi-top">
+                  <span class="report-kpi-icon icon-teal"><i class="fa-solid fa-credit-card"></i></span>
+                  <span class="report-kpi-title">UPI & ONLINE (BANK)</span>
+                </div>
+                <div class="report-kpi-val num-teal" id="rep-online-revenue">₹0</div>
+                <div class="report-kpi-sub">
+                  <span id="rep-online-count">0 UPI/prepaid orders</span>
+                  <span class="kpi-dot">•</span>
+                  <span id="rep-online-percent">0% of Sales</span>
+                </div>
+              </div>
+
+              <!-- Card 4: Paid to Riders -->
+              <div class="report-kpi-card card-rider">
+                <div class="report-kpi-top">
+                  <span class="report-kpi-icon icon-purple"><i class="fa-solid fa-motorcycle"></i></span>
+                  <span class="report-kpi-title">PAID TO RIDERS</span>
+                </div>
+                <div class="report-kpi-val num-purple" id="rep-rider-payouts">₹0</div>
+                <div class="report-kpi-sub">
+                  <span id="rep-rider-deliveries">0 deliveries</span>
+                  <span class="kpi-dot">•</span>
+                  <span id="rep-fleet-kms">0.0 km driven</span>
+                </div>
+              </div>
+
+              <!-- Card 5: Net Drawer Cash -->
+              <div class="report-kpi-card card-drawer">
+                <div class="report-kpi-top">
+                  <span class="report-kpi-icon icon-emerald"><i class="fa-solid fa-vault"></i></span>
+                  <span class="report-kpi-title">NET CASH IN DRAWER</span>
+                </div>
+                <div class="report-kpi-val num-emerald" id="rep-drawer-net">₹0</div>
+                <div class="report-kpi-sub">
+                  <span id="rep-drawer-math">Cash Collected − Payouts</span>
+                </div>
+              </div>
+
+              <!-- Card 6: Net Restaurant Retention -->
+              <div class="report-kpi-card card-retention">
+                <div class="report-kpi-top">
+                  <span class="report-kpi-icon icon-blue"><i class="fa-solid fa-scale-balanced"></i></span>
+                  <span class="report-kpi-title">NET SALES RETENTION</span>
+                </div>
+                <div class="report-kpi-val num-blue" id="rep-net-retention">₹0</div>
+                <div class="report-kpi-sub">
+                  <span>Sales minus Rider Delivery Pay</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Cash vs Online Visual Split -->
+            <div class="report-ratio-card">
+              <div class="ratio-bar-header">
+                <span class="ratio-title"><i class="fa-solid fa-chart-pie"></i> Payment Mode Breakdown (Cash vs UPI)</span>
+                <div class="ratio-legend">
+                  <span class="legend-item legend-cash"><span class="legend-square"></span> COD Cash: <strong id="rep-legend-cash">₹0 (0%)</strong></span>
+                  <span class="legend-item legend-online"><span class="legend-square"></span> Online & UPI: <strong id="rep-legend-online">₹0 (0%)</strong></span>
+                </div>
+              </div>
+              <div class="ratio-bar-track">
+                <div class="ratio-segment segment-cash" id="rep-bar-cash" style="width: 50%;"></div>
+                <div class="ratio-segment segment-online" id="rep-bar-online" style="width: 50%;"></div>
+              </div>
+            </div>
+
+            <!-- Section 1: Delivery Boy Payouts Dropdown Bar -->
+            <div class="report-detail-accordion" id="report-section-riders">
+              <div class="report-accordion-bar" id="rep-bar-riders-toggle" role="button" tabindex="0" aria-expanded="false" title="Tap to expand or collapse rider payouts">
+                <div class="rep-bar-left">
+                  <span class="rep-bar-icon-bubble icon-purple"><i class="fa-solid fa-motorcycle"></i></span>
+                  <div>
+                    <h3 class="rep-bar-title">Delivery Boys Payouts & Performance</h3>
+                    <span class="rep-bar-sub" id="rep-bar-preview-riders">0 Riders · ₹0 Payout</span>
+                  </div>
+                </div>
+                <div class="rep-bar-right">
+                  <span class="rep-tap-hint">Tap to view full table</span>
+                  <i class="fa-solid fa-chevron-down rep-chevron" id="chevron-riders"></i>
+                </div>
+              </div>
+
+              <div class="report-accordion-body" id="rep-body-riders" style="display: none;">
+                <div class="owner-table-wrapper">
+                  <table class="owner-table" id="report-rider-table">
+                    <thead>
+                      <tr>
+                        <th>Delivery Boy</th>
+                        <th>Vehicle</th>
+                        <th class="text-center">Deliveries</th>
+                        <th class="text-center">Total KMs</th>
+                        <th class="text-right">Rider Payout</th>
+                        <th class="text-right">COD Cash in Hand</th>
+                        <th class="text-right">Net to Drawer</th>
+                        <th class="text-center">Settlement Status</th>
+                      </tr>
+                    </thead>
+                    <tbody id="report-rider-tbody">
+                      <!-- Populated dynamically -->
+                    </tbody>
+                    <tfoot id="report-rider-tfoot">
+                      <tr class="table-totals-row">
+                        <td colspan="2"><strong>FLEET AUDIT TOTALS</strong></td>
+                        <td class="text-center" id="rep-foot-deliveries">0</td>
+                        <td class="text-center" id="rep-foot-kms">0.0 km</td>
+                        <td class="text-right num-purple" id="rep-foot-payouts">₹0</td>
+                        <td class="text-right num-amber" id="rep-foot-cash">₹0</td>
+                        <td class="text-right num-emerald" id="rep-foot-net">₹0</td>
+                        <td class="text-center"><span class="status-chip success">Audited</span></td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Section 2: Menu Items & Dishes Sold Dropdown Bar -->
+            <div class="report-detail-accordion" id="report-section-dishes">
+              <div class="report-accordion-bar" id="rep-bar-dishes-toggle" role="button" tabindex="0" aria-expanded="false" title="Tap to expand or collapse dish sales">
+                <div class="rep-bar-left">
+                  <span class="rep-bar-icon-bubble icon-gold"><i class="fa-solid fa-utensils"></i></span>
+                  <div>
+                    <h3 class="rep-bar-title">Menu Items & Dish Sales Audit</h3>
+                    <span class="rep-bar-sub" id="rep-bar-preview-dishes">0 Dishes Sold · ₹0</span>
+                  </div>
+                </div>
+                <div class="rep-bar-right">
+                  <span class="rep-tap-hint">Tap to view full table</span>
+                  <i class="fa-solid fa-chevron-down rep-chevron" id="chevron-dishes"></i>
+                </div>
+              </div>
+
+              <div class="report-accordion-body" id="rep-body-dishes" style="display: none;">
+                <div class="owner-table-wrapper">
+                  <table class="owner-table" id="report-dishes-table">
+                    <thead>
+                      <tr>
+                        <th>Menu Item</th>
+                        <th>Category</th>
+                        <th class="text-center">Quantity Sold</th>
+                        <th class="text-right">Unit Price</th>
+                        <th class="text-right">Total Revenue</th>
+                        <th class="text-right">% of Food Sales</th>
+                      </tr>
+                    </thead>
+                    <tbody id="report-dishes-tbody">
+                      <!-- Populated dynamically -->
+                    </tbody>
+                    <tfoot id="report-dishes-tfoot">
+                      <tr class="table-totals-row">
+                        <td colspan="2"><strong>TOTAL DISH SALES</strong></td>
+                        <td class="text-center" id="rep-dishes-total-qty">0 items</td>
+                        <td></td>
+                        <td class="text-right num-gold" id="rep-dishes-total-revenue">₹0</td>
+                        <td class="text-right">100%</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Section 3: Orders Stream Audit List Dropdown Bar -->
+            <div class="report-detail-accordion" id="report-section-orders">
+              <div class="report-accordion-bar" id="rep-bar-orders-toggle" role="button" tabindex="0" aria-expanded="false" title="Tap to expand or collapse orders and receipts">
+                <div class="rep-bar-left">
+                  <span class="rep-bar-icon-bubble icon-blue"><i class="fa-solid fa-receipt"></i></span>
+                  <div>
+                    <h3 class="rep-bar-title">Orders Audit Log & Receipts (<span id="rep-orders-count-label">0</span>)</h3>
+                    <span class="rep-bar-sub" id="rep-bar-preview-orders">0 Orders in Horizon</span>
+                  </div>
+                </div>
+                <div class="rep-bar-right">
+                  <span class="rep-tap-hint">Tap to view & search orders</span>
+                  <i class="fa-solid fa-chevron-down rep-chevron" id="chevron-orders"></i>
+                </div>
+              </div>
+
+              <div class="report-accordion-body" id="rep-body-orders" style="display: none;">
+                <div class="report-orders-filter-row" style="margin-bottom: 12px; padding: 12px 14px 0 14px;">
+                  <div class="search-input-wrap">
+                    <i class="fa-solid fa-magnifying-glass"></i>
+                    <input type="text" id="report-orders-search" placeholder="Search order ID, customer, rider, phone...">
+                  </div>
+                  <div class="status-pills-row" id="report-status-pills">
+                    <button type="button" class="order-filter-pill active" data-rep-status="all">All</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="delivered">Delivered</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="cash">Cash (COD)</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="online">UPI/Online</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="cancelled">Cancelled</button>
+                  </div>
+                </div>
+
+                <div class="owner-table-wrapper">
+                  <table class="owner-table" id="report-orders-table">
+                    <thead>
+                      <tr>
+                        <th>Order ID</th>
+                        <th>Time</th>
+                        <th>Customer & Phone</th>
+                        <th>Items Ordered</th>
+                        <th>Payment Mode</th>
+                        <th>Assigned Rider</th>
+                        <th class="text-right">Total Amount</th>
+                        <th class="text-center">Status</th>
+                        <th class="text-center">Invoice</th>
+                      </tr>
+                    </thead>
+                    <tbody id="report-orders-tbody">
+                      <!-- Populated dynamically -->
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+          </div><!-- End #report-dynamic-content -->
+        </section>
+      </div><!-- End #view-reports -->
+
+      <!-- ========================================================== -->
+      <!-- VIEW 7: CORNERS SEPARATED LEDGER, MARKUPS & PAYOUTS        -->
+      <!-- ========================================================== -->
+      <div class="owner-view-tab" id="view-owner-corners" style="display: none;">
+        <section class="owner-section">
+          <div class="section-header-row" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+            <div>
+              <h2 class="section-title"><i class="fa-solid fa-store"></i> SMM Taj Corners — Separate Ledger &amp; Payouts</h2>
+              <p class="section-sub">Main Kitchen + Personal counters stay 100% separate from Outside Corner partner sales, item markups, software fee deductions &amp; manual settlements.</p>
+            </div>
+            <button type="button" class="btn-owner-action" id="btn-owner-refresh-corners">
+              <i class="fa-solid fa-rotate"></i> Refresh Corner Ledger
+            </button>
+          </div>
+
+          <!-- Separated Summary Tiles -->
+          <div class="owner-corners-summary-grid" id="owner-corners-summary-row">
+            <div class="owner-corner-kpi-card">
+              <span class="ock-label">Main Kitchen + Personal Revenue</span>
+              <strong class="ock-val" id="owner-corner-main-sales">₹0</strong>
+              <span class="ock-sub">Excludes Outside Corner pass-through</span>
+            </div>
+            <div class="owner-corner-kpi-card">
+              <span class="ock-label">Outside Corners Gross Base</span>
+              <strong class="ock-val" id="owner-corner-base-sales">₹0</strong>
+              <span class="ock-sub">Partner rate subtotal across orders</span>
+            </div>
+            <div class="owner-corner-kpi-card is-gold">
+              <span class="ock-label">Owner Item Cut / Commission Kept</span>
+              <strong class="ock-val" id="owner-corner-markup-earned">₹0</strong>
+              <span class="ock-sub">100% kept by Owner (daily fee never cuts commission)</span>
+            </div>
+            <div class="owner-corner-kpi-card is-emerald">
+              <span class="ock-label">Net Payable to Corners</span>
+              <strong class="ock-val" id="owner-corner-due-total">₹0</strong>
+              <span class="ock-sub">After daily software fee deduction from Corner share</span>
+            </div>
+          </div>
+
+          <!-- Master Offer Controls -->
+          <div class="owner-corners-master-bar" id="owner-corners-master-bar">
+            <label class="oc-toggle-label">
+              <input type="checkbox" id="owner-toggle-corners-coupons" checked>
+              <span>Allow Promo Coupons on Outside Corners</span>
+            </label>
+            <label class="oc-toggle-label">
+              <input type="checkbox" id="owner-toggle-corners-dynamic" checked>
+              <span>Allow Dynamic Deals on Outside Corners</span>
+            </label>
+            <span class="oc-personal-note"><i class="fa-solid fa-snowflake"></i> Personal / Inside counters flow directly inside Main Kitchen without separate billing or markups.</span>
+          </div>
+
+          <!-- Outside Corner Manual Settlements -->
+          <h3 class="owner-corner-subhead"><i class="fa-solid fa-money-check-dollar"></i> Outside Corner Payouts (Manual)</h3>
+          <div class="owner-corners-settlement-list" id="owner-corners-settlement-list">
+            <div style="padding:18px; color:#64748B;">Loading corner settlement balances...</div>
+          </div>
+
+          <!-- Owner Per-Item Cut / Markup Editor -->
+          <div style="margin-top:26px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+              <div>
+                <h3 class="owner-corner-subhead" style="margin:0;"><i class="fa-solid fa-tags"></i> Corner Menu Item Cuts (Corner Rate + Owner Cut = Storefront Price)</h3>
+                <p style="margin:3px 0 0; font-size:0.8rem; color:#64748B;">Outside Corners see ONLY Corner Rate on their portal &amp; bills. Customers pay Corner Rate + Owner Cut.</p>
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="owner-cut-corner-select" class="owner-form-input" style="min-width:190px; padding:8px 12px;"></select>
+                <button type="button" class="btn-mark-payout-paid" id="btn-publish-corner-cuts">
+                  <i class="fa-solid fa-cloud-arrow-up"></i> Publish Cuts to Menu
+                </button>
+              </div>
+            </div>
+            <div class="owner-corners-markup-editor" id="owner-corners-markup-editor"></div>
+          </div>
+
+          <!-- Payout History -->
+          <div style="margin-top:26px;">
+            <h3 class="owner-corner-subhead"><i class="fa-solid fa-clock-rotate-left"></i> Corner Payout History</h3>
+            <div id="owner-corners-payout-history"></div>
+          </div>
+        </section>
+      </div><!-- End #view-owner-corners -->
+
+    </main>
+
+    <!-- Footer -->
+    <footer class="owner-footer">
+      <div class="footer-left">
+        <span>👑 SMM Taj Imperia — Proprietor & Owner Portal</span>
+        <span class="footer-sep">•</span>
+        <span>Secure Read-Only Access</span>
+      </div>
+      <div class="footer-right">
+        <a href="/admin.html" class="footer-link"><i class="fa-solid fa-kitchen-set"></i> Kitchen Admin</a>
+        <a href="/delivery.html" class="footer-link"><i class="fa-solid fa-motorcycle"></i> Rider Portal</a>
+        <a href="/" class="footer-link"><i class="fa-solid fa-store"></i> Storefront</a>
+      </div>
+    </footer>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- 3. READ-ONLY ORDER INVOICE MODAL                               -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-invoice-modal" style="display: none;" role="dialog" aria-modal="true">
+    <div class="owner-modal-card">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-receipt"></i>
+          <div>
+            <h3 class="modal-order-id" id="modal-invoice-id">#TAJ-0000</h3>
+            <span class="modal-order-time" id="modal-invoice-time">Placed on --</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-invoice" aria-label="Close invoice">&times;</button>
+      </div>
+
+      <div class="owner-modal-body" id="modal-invoice-body">
+        <!-- Dynamically injected invoice layout -->
+      </div>
+
+      <div class="owner-modal-footer" style="flex-wrap: wrap; gap: 8px;">
+        <button type="button" class="btn-owner-cod-block" id="btn-owner-modal-cod-block" style="display: none;">
+          <i class="fa-solid fa-ban"></i> Block COD
+        </button>
+        <button type="button" class="btn-owner-return-kitchen" id="btn-owner-modal-return-kitchen" style="display: none;">
+          <i class="fa-solid fa-rotate-left"></i> Return to Kitchen
+        </button>
+        <button type="button" class="btn-modal-print" id="btn-print-single-invoice">
+          <i class="fa-solid fa-print"></i> Print Invoice
+        </button>
+        <button type="button" class="btn-modal-close" id="btn-modal-close-trigger">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- ADD / EDIT DELIVERY BOY MODAL (Owner Fleet Control)            -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-rider-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-rider-modal-title">
+    <div class="owner-modal-card" style="max-width: 480px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-motorcycle" style="color: var(--owner-gold, #F59E0B);"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-rider-modal-title" style="font-family: inherit; font-size: 1.1rem; color: var(--owner-text, #0F172A);">Add Delivery Boy</h3>
+            <span class="modal-order-time" id="owner-rider-modal-subtitle">Proprietor Fleet Onboarding & Secret Passcode Management</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-rider-modal" aria-label="Close modal">&times;</button>
+      </div>
+
+      <form id="owner-rider-form" class="owner-modal-body" autocomplete="off">
+        <input type="hidden" id="owner-rider-original-pin" value="" />
+
+        <div class="owner-form-group">
+          <label for="owner-rider-name" class="owner-form-label"><i class="fa-solid fa-user"></i> Full Name <span class="req">*</span></label>
+          <input type="text" id="owner-rider-name" class="owner-form-input" placeholder="e.g. Salman Ahmed" required />
+        </div>
+
+        <div class="owner-form-group">
+          <label for="owner-rider-phone" class="owner-form-label"><i class="fa-solid fa-phone"></i> Mobile Phone (10 digits) <span class="req">*</span></label>
+          <input type="tel" id="owner-rider-phone" class="owner-form-input" placeholder="e.g. 9876543210" maxlength="15" required />
+          <span class="owner-field-hint">Used by kitchen & customers to contact the rider during delivery.</span>
+        </div>
+
+        <div class="owner-form-group">
+          <label for="owner-rider-upi" class="owner-form-label"><i class="fa-solid fa-bolt" style="color: #2563EB;"></i> Rider UPI ID (VPA) <span style="font-size:0.75rem; color:#64748B; font-weight:normal;">(For Cashfree Instant Payouts)</span></label>
+          <input type="text" id="owner-rider-upi" class="owner-form-input" placeholder="e.g. smmtajimperia@upi, zaid@okhdfcbank" maxlength="60" />
+          <span class="owner-field-hint">Personal PhonePe, Google Pay, BHIM or Paytm UPI ID for instant shift payouts.</span>
+        </div>
+
+        <div class="owner-form-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px;">
+          <div class="owner-form-group">
+            <label for="owner-rider-vehicle" class="owner-form-label"><i class="fa-solid fa-bicycle"></i> Vehicle Type</label>
+            <select id="owner-rider-vehicle" class="owner-form-select">
+              <option value="🏍️ Bike">🏍️ Bike</option>
+              <option value="🛵 Scooter">🛵 Scooter</option>
+              <option value="🚲 Bicycle">🚲 Bicycle</option>
+              <option value="🚗 Car">🚗 Car</option>
+              <option value="⚡ Electric / EV">⚡ Electric / EV</option>
+            </select>
+          </div>
+          <div class="owner-form-group">
+            <label for="owner-rider-vehicle-name" class="owner-form-label"><i class="fa-solid fa-motorcycle"></i> Vehicle Name / Model</label>
+            <input type="text" id="owner-rider-vehicle-name" class="owner-form-input" placeholder="e.g. Honda Activa, Splendor" maxlength="50" />
+          </div>
+          <div class="owner-form-group">
+            <label for="owner-rider-max-orders" class="owner-form-label"><i class="fa-solid fa-boxes-stacked"></i> Max Orders at a Time</label>
+            <select id="owner-rider-max-orders" class="owner-form-select">
+              <option value="1">1 Order at a Time (Default)</option>
+              <option value="2">2 Orders at a Time</option>
+              <option value="3">3 Orders at a Time</option>
+              <option value="4">4 Orders at a Time</option>
+            </select>
+          </div>
+        </div>
+        <span class="owner-field-hint" style="margin-top: -6px; margin-bottom: 8px;">Vehicle details appear on live order tracking. Max Orders controls how many active orders this rider can pick at once.</span>
+
+        <div class="owner-form-group">
+          <label class="owner-form-label"><i class="fa-solid fa-key"></i> Secret 4-Digit Login PIN</label>
+          <div class="owner-pin-input-row">
+            <input type="text" id="owner-rider-pin" readonly maxlength="4" class="owner-pin-display" />
+            <button type="button" class="btn-regen-pin" id="btn-owner-regen-pin" title="Generate New Unique PIN">
+              <i class="fa-solid fa-arrows-rotate"></i> Regenerate PIN
+            </button>
+          </div>
+          <span class="owner-field-hint">The delivery boy uses this 4-digit PIN to log into the Rider Portal. Kept confidential under Owner control.</span>
+        </div>
+
+        <div class="owner-modal-footer" style="padding: 16px 0 0 0; margin-top: 8px; border-top: 1px solid var(--owner-border, #E2E8F0);">
+          <button type="button" class="btn-modal-close" id="btn-cancel-rider-modal">Cancel</button>
+          <button type="submit" class="btn-owner-save-rider" id="btn-save-rider-submit">
+            <i class="fa-solid fa-check"></i> Save Delivery Boy
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- OWNER RETURN TO KITCHEN MODAL                                  -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-return-kitchen-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-return-modal-title">
+    <div class="owner-modal-card" style="max-width: 480px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-rotate-left" style="color: #D97706;"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-return-modal-title">Return Order to Kitchen <span id="owner-return-order-id">#TAJ-0000</span></h3>
+            <span class="modal-order-time" id="owner-return-customer-sub">Mark dispatched order as Undelivered when rider calls back.</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-owner-return-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="owner-modal-body" style="padding: 14px 18px;">
+        <label style="font-weight: 700; font-size: 0.85rem; display: block;">Select Return Reason *</label>
+        <div class="owner-return-reason-pills">
+          <button type="button" class="owner-return-reason-pill active" data-reason="Rider called: Customer did not answer calls">📞 Did Not Answer Call</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="Rider called: Customer refused to accept order">✋ Customer Refused Order</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="Customer phone switched off / unreachable">📵 Phone Switched Off</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="House/flat locked, nobody at premises">🔒 House Locked</button>
+          <button type="button" class="owner-return-reason-pill" data-reason="Incorrect address provided & unreachable">📍 Wrong Address</button>
+        </div>
+        <label for="owner-return-kitchen-note" style="font-weight: 600; font-size: 0.82rem; display: block; margin-bottom: 5px;">Additional Note (Optional):</label>
+        <input type="text" id="owner-return-kitchen-note" class="owner-form-input" placeholder="e.g. Rider called from customer gate" />
+        <label id="owner-return-kitchen-block-cod-wrap" class="owner-return-block-cod-box">
+          <input type="checkbox" id="owner-return-kitchen-block-cod" style="width: 17px; height: 17px; margin-top: 2px; accent-color: #DC2626;" />
+          <span>
+            <strong>Also Block Cash on Delivery (COD) for this customer</strong><br>
+            <small style="color: #B91C1C;">Only Online Payment (UPI/Card) will be allowed next time.</small>
+          </span>
+        </label>
+      </div>
+      <div class="owner-modal-footer">
+        <button type="button" class="btn-modal-close" id="btn-cancel-owner-return">Keep Dispatched</button>
+        <button type="button" class="btn-owner-return-kitchen" id="btn-confirm-owner-return-kitchen" style="padding: 9px 16px; font-size: 0.85rem;">
+          <i class="fa-solid fa-box-archive"></i> Confirm Return to Kitchen
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- OWNER BLOCK COD CUSTOMER MODAL                                 -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-cod-block-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-cod-block-title">
+    <div class="owner-modal-card" style="max-width: 460px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-ban" style="color: #DC2626;"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-cod-block-title">Block Cash on Delivery (COD)</h3>
+            <span class="modal-order-time" id="owner-cod-block-summary">Disable COD for this customer (Online UPI remains active).</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-owner-cod-block-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="owner-modal-body" style="padding: 14px 18px;">
+        <label style="font-weight: 700; font-size: 0.85rem; display: block;">Select Reason *</label>
+        <div class="owner-cod-block-reason-pills">
+          <button type="button" class="owner-cod-block-reason-pill active" data-reason="Customer refused COD order at doorstep">✋ Refused COD Order</button>
+          <button type="button" class="owner-cod-block-reason-pill" data-reason="Customer did not answer calls / returned parcel">📵 Unreachable / No Answer</button>
+          <button type="button" class="owner-cod-block-reason-pill" data-reason="Repeated fake / prank COD orders">⚠️ Fake / Prank Orders</button>
+          <button type="button" class="owner-cod-block-reason-pill" data-reason="Blocked by restaurant management">🔒 Owner Decision</button>
+        </div>
+        <label for="owner-cod-block-note" style="font-weight: 600; font-size: 0.82rem; display: block; margin-bottom: 5px;">Note (Optional):</label>
+        <input type="text" id="owner-cod-block-note" class="owner-form-input" placeholder="e.g. Refused parcel at doorstep" />
+      </div>
+      <div class="owner-modal-footer">
+        <button type="button" class="btn-modal-close" id="btn-cancel-owner-cod-block">Cancel</button>
+        <button type="button" class="btn-owner-cod-block" id="btn-confirm-owner-cod-block" style="padding: 9px 16px; font-size: 0.85rem; background: #DC2626; color: #FFFFFF; border-color: #DC2626;">
+          <i class="fa-solid fa-ban"></i> Confirm Block COD
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Printable Container (Hidden on screen, populated dynamically on Print) -->
+  <div id="print-report-container" class="print-only"></div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <!-- Scripts -->
+  <script type="module" src="/owner.js"></script>
+</body>
+</html>

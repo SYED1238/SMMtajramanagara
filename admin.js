@@ -1,0 +1,10562 @@
+/**
+ * QuickBite Admin Portal Logic
+ * Implements 2-button navigation, Category & Food management, Live Orders tracking,
+ * and data synchronization with dataService.
+ */
+
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
+import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta } from './dataService.js';
+import { computeRoadDistanceKm } from './api/_corners.js';
+import { cloudflareR2Service } from './cloudflareR2Service.js';
+import { inspectImagePixels, stripCircularBlackBorder, computeTrimmedSquareRect } from './imagePixelUtils.js';
+import {
+  playNotificationSound,
+  sendSystemNotification,
+  flashTabTitle,
+  stopFlashingTabTitle,
+  getAudioContext,
+  unlockAudioContext,
+  requestSystemNotificationPermission,
+  getSystemNotificationPermission,
+  updateAppBadge,
+  getKitchenAlarmSoundMode,
+  setKitchenAlarmSoundMode,
+  toggleKitchenAlarmSoundMode,
+  startKitchenAlarmAudio,
+  stopKitchenAlarmAudio,
+  getKitchenAlarmAudio,
+  buildKitchenOrderSpeechText,
+  speakOrderSpeechText,
+  stopOrderSpeech,
+  KITCHEN_ALARM_MODES
+} from './notificationService.js';
+import { createBackNavigationManager } from './navigationBackService.js';
+import {
+  escapeHtml,
+  sanitizeUrl,
+  isStaffSessionActive,
+  setStaffSessionActive,
+  clearStaffSession,
+  verifyStaffPin,
+  ensureAdminToken
+} from './securityUtils.js';
+import { initIosPasscodeLock } from './passcodeLockService.js';
+import { requestWakeLock, releaseWakeLock, isWakeLockActive, onWakeLockChange } from './wakeLockService.js';
+import './pwa.css';
+
+const initAdminApp = () => {
+  // Navigation Back Stack Controller (Single-step back navigation)
+  const backNav = createBackNavigationManager('admin');
+
+  // ==============================================================
+  // KITCHEN ADMIN HEADER DROPDOWN MENU (3-LINES OVERFLOW MENU)
+  // ==============================================================
+  const btnAdminMenuToggle = document.getElementById('btn-admin-menu-toggle');
+  const adminMenuDropdown = document.getElementById('admin-menu-dropdown');
+  const adminMenuBackdrop = document.getElementById('admin-menu-backdrop');
+  const adminMenuIcon = document.getElementById('admin-menu-icon');
+
+  function openAdminMenuDropdown() {
+    if (!adminMenuDropdown || !btnAdminMenuToggle) return;
+    adminMenuDropdown.style.display = 'block';
+    if (adminMenuBackdrop) adminMenuBackdrop.style.display = 'block';
+    btnAdminMenuToggle.classList.add('active');
+    btnAdminMenuToggle.setAttribute('aria-expanded', 'true');
+    if (adminMenuIcon) {
+      adminMenuIcon.classList.remove('fa-bars');
+      adminMenuIcon.classList.add('fa-xmark');
+    }
+    backNav.pushStep('admin-dropdown-menu', () => closeAdminMenuDropdown());
+  }
+
+  function closeAdminMenuDropdown() {
+    if (!adminMenuDropdown || !btnAdminMenuToggle) return;
+    adminMenuDropdown.style.display = 'none';
+    if (adminMenuBackdrop) adminMenuBackdrop.style.display = 'none';
+    btnAdminMenuToggle.classList.remove('active');
+    btnAdminMenuToggle.setAttribute('aria-expanded', 'false');
+    if (adminMenuIcon) {
+      adminMenuIcon.classList.remove('fa-xmark');
+      adminMenuIcon.classList.add('fa-bars');
+    }
+    backNav.removeStep('admin-dropdown-menu');
+  }
+
+  function toggleAdminMenuDropdown(e) {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    const isOpen = adminMenuDropdown && adminMenuDropdown.style.display !== 'none';
+    if (isOpen) closeAdminMenuDropdown();
+    else openAdminMenuDropdown();
+  }
+
+  if (btnAdminMenuToggle && adminMenuDropdown) {
+    btnAdminMenuToggle.addEventListener('click', toggleAdminMenuDropdown);
+
+    if (adminMenuBackdrop) {
+      adminMenuBackdrop.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeAdminMenuDropdown();
+      });
+      adminMenuBackdrop.addEventListener('touchstart', (e) => {
+        e.stopPropagation();
+        closeAdminMenuDropdown();
+      }, { passive: true });
+    }
+
+    // Explicit close on lock or refresh actions
+    const btnLogout = document.getElementById('btn-admin-logout');
+    if (btnLogout) {
+      btnLogout.addEventListener('click', () => {
+        closeAdminMenuDropdown();
+      });
+    }
+
+    document.addEventListener('click', (e) => {
+      if (adminMenuDropdown.style.display === 'none') return;
+      if (btnAdminMenuToggle.contains(e.target) || e.target.closest('#btn-admin-menu-toggle')) return;
+      if (adminMenuDropdown.contains(e.target) || e.target.closest('#admin-menu-dropdown')) return;
+      closeAdminMenuDropdown();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const alarmBanner = document.getElementById('kitchen-alarm-banner');
+      if (alarmBanner && alarmBanner.style.display !== 'none') return;
+      if (adminMenuDropdown.style.display !== 'none') {
+        closeAdminMenuDropdown();
+        return;
+      }
+      const cancelModalEl = document.getElementById('modal-cancel-order-backdrop');
+      if (cancelModalEl && cancelModalEl.classList.contains('open')) {
+        closeCancelOrderModal();
+        return;
+      }
+      if (typeof modalOrderBackdrop !== 'undefined' && modalOrderBackdrop?.classList.contains('open')) {
+        closeOrderManageModal();
+        return;
+      }
+      if (typeof modalDishBackdrop !== 'undefined' && modalDishBackdrop?.classList.contains('open')) {
+        closeDishModal();
+        return;
+      }
+      if (typeof modalCategoryBackdrop !== 'undefined' && modalCategoryBackdrop?.classList.contains('open')) {
+        closeCategoryModal();
+      }
+    });
+  }
+
+  // Dropdown Menu: Live Orders Refresh Button
+  const btnAdminMenuRefresh = document.getElementById('btn-admin-menu-refresh');
+  if (btnAdminMenuRefresh) {
+    btnAdminMenuRefresh.addEventListener('click', async () => {
+      closeAdminMenuDropdown();
+      const refreshIcon = document.getElementById('admin-menu-refresh-icon');
+      if (refreshIcon) refreshIcon.classList.add('fa-spin');
+      try {
+        await Promise.allSettled([
+          dataService.syncOrdersFromSupabase(true),
+          dataService.syncRidersFromSupabase(true),
+          dataService.syncCodBlocksFromSupabase ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([])
+        ]);
+        renderOrders();
+        renderAdminRidersFleet();
+        updateOrderBadges();
+        showToast('🟢 Orders & connection synchronized', 'success');
+      } finally {
+        if (refreshIcon) refreshIcon.classList.remove('fa-spin');
+      }
+    });
+  }
+
+  // Screen WakeLock Controller (Keeps kitchen tablet display awake)
+  const btnAdminWakeLock = document.getElementById('btn-admin-wakelock');
+  const wakeLockStatusText = document.getElementById('wakelock-status-text');
+
+  if (btnAdminWakeLock) {
+    onWakeLockChange((isActive) => {
+      if (isActive) {
+        btnAdminWakeLock.classList.add('active');
+        btnAdminWakeLock.classList.remove('disabled');
+        if (wakeLockStatusText) wakeLockStatusText.textContent = 'Screen Awake (Always on)';
+        btnAdminWakeLock.title = 'Screen kept awake for kitchen tablet (Click to disable)';
+      } else {
+        btnAdminWakeLock.classList.remove('active');
+        btnAdminWakeLock.classList.add('disabled');
+        if (wakeLockStatusText) wakeLockStatusText.textContent = 'Screen Normal (Tap to keep awake)';
+        btnAdminWakeLock.title = 'Screen lock disabled (Click to keep screen awake)';
+      }
+    });
+
+    btnAdminWakeLock.addEventListener('click', async () => {
+      if (isWakeLockActive()) {
+        await releaseWakeLock();
+        showToast('💤 Screen sleep allowed', 'info');
+      } else {
+        const ok = await requestWakeLock();
+        if (ok) {
+          showToast('☀️ Kitchen screen will stay awake', 'success');
+        } else {
+          showToast('⚠️ Wake lock not supported by browser', 'info');
+        }
+      }
+    });
+  }
+
+  // ========================================================
+  // SECURITY GATE: iOS PASSCODE KEYPAD CONTROLLER
+  // ========================================================
+  const adminLockOverlay = document.getElementById('admin-lock-overlay');
+  const btnAdminLogout = document.getElementById('btn-admin-logout');
+
+  const adminPasscodeLock = initIosPasscodeLock({
+    overlayEl: adminLockOverlay,
+    dotsEl: document.getElementById('admin-passcode-dots'),
+    keypadEl: document.getElementById('admin-keypad'),
+    subtitleEl: document.getElementById('admin-lock-subtitle'),
+    hintEl: document.getElementById('admin-passcode-hint'),
+    defaultCode: '',
+    onVerify: async (pin) => {
+      return await verifyStaffPin('admin', pin);
+    },
+    onSuccess: () => {
+      requestWakeLock();
+      showToast('🔓 Manager Access Granted', 'success');
+      resetIdleLockTimer();
+      checkOverduePendingOrders();
+      // In Android APK, persist token in localStorage so WebView reloads retain staff session
+      if (typeof window !== 'undefined' && Boolean(window.AndroidNative)) {
+        try {
+          const ADMIN_AUTH_KEY = 'quickbite_admin_session_auth';
+          const tok = sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem(ADMIN_AUTH_KEY);
+          if (tok) {
+            localStorage.setItem('quickbite_admin_token', tok);
+            localStorage.setItem(ADMIN_AUTH_KEY, tok);
+            if (typeof window.AndroidNative.setStaffAuthToken === 'function') {
+              window.AndroidNative.setStaffAuthToken(tok);
+            }
+          }
+        } catch {}
+      }
+      dataService.syncOrdersFromSupabase(true).then(() => {
+        scanAndDetectNewOrders();
+        renderOrders();
+        updateOrderBadges();
+      }).catch(() => {});
+      dataService.syncRidersFromSupabase().catch(() => {});
+      if (dataService.syncCodBlocksFromSupabase) {
+        dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
+      }
+      syncAdminCorners();
+    }
+  });
+
+  function syncAdminCorners() {
+    if (typeof dataService.listCorners !== 'function') return;
+    dataService.listCorners().then(() => {
+      if (typeof renderCorners === 'function') renderCorners();
+      if (typeof populateCornerSelects === 'function') populateCornerSelects();
+      updateOrderBadges();
+    }).catch(() => {});
+  }
+
+  async function checkAdminSession() {
+    // In Android APK, recover session from localStorage across WebView reloads
+    const isNativeApk = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+    if (isNativeApk) {
+      try {
+        const ADMIN_AUTH_KEY = 'quickbite_admin_session_auth';
+        const savedTok = localStorage.getItem('quickbite_admin_token') || localStorage.getItem(ADMIN_AUTH_KEY);
+        if (savedTok && typeof sessionStorage !== 'undefined') {
+          if (!sessionStorage.getItem('quickbite_admin_token')) {
+            sessionStorage.setItem('quickbite_admin_token', savedTok);
+          }
+          if (!sessionStorage.getItem(ADMIN_AUTH_KEY)) {
+            sessionStorage.setItem(ADMIN_AUTH_KEY, savedTok.startsWith('qb_sess_') ? savedTok : `qb_sess_${savedTok.slice(0, 32)}`);
+          }
+        }
+      } catch {}
+    }
+
+    const hasLocalAuth = isStaffSessionActive('admin') || isStaffSessionActive('owner');
+    let validToken = null;
+
+    if (hasLocalAuth) {
+      validToken = await ensureAdminToken('admin').catch(() => null);
+    }
+
+    if (hasLocalAuth && validToken) {
+      if (typeof window !== 'undefined' && Boolean(window.AndroidNative)) {
+        try {
+          localStorage.setItem('quickbite_admin_token', validToken);
+          localStorage.setItem('quickbite_admin_session_auth', validToken);
+          if (typeof window.AndroidNative.setStaffAuthToken === 'function') {
+            window.AndroidNative.setStaffAuthToken(validToken);
+          }
+        } catch {}
+      }
+      if (adminLockOverlay) {
+        adminLockOverlay.classList.add('unlocked');
+        adminLockOverlay.style.display = 'none';
+      }
+      requestWakeLock();
+      resetIdleLockTimer();
+      checkOverduePendingOrders();
+      dataService.syncOrdersFromSupabase().then(() => {
+        scanAndDetectNewOrders();
+        renderOrders();
+        updateOrderBadges();
+      }).catch(() => {});
+      dataService.syncRidersFromSupabase().catch(() => {});
+      if (dataService.syncCodBlocksFromSupabase) {
+        dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
+      }
+      syncAdminCorners();
+    } else {
+      clearStaffSession('admin');
+      clearStaffSession('owner');
+      releaseWakeLock();
+      if (adminLockOverlay) {
+        adminLockOverlay.classList.remove('unlocked');
+        adminLockOverlay.style.display = 'flex';
+        if (adminPasscodeLock) adminPasscodeLock.reset();
+      }
+    }
+  }
+
+  let speakingOrderId = '';
+  function stopActiveOrderSpeech() {
+    speakingOrderId = '';
+    stopOrderSpeech();
+    if (typeof syncSpeakOrderButtons === 'function') syncSpeakOrderButtons();
+  }
+
+  if (btnAdminLogout) {
+    btnAdminLogout.addEventListener('click', () => {
+      clearStaffSession('admin');
+      clearStaffSession('owner');
+      try {
+        localStorage.removeItem('quickbite_admin_token');
+        localStorage.removeItem('quickbite_admin_session_auth');
+      } catch {}
+      if (isKitchenAlarmRinging) {
+        stopKitchenAlarm(false);
+      }
+      if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+      stopActiveOrderSpeech();
+      releaseWakeLock();
+      if (adminLockOverlay) {
+        adminLockOverlay.classList.remove('unlocked');
+        adminLockOverlay.style.display = 'flex';
+      }
+      if (adminPasscodeLock) adminPasscodeLock.reset();
+      showToast('🔒 Admin Portal Locked', 'info');
+    });
+  }
+
+  // Handle server-side 401 session expiration cleanly
+  window.addEventListener('quickbite:auth-expired', () => {
+    clearStaffSession('admin');
+    clearStaffSession('owner');
+    try {
+      localStorage.removeItem('quickbite_admin_token');
+      localStorage.removeItem('quickbite_admin_session_auth');
+    } catch {}
+    if (isKitchenAlarmRinging) {
+      stopKitchenAlarm(false);
+    }
+    if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+    stopActiveOrderSpeech();
+    releaseWakeLock();
+    if (adminLockOverlay) {
+      adminLockOverlay.classList.remove('unlocked');
+      adminLockOverlay.style.display = 'flex';
+    }
+    if (adminPasscodeLock) adminPasscodeLock.reset();
+    showToast('🔒 Session expired. Please re-enter PIN.', 'warning');
+  });
+
+  // Idle auto-lock: Locks the screen after 30 minutes of inactivity for counter security
+  let idleLockTimer = null;
+  function resetIdleLockTimer() {
+    if (idleLockTimer) clearTimeout(idleLockTimer);
+    if (isStaffSessionActive('admin') || isStaffSessionActive('owner')) {
+      idleLockTimer = setTimeout(() => {
+        if (isStaffSessionActive('admin') || isStaffSessionActive('owner')) {
+          // Keep Kitchen session alive while store is open, active orders exist, alarm is ringing, or running in Kitchen Android APK
+          const isStoreOpen = typeof dataService !== 'undefined' && typeof dataService.isStoreOpen === 'function' && dataService.isStoreOpen();
+          const isNativeApk = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+          const hasActiveOrders = typeof dataService !== 'undefined' && typeof dataService.getOrders === 'function' &&
+            dataService.getOrders().some(o => o && ['pending', 'accepted', 'cooking'].includes(o.status));
+          if (isStoreOpen || isKitchenAlarmRinging || isNativeApk || hasActiveOrders) {
+            resetIdleLockTimer();
+            return;
+          }
+
+          clearStaffSession('admin');
+          clearStaffSession('owner');
+          try {
+            localStorage.removeItem('quickbite_admin_token');
+            localStorage.removeItem('quickbite_admin_session_auth');
+          } catch {}
+          if (isKitchenAlarmRinging) {
+            stopKitchenAlarm(false);
+          }
+          if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+          stopActiveOrderSpeech();
+          releaseWakeLock();
+          if (adminLockOverlay) {
+            adminLockOverlay.classList.remove('unlocked');
+            adminLockOverlay.style.display = 'flex';
+          }
+          if (adminPasscodeLock) adminPasscodeLock.reset();
+          showToast('🔒 Session timed out due to inactivity. Admin Portal Locked.', 'info');
+        }
+      }, 30 * 60 * 1000);
+    }
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach(evt => {
+    window.addEventListener(evt, resetIdleLockTimer, { passive: true });
+  });
+  resetIdleLockTimer();
+
+  const btnClearDemo = document.getElementById('btn-clear-demo');
+  if (btnClearDemo) {
+    btnClearDemo.addEventListener('click', () => {
+      const orders = dataService.getOrders();
+      const isDemoOrder = (o) => Boolean(o && (o.isDemo === true || o.is_demo === true || String(o.id || '').startsWith('#DEMO')));
+      const demoOrders = orders.filter(isDemoOrder);
+      if (demoOrders.length === 0) {
+        showToast('No demo orders found', 'info');
+        return;
+      }
+      const keptOrders = orders.filter(o => !isDemoOrder(o));
+      dataService.saveOrders(keptOrders, { action: 'demo_orders_cleared' });
+      renderOrders();
+      calculateOrderKPIs(keptOrders);
+      showToast(`Cleared ${demoOrders.length} demo order(s)`, 'success');
+    });
+  }
+
+  // Safe fallback for test order clearing (if present)
+  const btnClearAllOrders = document.getElementById('btn-clear-all-orders');
+  if (btnClearAllOrders) {
+    btnClearAllOrders.addEventListener('click', async () => {
+      const ownerToken = (typeof sessionStorage !== 'undefined') ? sessionStorage.getItem('quickbite_owner_token') : null;
+      if (!ownerToken) {
+        showToast('⚠️ Clearing all orders requires Executive Owner authentication (PIN: 9900).', 'error');
+        return;
+      }
+      const confirmed = confirm('⚠️ Are you sure you want to permanently clear all test orders?');
+      if (!confirmed) return;
+      try {
+        await dataService.clearAllOrders();
+        renderOrders();
+        calculateOrderKPIs([]);
+        showToast('✓ All test orders cleared successfully!', 'success');
+      } catch (err) {
+        console.error('[Admin] Failed to clear orders:', err);
+        showToast(`⚠️ Failed to clear orders: ${err?.message || 'Owner permission required'}`, 'error');
+      }
+    });
+  }
+
+  // Live Kitchen Connectivity & Offline Monitor
+  const connectionBanner = document.getElementById('admin-connection-banner');
+  const connectionBannerText = document.getElementById('connection-banner-text');
+  const connectionBannerIcon = document.getElementById('connection-banner-icon');
+  const btnReconnectNow = document.getElementById('btn-reconnect-now');
+
+  function updateKitchenConnectionUI(isOnline) {
+    if (!connectionBanner) return;
+    if (!isOnline) {
+      connectionBanner.className = 'admin-connection-banner offline';
+      connectionBanner.style.display = 'block';
+      if (connectionBannerIcon) connectionBannerIcon.className = 'fa-solid fa-triangle-exclamation fa-beat';
+      if (connectionBannerText) connectionBannerText.textContent = 'Kitchen Offline: Internet disconnected. Reconnecting to live orders...';
+      if (btnReconnectNow) btnReconnectNow.style.display = 'inline-block';
+    } else {
+      connectionBanner.className = 'admin-connection-banner online';
+      if (connectionBannerIcon) connectionBannerIcon.className = 'fa-solid fa-circle-check';
+      if (connectionBannerText) connectionBannerText.textContent = '🟢 Connected: Live Kitchen Stream Active';
+      if (btnReconnectNow) btnReconnectNow.style.display = 'none';
+      setTimeout(() => {
+        if (navigator.onLine && connectionBanner) {
+          connectionBanner.style.display = 'none';
+        }
+      }, 3500);
+    }
+  }
+
+  window.addEventListener('online', () => {
+    updateKitchenConnectionUI(true);
+    dataService.syncOrdersFromSupabase(true).then(() => {
+      renderOrders();
+      updateOrderBadges();
+    }).catch(() => {});
+    dataService.syncDishesFromSupabase().then(() => {
+      renderDishes();
+    }).catch(() => {});
+  });
+
+  window.addEventListener('offline', () => {
+    updateKitchenConnectionUI(false);
+  });
+
+  if (btnReconnectNow) {
+    btnReconnectNow.addEventListener('click', async () => {
+      btnReconnectNow.disabled = true;
+      btnReconnectNow.textContent = 'Retrying...';
+      try {
+        await dataService.syncOrdersFromSupabase(true);
+        updateKitchenConnectionUI(navigator.onLine);
+        renderOrders();
+        showToast('🟢 Connection verified & orders synchronized!', 'success');
+      } catch {
+        showToast('⚠️ Could not connect to server. Check Wi-Fi.', 'error');
+      } finally {
+        btnReconnectNow.disabled = false;
+        btnReconnectNow.textContent = 'Retry Connection';
+      }
+    });
+  }
+
+  if (!navigator.onLine) {
+    updateKitchenConnectionUI(false);
+  }
+
+  // Initial gate check
+  checkAdminSession();
+
+  // ========================================================
+  // STATE
+  // ========================================================
+  let activeView = 'view-orders'; // 'view-orders' | 'view-menu'
+  let activeCategoryFilter = 'all';
+  let dishSearchQuery = '';
+  let activeOrderFilter = 'accepted';
+  let orderSearchQuery = '';
+  let adminOrdersPage = 1;
+  const ADMIN_ORDERS_PER_PAGE = 25;
+  let currentDishGdriveFileId = '';
+
+  // DOM Elements - Navigation
+  const viewMenu = document.getElementById('view-menu');
+  const viewOrders = document.getElementById('view-orders');
+  const viewHours = document.getElementById('view-hours');
+  const viewOffers = document.getElementById('view-offers');
+  const viewDelivery = document.getElementById('view-delivery');
+  const viewCorners = document.getElementById('view-corners');
+  const topBtnMenu = document.getElementById('top-btn-menu');
+  const topBtnOrders = document.getElementById('top-btn-orders');
+  const topBtnHours = document.getElementById('top-btn-hours');
+  const capsuleBtnMenu = document.getElementById('capsule-btn-menu');
+  const capsuleBtnOrders = document.getElementById('capsule-btn-orders');
+  const capsuleBtnHours = document.getElementById('capsule-btn-hours');
+  const capsuleBtnOffers = document.getElementById('capsule-btn-offers');
+  const capsuleBtnDelivery = document.getElementById('capsule-btn-delivery');
+  const capsuleBtnCorners = document.getElementById('capsule-btn-corners');
+  const topOrderCounter = document.getElementById('top-order-counter');
+  const capsuleOrderBadge = document.getElementById('capsule-order-badge');
+  const topRushBadge = document.getElementById('top-rush-badge');
+  const capsuleRushBadge = document.getElementById('capsule-rush-badge');
+  const capsuleOfferBadge = document.getElementById('capsule-offer-badge');
+
+  // DOM Elements - Category
+  const categoriesGrid = document.getElementById('categories-admin-grid');
+  const categoriesCountBadge = document.getElementById('categories-count-badge');
+  const modalCategoryBackdrop = document.getElementById('modal-category-backdrop');
+  const formCategory = document.getElementById('form-category');
+  const catModalTitle = document.getElementById('cat-modal-title');
+  const catEditId = document.getElementById('cat-edit-id');
+  const catNameInput = document.getElementById('cat-name-input');
+  const catSortOrderGroup = document.getElementById('cat-sort-order-group');
+  const catSortOrderInput = document.getElementById('cat-sort-order-input');
+  const catEmojiInput = document.getElementById('cat-emoji-input');
+  const catImageInput = document.getElementById('cat-image-input');
+  const catImagePreview = document.getElementById('cat-image-preview');
+  const catImageFallbackEmoji = document.getElementById('cat-image-fallback-emoji');
+  const catFileUpload = document.getElementById('cat-file-upload');
+  const catUploadStatus = document.getElementById('cat-upload-status');
+  const btnOpenAddCat = document.getElementById('btn-open-add-cat');
+  const btnOpenAddCombo = document.getElementById('btn-open-add-combo');
+  const btnOpenEditAllCat = document.getElementById('btn-open-edit-all-cat');
+  const modalCatClose = document.getElementById('modal-cat-close');
+  const btnCancelCat = document.getElementById('btn-cancel-cat');
+  const btnSaveCat = document.getElementById('btn-save-cat');
+  let isSubmittingCat = false;
+  let isUploadingCatPhoto = false;
+
+  // DOM Elements - Category Overview & Detail View
+  const categoriesOverviewPanel = document.getElementById('categories-overview-panel');
+  const categoryDetailPanel = document.getElementById('category-detail-panel');
+  const btnBackToCategories = document.getElementById('btn-back-to-categories');
+  const catDetailEmoji = document.getElementById('cat-detail-emoji');
+  const catDetailName = document.getElementById('cat-detail-name');
+  const catDetailCount = document.getElementById('cat-detail-count');
+  const btnCatAddDish = document.getElementById('btn-cat-add-dish');
+  const btnCatEmptyAddDish = document.getElementById('btn-cat-empty-add-dish');
+  const catDishSearchInput = document.getElementById('cat-dish-search-input');
+  const btnClearCatDishSearch = document.getElementById('btn-clear-cat-dish-search');
+  const categoryDishesGrid = document.getElementById('category-dishes-grid');
+  const catDishesEmptyState = document.getElementById('cat-dishes-empty-state');
+  const catEmptyTitle = document.getElementById('cat-empty-title');
+
+  // DOM Elements - Global Menu Dish Search Across All Categories
+  const globalDishSearchInput = document.getElementById('global-dish-search-input');
+  const btnClearGlobalDishSearch = document.getElementById('btn-clear-global-dish-search');
+  const btnAdminOutOfStockFilter = document.getElementById('btn-admin-out-of-stock-filter');
+  const adminOutOfStockCount = document.getElementById('admin-out-of-stock-count');
+  const btnAdminAllItemsOrder = document.getElementById('btn-admin-all-items-order');
+  const adminDailyRestockBar = document.getElementById('admin-daily-restock-bar');
+  const btnAdminReturnStockDaily = document.getElementById('btn-admin-return-stock-daily');
+  const adminReturnStockPill = document.getElementById('admin-return-stock-pill');
+  const adminReturnStockSub = document.getElementById('admin-return-stock-sub');
+  const globalDishSearchResultsPanel = document.getElementById('global-dish-search-results-panel');
+  const globalDishesResultsGrid = document.getElementById('global-dishes-results-grid');
+  const globalSearchCountBadge = document.getElementById('global-search-count-badge');
+  const globalResultsIcon = document.getElementById('global-results-icon');
+  const globalResultsTitle = document.getElementById('global-results-title');
+  const globalResultsHint = document.getElementById('global-results-hint');
+  const categoriesGridTitleBar = document.getElementById('categories-grid-title-bar');
+  const categoriesAdminGrid = document.getElementById('categories-admin-grid');
+  let globalDishSearchQuery = '';
+  let showingAllItemsOrder = false;
+  let showingOutOfStockOnly = false;
+  let currentOpenedCornerMenuId = null;
+  let currentCornerCatFilter = 'all';
+  let cornerDishSearchQuery = '';
+  const expandedOrderIds = new Set();
+
+  function syncSpeakOrderButtons() {
+    if (!ordersContainer) return;
+    ordersContainer.querySelectorAll('.btn-speak-order').forEach(btn => {
+      const btnNormId = String(btn.getAttribute('data-id') || '').trim().replace(/^#/, '');
+      const active = Boolean(speakingOrderId && btnNormId === speakingOrderId);
+      btn.classList.toggle('is-speaking', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      btn.title = active ? 'Stop reading items' : 'Speak item names aloud';
+      const icon = btn.querySelector('i');
+      if (icon) {
+        icon.className = `fa-solid ${active ? 'fa-volume-xmark' : 'fa-volume-high'}`;
+      }
+    });
+  }
+
+  function toggleSpeakOrder(order) {
+    if (!order) return;
+    const normId = String(order.id || '').trim().replace(/^#/, '');
+    if (speakingOrderId && speakingOrderId === normId) {
+      speakingOrderId = '';
+      stopOrderSpeech();
+      syncSpeakOrderButtons();
+      return;
+    }
+
+    const speechText = buildKitchenOrderSpeechText(order, { resolveComboParts: resolveOrderItemComboItems });
+    if (!speechText) {
+      showToast('No items available to read aloud.', 'info');
+      return;
+    }
+
+    speakingOrderId = normId;
+    syncSpeakOrderButtons();
+
+    const started = speakOrderSpeechText(speechText, {
+      onEnd: () => {
+        if (speakingOrderId === normId) {
+          speakingOrderId = '';
+          syncSpeakOrderButtons();
+        }
+      },
+      onError: () => {
+        if (speakingOrderId === normId) {
+          speakingOrderId = '';
+          syncSpeakOrderButtons();
+        }
+      }
+    });
+
+    if (!started) {
+      speakingOrderId = '';
+      syncSpeakOrderButtons();
+      showToast('Voice readout is not supported on this browser.', 'info');
+    }
+  }
+
+  function syncOutOfStockBadgeCount(dishesList) {
+    const list = Array.isArray(dishesList) ? dishesList : (dataService.getDishes() || []);
+    const outCount = list.filter(d => d && d.inStock === false).length;
+    if (adminOutOfStockCount) adminOutOfStockCount.textContent = String(outCount);
+    if (btnAdminOutOfStockFilter) {
+      btnAdminOutOfStockFilter.classList.toggle('has-out-of-stock', outCount > 0);
+    }
+    return outCount;
+  }
+
+  let currentOpenedCategorySlug = null;
+  let catDishSearchQuery = '';
+
+  // Safe fallback bindings
+  const dishesGrid = categoryDishesGrid;
+  const dishesCountBadge = catDetailCount;
+  const dishSearchInput = catDishSearchInput;
+  const btnClearDishSearch = btnClearCatDishSearch;
+  const dishCategoryFilter = document.getElementById('dish-category-filter');
+  const categoryFilterPills = document.getElementById('category-filter-pills');
+  const dishesEmptyState = catDishesEmptyState;
+  const btnOpenAddDish = btnCatAddDish;
+  const btnEmptyAddDish = btnCatEmptyAddDish;
+
+  // Dish Modal Elements
+  const modalDishBackdrop = document.getElementById('modal-dish-backdrop');
+  const formDish = document.getElementById('form-dish');
+  const btnSaveDish = document.getElementById('btn-save-dish');
+  let isSubmittingDish = false;
+  let isUploadingDishPhoto = false;
+  const dishModalTitle = document.getElementById('dish-modal-title');
+  const dishModalIcon = document.getElementById('dish-modal-icon');
+  const dishModalSub = document.getElementById('dish-modal-sub');
+  const dishEditId = document.getElementById('dish-edit-id');
+  const dishIsComboInput = document.getElementById('input-dish-is-combo');
+  const dishNameInput = document.getElementById('dish-name-input');
+  const dishCategorySelect = document.getElementById('dish-category-select');
+  const dishCornerSelect = document.getElementById('dish-corner-select');
+  const dishTwoPriceRow = document.getElementById('dish-two-price-row');
+  const dishCornerPriceInput = document.getElementById('dish-corner-price-input');
+  const dishOwnerMarkupInput = document.getElementById('dish-owner-markup-input');
+  const dishSummaryCustomerPrice = document.getElementById('dish-summary-customer-price');
+  const dishSummaryCornerPrice = document.getElementById('dish-summary-corner-price');
+  const dishSummaryCommission = document.getElementById('dish-summary-commission');
+  const dishPriceLabelText = document.getElementById('dish-price-label-text');
+  const dishPriceHint = document.getElementById('dish-price-hint');
+  const dishPriceInput = document.getElementById('dish-price-input');
+  const catCornerSelect = document.getElementById('cat-corner-select');
+  const dishOriginalPriceInput = document.getElementById('dish-original-price-input');
+  const dishSortOrderInput = document.getElementById('dish-sort-order-input');
+  const dishBadgeInput = document.getElementById('dish-badge-input');
+  const dishBadgeCustomInput = document.getElementById('dish-badge-custom-input');
+  const dishTimeGroup = document.getElementById('dish-time-group');
+  const dishCornerPrepNote = document.getElementById('dish-corner-prep-note');
+  const dishTimeInput = document.getElementById('dish-time-input');
+  const dishCaloriesInput = document.getElementById('dish-calories-input');
+  const dishDietInput = document.getElementById('dish-diet-input');
+  const dishDescGroup = document.getElementById('dish-desc-group');
+  const dishDescInput = document.getElementById('dish-desc-input');
+  const dishComboItemsGroup = document.getElementById('dish-combo-items-group');
+  const dishComboItemInput = document.getElementById('dish-combo-item-input');
+  const btnAddComboItem = document.getElementById('btn-add-combo-item');
+  const dishComboChipsList = document.getElementById('dish-combo-chips-list');
+  const comboItemsCountPill = document.getElementById('combo-items-count-pill');
+  const comboLegacyConvertBar = document.getElementById('combo-legacy-convert-bar');
+  const btnSplitComboDesc = document.getElementById('btn-split-combo-desc');
+  let currentComboItems = [];
+  let editingComboChipIndex = -1;
+  const dishPreviewImg = document.getElementById('dish-preview-img');
+  const dishImageUrl = document.getElementById('dish-image-url');
+  const dishFileUpload = document.getElementById('dish-file-upload');
+  const fileChosenText = document.getElementById('file-chosen-text');
+  const presetImagesStrip = document.getElementById('preset-images-strip');
+  const modalDishClose = document.getElementById('modal-dish-close');
+  const btnCancelDish = document.getElementById('btn-cancel-dish');
+  const btnModalDeleteDish = document.getElementById('btn-modal-delete-dish');
+  const modalDishStockBtn = document.getElementById('modal-dish-stock-btn');
+  const modalDishStockDot = document.getElementById('modal-dish-stock-dot');
+  const modalDishStockLabel = document.getElementById('modal-dish-stock-label');
+  const dishStockHidden = document.getElementById('dish-stock-hidden');
+
+  // DOM Elements - Order Modal (Pop up from below - Read-only ticket receipt)
+  const modalOrderBackdrop = document.getElementById('modal-order-backdrop');
+  const modalOrderClose = document.getElementById('modal-order-close');
+  const btnCancelOrder = document.getElementById('btn-cancel-order');
+  const btnModalAdvanceStatus = document.getElementById('btn-modal-advance-status');
+  const btnModalAdvanceText = document.getElementById('btn-modal-advance-text');
+  const orderModalTitle = document.getElementById('order-modal-title');
+  const orderModalStatusBadge = document.getElementById('order-modal-status-badge');
+  const orderModalTimeSub = document.getElementById('order-modal-time-sub');
+  const orderEditId = document.getElementById('order-edit-id');
+  const orderDetailCustomer = document.getElementById('order-detail-customer');
+  const orderDetailEta = document.getElementById('order-detail-eta');
+  const orderDetailAddress = document.getElementById('order-detail-address');
+  const orderDetailNotesCard = document.getElementById('order-detail-notes-card');
+  const orderDetailNotes = document.getElementById('order-detail-notes');
+  const orderEditItemsCount = document.getElementById('order-edit-items-count');
+  const orderItemsReadonlyList = document.getElementById('order-items-readonly-list');
+  const orderDetailTotal = document.getElementById('order-detail-total');
+  const orderStatusStepPills = document.querySelectorAll('.order-status-step-pill');
+
+  // DOM Elements - Orders
+  const ordersContainer = document.getElementById('orders-cards-container');
+  const ordersEmptyState = document.getElementById('orders-empty-state');
+  const orderSearchInput = document.getElementById('order-search-input');
+  const ordersStatusTabs = document.getElementById('orders-status-tabs');
+  const btnRefreshOrders = document.getElementById('btn-refresh-orders');
+  const btnCreateOrderDemo = document.getElementById('btn-create-order-demo');
+  const btnMockOrderHeader = document.getElementById('btn-mock-order');
+  const btnEmptyMakeOrder = document.getElementById('btn-empty-make-order');
+  const pendingOverdueAlertBanner = document.getElementById('pending-overdue-alert-banner');
+  const overdueBannerTitle = document.getElementById('overdue-banner-title');
+  const overdueBannerSub = document.getElementById('overdue-banner-sub');
+  const btnOverdueQuickAccept = document.getElementById('btn-overdue-quick-accept');
+  const btnOverdueQuickView = document.getElementById('btn-overdue-quick-view');
+
+  // KPI Elements
+  const kpiTotalOrders = document.getElementById('kpi-total-orders');
+  const kpiAcceptedOrders = document.getElementById('kpi-accepted-orders');
+  const kpiCookingOrders = document.getElementById('kpi-cooking-orders');
+  const kpiReadyOrders = document.getElementById('kpi-ready-orders');
+  const kpiOutOrders = document.getElementById('kpi-out-orders');
+  const kpiDeliveredOrders = document.getElementById('kpi-delivered-orders');
+  const kpiTotalRevenue = document.getElementById('kpi-total-revenue');
+
+  // Toast Container
+  const toastContainer = document.getElementById('toast-container');
+
+  // ========================================================
+  // 1. FOUR-BUTTON SIGNATURE CAPSULE NAVIGATION SYSTEM
+  // ========================================================
+  function switchView(targetView, recordStep = true) {
+    const previousView = activeView;
+    activeView = targetView;
+
+    // Remove active state from all views and buttons
+    [viewMenu, viewOrders, viewHours, viewOffers, viewDelivery, viewCorners].forEach(v => v && v.classList.remove('active'));
+    [topBtnMenu, topBtnOrders, topBtnHours].forEach(b => b && b.classList.remove('active'));
+    [capsuleBtnMenu, capsuleBtnOrders, capsuleBtnHours, capsuleBtnOffers, capsuleBtnDelivery, capsuleBtnCorners].forEach(b => b && b.classList.remove('active'));
+
+    if (targetView === 'view-orders') {
+      if (viewOrders) viewOrders.classList.add('active');
+      if (topBtnOrders) topBtnOrders.classList.add('active');
+      if (capsuleBtnOrders) capsuleBtnOrders.classList.add('active');
+      renderOrders();
+      dataService.syncOrdersFromSupabase().then(() => {
+        scanAndDetectNewOrders();
+        renderOrders();
+        updateOrderBadges();
+      }).catch(() => {});
+      // Remove other view steps from back stack
+      ['view-menu', 'view-hours', 'view-offers', 'view-delivery', 'view-corners'].forEach(v => backNav.removeStep('admin-view-' + v));
+      backNav.removeStepDirect('category-detail');
+    } else if (targetView === 'view-menu') {
+      if (viewMenu) viewMenu.classList.add('active');
+      if (topBtnMenu) topBtnMenu.classList.add('active');
+      if (capsuleBtnMenu) capsuleBtnMenu.classList.add('active');
+      if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
+      if (typeof dataService.reconcileDailyStockIfNeeded === 'function') {
+        dataService.reconcileDailyStockIfNeeded().catch(() => {});
+      }
+      renderCategories();
+      renderDishes();
+    } else if (targetView === 'view-hours') {
+      if (viewHours) viewHours.classList.add('active');
+      if (topBtnHours) topBtnHours.classList.add('active');
+      if (capsuleBtnHours) capsuleBtnHours.classList.add('active');
+      renderHoursAndRush();
+    } else if (targetView === 'view-offers') {
+      if (viewOffers) viewOffers.classList.add('active');
+      if (capsuleBtnOffers) capsuleBtnOffers.classList.add('active');
+      renderOffers();
+    } else if (targetView === 'view-delivery') {
+      if (viewDelivery) viewDelivery.classList.add('active');
+      if (capsuleBtnDelivery) capsuleBtnDelivery.classList.add('active');
+      renderDeliveryOptions();
+    } else if (targetView === 'view-corners') {
+      if (viewCorners) viewCorners.classList.add('active');
+      if (capsuleBtnCorners) capsuleBtnCorners.classList.add('active');
+      if (typeof renderCorners === 'function') renderCorners();
+      if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
+      if (typeof dataService.listCorners === 'function') {
+        dataService.listCorners().then(() => {
+          if (typeof renderCorners === 'function') renderCorners();
+          if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
+        }).catch(() => {});
+      }
+    }
+
+    if (targetView !== 'view-orders') {
+      ['view-menu', 'view-hours', 'view-offers', 'view-delivery', 'view-corners'].forEach(v => {
+        if (v !== targetView) backNav.removeStepDirect('admin-view-' + v);
+      });
+      if (targetView !== 'view-menu') {
+        backNav.removeStepDirect('category-detail');
+      }
+      if (targetView !== 'view-corners') {
+        backNav.removeStepDirect('corner-menu-detail');
+      }
+      if (recordStep) {
+        backNav.pushStep('admin-view-' + targetView, () => switchView('view-orders', false));
+      }
+    }
+
+    try {
+      sessionStorage.setItem('quickbite_admin_tab', targetView);
+    } catch {}
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  if (topBtnMenu) topBtnMenu.addEventListener('click', () => switchView('view-menu'));
+  if (topBtnOrders) topBtnOrders.addEventListener('click', () => switchView('view-orders'));
+  if (topBtnHours) topBtnHours.addEventListener('click', () => switchView('view-hours'));
+
+  document.querySelectorAll('.capsule-nav-btn[data-target]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.getAttribute('data-target');
+      if (target) switchView(target);
+    });
+  });
+
+  // Update order count badges (strictly active orders in kitchen pipeline)
+  function isMainKitchenOrderVisible(order) {
+    if (!order) return false;
+    const scope = String(order.orderScope || order.order_scope || order.addressDetails?.orderScope || 'main_only').toLowerCase();
+    return scope !== 'outside_only';
+  }
+
+  function updateOrderBadges() {
+    const orders = dataService.getOrders();
+    const activeCount = orders.filter(o => isMainKitchenOrderVisible(o) && ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(o.status)).length;
+    if (topOrderCounter) topOrderCounter.textContent = activeCount;
+    if (capsuleOrderBadge) capsuleOrderBadge.textContent = activeCount;
+    updateAppBadge(activeCount);
+
+    // Update capsule offer, delivery & corners badges
+    const settings = dataService.getSettings();
+    if (capsuleOfferBadge) {
+      capsuleOfferBadge.style.display = (settings.offerActive || settings.unlockedDealsEnabled) ? 'inline-block' : 'none';
+    }
+    const capsuleDeliveryBadge = document.getElementById('capsule-delivery-badge');
+    if (capsuleDeliveryBadge) {
+      capsuleDeliveryBadge.style.display = (settings.freeDeliveryEnabled) ? 'inline-block' : 'none';
+    }
+    const capsuleCornersBadge = document.getElementById('capsule-corners-badge');
+    if (capsuleCornersBadge && typeof dataService.getKitchenEnabledCorners === 'function') {
+      const enabledCount = dataService.getKitchenEnabledCorners().length;
+      capsuleCornersBadge.textContent = enabledCount;
+      capsuleCornersBadge.style.display = enabledCount > 0 ? 'inline-block' : 'none';
+    }
+  }
+
+  // ========================================================
+  // 2. CATEGORY MANAGEMENT
+  // ========================================================
+  function renderCategories() {
+    const categories = dataService.getCategories();
+    const dishes = dataService.getDishes();
+    syncOutOfStockBadgeCount(dishes);
+
+    if (categoriesCountBadge) {
+      categoriesCountBadge.textContent = `${categories.length} Categories`;
+    }
+
+    // Render category cards (touch to open category)
+    if (categoriesGrid) {
+      const hasComboCategory = categories.some(c => isComboCategory(c));
+      const starterComboCardHtml = !hasComboCategory ? `
+        <div class="category-admin-card combo-starter-card" id="btn-quick-create-combo-card" title="Click to add your first Combo Meal (shown first in menu)">
+          <div class="cat-card-top">
+            <div class="cat-emoji-badge">🍱</div>
+            <span class="cat-first-pill">FIRST IN MENU</span>
+          </div>
+          <div class="cat-card-info">
+            <h3 class="cat-info-title">Combos</h3>
+            <span class="cat-info-count">Tap to add your first combo</span>
+          </div>
+          <div class="cat-card-touch-indicator">
+            <span>+ Add Combo Meal</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+              <polyline points="12 5 19 12 12 19"></polyline>
+            </svg>
+          </div>
+        </div>
+      ` : '';
+
+      const regularCardsHtml = categories.map(cat => {
+        const dishCount = dishes.filter(d => d.category === cat.slug || d.category === cat.id).length;
+        const isComboCat = isComboCategory(cat);
+        const catOrderNum = normalizeSortOrder(cat.sortOrder ?? cat.sort_order);
+        const catCornerId = (cat.cornerId || cat.corner_id) ? String(cat.cornerId || cat.corner_id).trim().toLowerCase() : '';
+        const catCornerObj = catCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(catCornerId) : null;
+        const catCornerBadgeHtml = catCornerObj
+          ? `<span class="cat-corner-badge ${catCornerObj.cornerType === 'personal' ? 'is-personal' : 'is-outside'}">${catCornerObj.cornerType === 'personal' ? '❄️' : '🏪'} ${escapeHtml(catCornerObj.name)}</span>`
+          : '';
+        const safeName = escapeHtml(cat.name);
+        const safeEmoji = escapeHtml(cat.emoji || '🍽️');
+        const safeId = escapeHtml(cat.id);
+        const safeSlug = escapeHtml(cat.slug);
+        const rawImg = (cat.image || '').trim();
+        const resolvedImg = (typeof dataService.sanitizeCategoryImageUrl === 'function')
+          ? dataService.sanitizeCategoryImageUrl(rawImg)
+          : ((rawImg.startsWith('categories/') || rawImg.startsWith('dishes/'))
+            ? `/api/r2-image?key=${encodeURIComponent(rawImg)}`
+            : rawImg);
+        const safeImg = escapeHtml(resolvedImg);
+        const thumbHtml = resolvedImg
+          ? `<div class="cat-emoji-badge cat-admin-thumb" style="width: 44px; height: 44px; min-width: 44px; border-radius: 50%; overflow: hidden; border: 2.2px solid #EA580C; padding: 0; display: flex; align-items: center; justify-content: center; background: #F3F4F6;">
+               <img src="${safeImg}" alt="${safeName}" style="width: 100%; height: 100%; object-fit: cover;" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+               <span style="display: none; width: 100%; height: 100%; align-items: center; justify-content: center; font-size: 1.4rem;">${safeEmoji}</span>
+             </div>`
+          : `<div class="cat-emoji-badge">${safeEmoji}</div>`;
+
+        return `
+          <div class="category-admin-card ${isComboCat ? 'is-combo-cat' : ''}" data-id="${safeId}" data-slug="${safeSlug}" title="Touch or click to open ${safeName}">
+            <div class="cat-card-top">
+              ${thumbHtml}
+              <div class="cat-action-btns">
+                <button class="btn-icon-admin edit-cat-btn" data-id="${safeId}" title="Edit Category" aria-label="Edit Category">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                  </svg>
+                </button>
+                <button class="btn-icon-admin delete delete-cat-btn" data-id="${safeId}" title="Delete Category" aria-label="Delete Category">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                    <line x1="10" y1="11" x2="10" y2="17"></line>
+                    <line x1="14" y1="11" x2="14" y2="17"></line>
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div class="cat-card-info">
+              <h3 class="cat-info-title">${catOrderNum ? `<span class="cat-order-pill">#${catOrderNum}</span>` : ''}${safeName}${isComboCat ? '<span class="cat-first-pill">FIRST IN MENU</span>' : ''}${catCornerBadgeHtml}</h3>
+              <span class="cat-info-count">${dishCount} dish${dishCount === 1 ? '' : 'es'}</span>
+            </div>
+            <div class="cat-card-touch-indicator">
+              <span>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block; vertical-align:middle; margin-right:4px;">
+                  <path d="M18 2v8"></path>
+                  <path d="M14 2v4a4 4 0 0 0 8 0V2"></path>
+                  <path d="M2 2v20"></path>
+                  <path d="M2 2a4 4 0 0 1 4 4v4H2"></path>
+                </svg>
+                Open Category
+              </span>
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="5" y1="12" x2="19" y2="12"></line>
+                <polyline points="12 5 19 12 12 19"></polyline>
+              </svg>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      categoriesGrid.innerHTML = starterComboCardHtml + regularCardsHtml;
+
+      const quickComboCard = document.getElementById('btn-quick-create-combo-card');
+      if (quickComboCard) {
+        quickComboCard.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openAddComboModal();
+        });
+      }
+
+      // Attach Category Event Listeners
+      categoriesGrid.querySelectorAll('.edit-cat-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = btn.getAttribute('data-id');
+          openEditCategoryModal(id);
+        });
+      });
+
+      categoriesGrid.querySelectorAll('.delete-cat-btn').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const id = btn.getAttribute('data-id');
+          deleteCategoryPrompt(id);
+        });
+      });
+
+      // Touching/clicking category card opens it to add/remove food inside
+      categoriesGrid.querySelectorAll('.category-admin-card').forEach(card => {
+        if (card.id === 'btn-quick-create-combo-card') return;
+        card.addEventListener('click', () => {
+          const slug = card.getAttribute('data-slug');
+          if (slug) {
+            openCategoryDetail(slug);
+          }
+        });
+      });
+    }
+
+    // Update category dropdown in Add/Edit Dish Modal
+    updateCategoryDropdowns(categories);
+  }
+
+  function populateCornerSelects() {
+    const corners = typeof dataService.getCorners === 'function' ? dataService.getCorners() : [];
+    const optsHtml = '<option value="">🍽️ SMM Taj Imperia Main Kitchen</option>' + corners.map(c => {
+      const tag = c.cornerType === 'personal' ? 'Inside Corner' : 'Outside Corner';
+      return `<option value="${escapeHtml(c.id)}">${escapeHtml(c.emoji || '🏪')} ${escapeHtml(c.name)} (${tag})</option>`;
+    }).join('');
+    if (catCornerSelect) {
+      const prev = catCornerSelect.value;
+      catCornerSelect.innerHTML = optsHtml;
+      catCornerSelect.value = prev || '';
+    }
+    if (dishCornerSelect) {
+      const prev = dishCornerSelect.value;
+      dishCornerSelect.innerHTML = optsHtml;
+      dishCornerSelect.value = prev || '';
+    }
+  }
+
+  function updateDishTwoPriceSummary(mainPrice, commission) {
+    const safeMain = Math.max(0, Math.round(Number(mainPrice) || 0));
+    const safeComm = Math.max(0, Math.round(Number(commission) || 0));
+    const custTotal = safeMain + safeComm;
+    if (dishSummaryCustomerPrice) dishSummaryCustomerPrice.textContent = `₹${custTotal}`;
+    if (dishSummaryCornerPrice) dishSummaryCornerPrice.textContent = `₹${safeMain}`;
+    if (dishSummaryCommission) dishSummaryCommission.textContent = `₹${safeComm}`;
+  }
+
+  function syncDishTwoPriceMode(cornerIdOverride = null) {
+    const cid = String(cornerIdOverride !== null ? cornerIdOverride : (dishCornerSelect?.value || '')).trim().toLowerCase();
+    if (dishTimeGroup) {
+      dishTimeGroup.style.display = cid ? 'none' : 'block';
+    }
+    if (dishCornerPrepNote) {
+      dishCornerPrepNote.style.display = cid ? 'block' : 'none';
+    }
+    if (!dishCornerSelect || !dishTwoPriceRow) return;
+    const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+    const isOutside = Boolean(corner && corner.cornerType === 'outside');
+    dishTwoPriceRow.style.display = isOutside ? 'block' : 'none';
+    if (dishPriceLabelText) {
+      dishPriceLabelText.textContent = isOutside ? 'Customer Price (Main + Commission) (₹) *' : 'Price (₹) *';
+    }
+    if (dishPriceHint) {
+      dishPriceHint.textContent = isOutside ? '(Auto: Main + Commission)' : '';
+    }
+    if (dishPriceInput) {
+      dishPriceInput.readOnly = isOutside;
+      dishPriceInput.style.background = isOutside ? '#F9FAFB' : '';
+    }
+    if (isOutside && dishCornerPriceInput && dishOwnerMarkupInput) {
+      const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+      const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+      if (dishPriceInput && (base > 0 || cut > 0)) {
+        dishPriceInput.value = base + cut;
+      }
+      updateDishTwoPriceSummary(base, cut);
+    }
+  }
+
+  if (dishCornerSelect) {
+    dishCornerSelect.addEventListener('change', () => {
+      const cid = String(dishCornerSelect.value || '').trim().toLowerCase();
+      const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+      if (corner && corner.cornerType === 'outside' && dishCornerPriceInput && dishOwnerMarkupInput && dishPriceInput) {
+        if (!dishCornerPriceInput.value) {
+          dishCornerPriceInput.value = Math.max(0, Math.round(parseFloat(dishPriceInput.value) || 0));
+        }
+        if (!dishOwnerMarkupInput.value) {
+          dishOwnerMarkupInput.value = '0';
+        }
+        const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+        const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+        dishPriceInput.value = base + cut;
+      } else if (dishPriceInput && dishCornerPriceInput && dishCornerPriceInput.value) {
+        const prevBase = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+        if (prevBase > 0) dishPriceInput.value = prevBase;
+      }
+      syncDishTwoPriceMode(cid);
+    });
+  }
+
+  const recalcCustomerDishPrice = () => {
+    if (!dishCornerSelect || !dishCornerPriceInput || !dishOwnerMarkupInput || !dishPriceInput) return;
+    const cid = String(dishCornerSelect.value || '').trim().toLowerCase();
+    const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+    if (corner && corner.cornerType === 'outside') {
+      const base = Math.max(0, Math.round(Number(dishCornerPriceInput.value) || 0));
+      const cut = Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0));
+      dishPriceInput.value = base + cut;
+      updateDishTwoPriceSummary(base, cut);
+    }
+  };
+  if (dishCornerPriceInput) dishCornerPriceInput.addEventListener('input', recalcCustomerDishPrice);
+  if (dishOwnerMarkupInput) dishOwnerMarkupInput.addEventListener('input', recalcCustomerDishPrice);
+
+  function updateCategoryDropdowns(categories) {
+    if (dishCategorySelect) {
+      const hasComboCat = Array.isArray(categories) && categories.some(c => isComboCategory(c));
+      const comboOpt = hasComboCat ? '' : '<option value="combos">🍱 Combos</option>';
+      dishCategorySelect.innerHTML = comboOpt + categories.map(c => {
+        const cid = (c.cornerId || c.corner_id) ? String(c.cornerId || c.corner_id).trim().toLowerCase() : '';
+        const cornerObj = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+        const cornerSuffix = cornerObj ? ` [${cornerObj.name}]` : '';
+        return `<option value="${escapeHtml(c.slug)}">${escapeHtml(c.emoji)} ${escapeHtml(c.name)}${escapeHtml(cornerSuffix)}</option>`;
+      }).join('');
+    }
+    populateCornerSelects();
+  }
+
+  function updateCatModalImagePreview(url, emoji) {
+    if (!catImagePreview || !catImageFallbackEmoji) return;
+    const cleanUrl = (url || '').trim();
+    if (cleanUrl) {
+      catImagePreview.src = cleanUrl;
+      catImagePreview.style.display = 'block';
+      catImageFallbackEmoji.style.display = 'none';
+      catImagePreview.onerror = () => {
+        catImagePreview.style.display = 'none';
+        catImageFallbackEmoji.style.display = 'flex';
+      };
+    } else {
+      catImagePreview.style.display = 'none';
+      catImageFallbackEmoji.style.display = 'flex';
+      catImageFallbackEmoji.textContent = emoji || (catEmojiInput ? catEmojiInput.value.trim() : '🍗') || '🍗';
+    }
+  }
+
+  let pendingCategoryUploadedR2Key = '';
+  let initialCategoryModalImage = '';
+  let categoryModalSaved = false;
+
+  function syncOrderPresetActiveState(selector, valStr) {
+    const cleanVal = String(valStr ?? '').trim();
+    document.querySelectorAll(selector).forEach(btn => {
+      btn.classList.toggle('active', String(btn.getAttribute('data-order') ?? '') === cleanVal);
+    });
+  }
+
+  function openAddCategoryModal(defaultCornerId = '') {
+    populateCornerSelects();
+    const preselectedCornerId = (typeof defaultCornerId === 'string') ? defaultCornerId.trim().toLowerCase() : '';
+    catNameInput.disabled = false;
+    if (catCornerSelect) catCornerSelect.disabled = false;
+    if (catCornerSelect) catCornerSelect.value = preselectedCornerId;
+    if (catSortOrderGroup) catSortOrderGroup.style.display = '';
+    if (catSortOrderInput) catSortOrderInput.value = '';
+    syncOrderPresetActiveState('.btn-cat-order-preset', '');
+    catModalTitle.textContent = 'Add New Category';
+    catEditId.value = '';
+    catNameInput.value = '';
+    catEmojiInput.value = '🍗';
+    if (catImageInput) catImageInput.value = '';
+    if (catUploadStatus) catUploadStatus.style.display = 'none';
+    pendingCategoryUploadedR2Key = '';
+    initialCategoryModalImage = '';
+    categoryModalSaved = false;
+    updateCatModalImagePreview('', '🍗');
+    modalCategoryBackdrop.classList.add('open');
+    backNav.pushStep('modal-category', () => modalCategoryBackdrop.classList.remove('open'));
+    catNameInput.focus();
+  }
+
+  function openEditCategoryModal(id) {
+    populateCornerSelects();
+    if (id === 'all' || id === 'cat-all') {
+      const allImg = (typeof dataService.getAllCategoryImage === 'function')
+        ? dataService.getAllCategoryImage()
+        : '/api/r2-image?key=categories%2Fcategory_1792937665372_e003a872-4cf0-4cde-8519-8970b8b3f8dd-removebg-preview.png';
+      catModalTitle.textContent = 'Edit "All" Category Photo';
+      catEditId.value = 'all';
+      catNameInput.value = 'All Categories (Storefront Circle)';
+      catNameInput.disabled = true;
+      if (catCornerSelect) {
+        catCornerSelect.value = '';
+        catCornerSelect.disabled = true;
+      }
+      if (catSortOrderGroup) catSortOrderGroup.style.display = 'none';
+      if (catSortOrderInput) catSortOrderInput.value = '';
+      catEmojiInput.value = '🍽️';
+      if (catImageInput) catImageInput.value = allImg;
+      if (catUploadStatus) catUploadStatus.style.display = 'none';
+      pendingCategoryUploadedR2Key = '';
+      initialCategoryModalImage = allImg || '';
+      categoryModalSaved = false;
+      updateCatModalImagePreview(allImg, '🍽️');
+      modalCategoryBackdrop.classList.add('open');
+      backNav.pushStep('modal-category', () => modalCategoryBackdrop.classList.remove('open'));
+      return;
+    }
+
+    catNameInput.disabled = false;
+    if (catCornerSelect) catCornerSelect.disabled = false;
+    if (catSortOrderGroup) catSortOrderGroup.style.display = '';
+    const categories = dataService.getCategories();
+    const cat = categories.find(c => c.id === id || c.slug === id);
+    if (!cat) return;
+
+    catModalTitle.textContent = 'Edit Category';
+    catEditId.value = cat.id;
+    catNameInput.value = cat.name;
+    if (catCornerSelect) {
+      catCornerSelect.value = cat.cornerId || cat.corner_id || '';
+    }
+    const currentCatOrder = normalizeSortOrder(cat.sortOrder ?? cat.sort_order);
+    if (catSortOrderInput) catSortOrderInput.value = currentCatOrder || '';
+    syncOrderPresetActiveState('.btn-cat-order-preset', currentCatOrder || '');
+    catEmojiInput.value = cat.emoji || '🍽️';
+    if (catImageInput) catImageInput.value = cat.image || '';
+    if (catUploadStatus) catUploadStatus.style.display = 'none';
+    pendingCategoryUploadedR2Key = '';
+    initialCategoryModalImage = cat.image || '';
+    categoryModalSaved = false;
+    updateCatModalImagePreview(cat.image || '', cat.emoji || '🍽️');
+    modalCategoryBackdrop.classList.add('open');
+    backNav.pushStep('modal-category', () => modalCategoryBackdrop.classList.remove('open'));
+    catNameInput.focus();
+  }
+
+  function closeCategoryModal() {
+    isUploadingCatPhoto = false;
+    if (btnSaveCat) btnSaveCat.disabled = false;
+    if (catUploadStatus) catUploadStatus.style.display = 'none';
+    if (catFileUpload) catFileUpload.value = '';
+    if (!categoryModalSaved && pendingCategoryUploadedR2Key) {
+      const orphanKey = pendingCategoryUploadedR2Key;
+      pendingCategoryUploadedR2Key = '';
+      if (typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && typeof cloudflareR2Service.deleteImage === 'function') {
+        cloudflareR2Service.deleteImage(orphanKey).catch(() => {});
+      }
+    } else {
+      pendingCategoryUploadedR2Key = '';
+    }
+    categoryModalSaved = false;
+    catNameInput.disabled = false;
+    modalCategoryBackdrop.classList.remove('open');
+    backNav.removeStep('modal-category');
+  }
+
+  async function deleteCategoryPrompt(id) {
+    if (id === 'all' || id === 'cat-all') {
+      showToast('The "All" category is the storefront master filter and cannot be deleted.', 'info');
+      return;
+    }
+    const categories = dataService.getCategories();
+    const cat = categories.find(c => c.id === id);
+    if (!cat) return;
+
+    const dishes = dataService.getDishes();
+    const dishCount = dishes.filter(d => d && (d.category === cat.slug || d.category === cat.id)).length;
+    const confirmMsg = dishCount > 0
+      ? `Category "${cat.name}" contains ${dishCount} food dish(es). Deleting this category will also remove all ${dishCount} dish(es) inside it. Are you sure you want to delete it?`
+      : `Are you sure you want to delete category "${cat.name}"?`;
+
+    if (confirm(confirmMsg)) {
+      try {
+        const catImgUrl = cat.image || '';
+        const catR2Key = catImgUrl.includes('key=')
+          ? decodeURIComponent(catImgUrl.split('key=')[1].split('&')[0])
+          : '';
+        await dataService.deleteCategory(id);
+
+        const canonicalImages = Object.values(dataService.CANONICAL_CATEGORY_IMAGES || {});
+        const isCanonical = canonicalImages.some(img => img === catImgUrl || (catR2Key && img.includes(catR2Key)));
+        const remainingCategories = dataService.getCategories();
+        const remainingDishes = dataService.getDishes();
+        const isShared = remainingCategories.some(c => c.image === catImgUrl) || remainingDishes.some(d => d.image === catImgUrl);
+
+        if (catR2Key && !isCanonical && !isShared && typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(catR2Key).catch(() => {});
+        }
+        renderCategories();
+        renderDishes();
+        showToast(`Category "${cat.name}" removed!`, 'info');
+      } catch (err) {
+        showToast(`Error deleting category: ${err?.message || err}`, 'error');
+      }
+    }
+  }
+
+  btnOpenAddCat.addEventListener('click', openAddCategoryModal);
+  if (btnOpenAddCombo) {
+    btnOpenAddCombo.addEventListener('click', openAddComboModal);
+  }
+  if (btnOpenEditAllCat) {
+    btnOpenEditAllCat.addEventListener('click', () => openEditCategoryModal('all'));
+  }
+  modalCatClose.addEventListener('click', closeCategoryModal);
+  btnCancelCat.addEventListener('click', closeCategoryModal);
+  modalCategoryBackdrop.addEventListener('click', (e) => {
+    if (e.target === modalCategoryBackdrop) closeCategoryModal();
+  });
+
+  document.querySelectorAll('.btn-cat-order-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const orderVal = btn.getAttribute('data-order') || '';
+      if (catSortOrderInput) catSortOrderInput.value = orderVal;
+      syncOrderPresetActiveState('.btn-cat-order-preset', orderVal);
+    });
+  });
+
+  if (catSortOrderInput) {
+    catSortOrderInput.addEventListener('input', () => {
+      syncOrderPresetActiveState('.btn-cat-order-preset', catSortOrderInput.value.trim());
+    });
+  }
+
+  document.querySelectorAll('.btn-dish-order-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const orderVal = btn.getAttribute('data-order') || '';
+      if (dishSortOrderInput) dishSortOrderInput.value = orderVal;
+      syncOrderPresetActiveState('.btn-dish-order-preset', orderVal);
+    });
+  });
+
+  if (dishSortOrderInput) {
+    dishSortOrderInput.addEventListener('input', () => {
+      syncOrderPresetActiveState('.btn-dish-order-preset', dishSortOrderInput.value.trim());
+    });
+  }
+
+  // Quick emoji clickers in category modal
+  document.querySelectorAll('.btn-quick-emoji').forEach(btn => {
+    btn.addEventListener('click', () => {
+      catEmojiInput.value = btn.textContent.trim();
+      if (!catImageInput || !catImageInput.value.trim()) {
+        updateCatModalImagePreview('', catEmojiInput.value.trim());
+      }
+    });
+  });
+
+  if (catEmojiInput) {
+    catEmojiInput.addEventListener('input', () => {
+      if (!catImageInput || !catImageInput.value.trim()) {
+        updateCatModalImagePreview('', catEmojiInput.value.trim());
+      }
+    });
+  }
+
+  if (catImageInput) {
+    catImageInput.addEventListener('input', () => {
+      updateCatModalImagePreview(catImageInput.value.trim());
+    });
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => resolve(ev?.target?.result || '');
+      reader.onerror = () => reject(reader.error || new Error('Failed to read image file'));
+      reader.onabort = () => reject(new Error('Image file read aborted'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Upload category image from device / mobile
+  if (catFileUpload) {
+    catFileUpload.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+
+      isUploadingCatPhoto = true;
+      if (btnSaveCat) btnSaveCat.disabled = true;
+
+      if (catUploadStatus) {
+        catUploadStatus.style.display = 'inline-flex';
+        catUploadStatus.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin"></i> Processing category photo...`;
+      }
+
+      try {
+        let dataUrl = await compressImageFile(file, 640, 0.72);
+        if (!dataUrl) {
+          dataUrl = await readFileAsDataUrl(file);
+        }
+        if (!dataUrl || !modalCategoryBackdrop?.classList.contains('open')) {
+          return;
+        }
+        dataUrl = await cleanCategoryIconDataUrl(dataUrl, 640, 0.72);
+        if (!dataUrl || !modalCategoryBackdrop?.classList.contains('open')) {
+          return;
+        }
+
+        // Set visual preview immediately
+        updateCatModalImagePreview(dataUrl);
+        if (catImageInput) catImageInput.value = dataUrl;
+
+        // Upload directly to Cloudflare R2 (preserves PNG/WebP alpha transparency or compressed JPEG)
+        try {
+          if (typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && cloudflareR2Service.uploadImage) {
+            if (catUploadStatus) {
+              catUploadStatus.innerHTML = `<i class="fa-solid fa-cloud-arrow-up fa-bounce"></i> Uploading photo...`;
+            }
+            const catFileName = `category_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+            const r2Res = await cloudflareR2Service.uploadImage(dataUrl, catFileName, 'categories');
+            if (!modalCategoryBackdrop?.classList.contains('open')) {
+              if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
+                cloudflareR2Service.deleteImage(r2Res.key).catch(() => {});
+              }
+              return;
+            }
+            if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+              if (pendingCategoryUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+                cloudflareR2Service.deleteImage(pendingCategoryUploadedR2Key).catch(() => {});
+              }
+              pendingCategoryUploadedR2Key = r2Res.key || '';
+              const finalImg = r2Res.key
+                ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}`
+                : (typeof dataService.sanitizeCategoryImageUrl === 'function'
+                  ? dataService.sanitizeCategoryImageUrl(r2Res.url)
+                  : r2Res.url);
+
+              if (catImageInput) catImageInput.value = finalImg;
+              updateCatModalImagePreview(finalImg);
+              showToast('✓ Category photo uploaded! Click Save Category to publish.', 'success');
+            } else {
+              showToast('⚠️ Could not save photo to cloud. Please retry.', 'error');
+            }
+          }
+        } catch (r2Err) {
+          console.warn('[CategoryUpload] R2 storage note:', r2Err);
+          if (modalCategoryBackdrop?.classList.contains('open')) {
+            showToast('⚠️ Photo upload error. Please retry.', 'error');
+          }
+        }
+      } catch (err) {
+        console.error('Category photo upload failed:', err);
+        if (modalCategoryBackdrop?.classList.contains('open')) {
+          showToast('Could not load image file', 'error');
+        }
+      } finally {
+        if (catUploadStatus) catUploadStatus.style.display = 'none';
+        isUploadingCatPhoto = false;
+        if (btnSaveCat) btnSaveCat.disabled = false;
+        if (catFileUpload) catFileUpload.value = '';
+      }
+    });
+  }
+
+  formCategory.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (isSubmittingCat) return;
+    if (isUploadingCatPhoto) {
+      showToast('⚠️ Category photo is still uploading. Please wait a moment...', 'warning');
+      return;
+    }
+
+    const name = catNameInput.value.trim();
+    if (!name) {
+      showToast('Please enter a category name.', 'warning');
+      catNameInput.focus();
+      return;
+    }
+
+    isSubmittingCat = true;
+    if (btnSaveCat) btnSaveCat.disabled = true;
+
+    try {
+      const previousImageUrl = initialCategoryModalImage;
+      const emoji = catEmojiInput.value.trim() || '🍽️';
+      let image = catImageInput ? catImageInput.value.trim() : '';
+      const editId = catEditId.value;
+
+      // If image is a Base64 data URI, automatically upload to Cloudflare R2 first
+      if (image && image.startsWith('data:image/')) {
+        try {
+          if (catUploadStatus) {
+            catUploadStatus.style.display = 'inline-flex';
+            catUploadStatus.innerHTML = `<i class="fa-solid fa-cloud-arrow-up fa-bounce"></i> Saving photo...`;
+          }
+          const fileName = `category_${editId || 'custom'}_${Date.now()}.png`;
+          const r2Res = await cloudflareR2Service.uploadImage(image, fileName, 'categories');
+          if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+            image = r2Res.key
+              ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}`
+              : r2Res.url;
+            if (catImageInput) catImageInput.value = image;
+          }
+        } catch (err) {
+          console.warn('[CategoryUpload] Base64 R2 upload fallback warning:', err);
+        } finally {
+          if (catUploadStatus) catUploadStatus.style.display = 'none';
+        }
+      }
+
+      const sortOrder = catSortOrderInput ? normalizeSortOrder(catSortOrderInput.value.trim()) : null;
+      const catCornerId = catCornerSelect ? (String(catCornerSelect.value || '').trim().toLowerCase() || null) : null;
+
+      if (editId === 'all' || editId === 'cat-all') {
+        const saveRes = (typeof dataService.setAllCategoryImage === 'function')
+          ? await dataService.setAllCategoryImage(image)
+          : await dataService.saveCategoryImage('all', image);
+        if (saveRes?._localOnly) {
+          showToast('⚠️ "All" category photo saved locally (Cloud sync requires Staff session).', 'warning');
+        } else {
+          showToast('"All" category photo updated successfully!', 'success');
+        }
+      } else if (editId) {
+        const prevCat = dataService.getCategories().find(c => c.id === editId);
+        const prevSortOrder = prevCat ? normalizeSortOrder(prevCat.sortOrder ?? prevCat.sort_order) : null;
+        const prevCornerId = prevCat ? ((prevCat.cornerId || prevCat.corner_id) ? String(prevCat.cornerId || prevCat.corner_id).trim().toLowerCase() : null) : null;
+        if (catCornerId !== prevCornerId) {
+          await dataService.updateCategory(editId, { name, emoji, image, sortOrder, cornerId: catCornerId });
+        } else if (sortOrder !== prevSortOrder) {
+          await dataService.updateCategory(editId, { name, emoji, image, sortOrder });
+        } else {
+          await dataService.updateCategory(editId, { name, emoji, image });
+        }
+        showToast(`Category updated to "${name}"!`, 'success');
+      } else {
+        await dataService.addCategory({ name, emoji, image, sortOrder, cornerId: catCornerId });
+        showToast(`Category "${name}" created!`, 'success');
+      }
+
+      categoryModalSaved = true;
+      pendingCategoryUploadedR2Key = '';
+      closeCategoryModal();
+      renderCategories();
+      renderDishes();
+      if (typeof renderCorners === 'function') renderCorners();
+      if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
+
+      // Clean up old R2 image if replaced and not shared or canonical
+      if (previousImageUrl && previousImageUrl !== image && previousImageUrl.includes('key=')) {
+        const oldR2Key = decodeURIComponent(previousImageUrl.split('key=')[1].split('&')[0]);
+        const canonicalImages = Object.values(dataService.CANONICAL_CATEGORY_IMAGES || {});
+        const isCanonical = canonicalImages.some(img => img === previousImageUrl || (oldR2Key && img.includes(oldR2Key)));
+        const remainingCategories = dataService.getCategories();
+        const remainingDishes = dataService.getDishes();
+        const isShared = remainingCategories.some(c => c.id !== editId && c.image === previousImageUrl) || remainingDishes.some(d => d.image === previousImageUrl);
+        if (oldR2Key && !isCanonical && !isShared && typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(oldR2Key).catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error('[Category Save Error]:', err);
+      showToast(`Error saving category: ${err?.message || err}`, 'error');
+    } finally {
+      isSubmittingCat = false;
+      if (btnSaveCat) btnSaveCat.disabled = false;
+    }
+  });
+
+  // ========================================================
+  // 3. CATEGORY DETAIL VIEW & FOOD DISHES MANAGEMENT
+  // ========================================================
+  function openCategoryDetail(categorySlug) {
+    currentOpenedCategorySlug = categorySlug;
+    catDishSearchQuery = '';
+    if (catDishSearchInput) catDishSearchInput.value = '';
+    if (btnClearCatDishSearch) btnClearCatDishSearch.style.display = 'none';
+
+    if (categoriesOverviewPanel) categoriesOverviewPanel.style.display = 'none';
+    if (categoryDetailPanel) {
+      categoryDetailPanel.style.display = 'block';
+      categoryDetailPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    renderCategoryDishes();
+    backNav.pushStep('category-detail', () => closeCategoryDetailInternal());
+  }
+
+  function closeCategoryDetailInternal() {
+    currentOpenedCategorySlug = null;
+    catDishSearchQuery = '';
+    if (categoryDetailPanel) categoryDetailPanel.style.display = 'none';
+    if (categoriesOverviewPanel) categoriesOverviewPanel.style.display = 'block';
+    renderCategories();
+  }
+
+  function closeCategoryDetail() {
+    closeCategoryDetailInternal();
+    backNav.removeStep('category-detail');
+  }
+
+  function buildAdminDishCardHtml(dish, options = {}) {
+    const { showCategoryChip = false, posNumber = 0 } = options;
+    const isStock = dish.inStock !== false;
+    const safeId = escapeHtml(dish.id);
+    const safeName = escapeHtml(dish.name);
+    const safeImage = sanitizeUrl(dish.image, '/images/crispy-chicken.jpg');
+    const safeBadge = dish.badge ? escapeHtml(dish.badge) : '';
+    const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
+    const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
+    const safeCategory = escapeHtml(dish.categoryName || dish.category || 'Menu');
+    const safePrice = Math.round(parseFloat(dish.price) || 0);
+    const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
+    const dishCornerId = (dish.cornerId || dish.corner_id) ? String(dish.cornerId || dish.corner_id).trim().toLowerCase() : null;
+    const dishCorner = dishCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(dishCornerId) : null;
+    const isOutsideCorner = Boolean(dishCorner && dishCorner.cornerType === 'outside');
+    let cornerPriceBreakdownHtml = '';
+    if (isOutsideCorner) {
+      const pricingRows = typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : [];
+      const pRow = pricingRows.find(p => String(p?.dish_id || p?.dishId || '') === String(dish.id));
+      const baseRate = pRow
+        ? Math.max(0, Math.round(Number(pRow.corner_price ?? pRow.cornerPrice ?? 0) || 0))
+        : (dish.cornerPrice !== undefined ? Math.max(0, Math.round(Number(dish.cornerPrice) || 0)) : safePrice);
+      const commRate = pRow
+        ? Math.max(0, Math.round(Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0) || 0))
+        : (dish.ownerMarkup !== undefined ? Math.max(0, Math.round(Number(dish.ownerMarkup) || 0)) : Math.max(0, safePrice - baseRate));
+      cornerPriceBreakdownHtml = `<div class="dish-price-breakdown-chip">Main ₹${baseRate} + Comm ₹${commRate}</div>`;
+    }
+    const cornerChipHtml = dishCorner
+      ? `<div class="dish-category-badge-chip" style="background:${dishCorner.cornerType === 'personal' ? 'rgba(14,165,233,0.85)' : 'rgba(234,88,12,0.88)'}; color:#FFFFFF; font-weight:700; margin-bottom:4px;">${dishCorner.cornerType === 'personal' ? '❄️ Inside' : '🏪 Corner'}: ${escapeHtml(dishCorner.name)}</div>`
+      : '';
+
+    return `
+      <article class="dish-admin-card app-style-card ${!isStock ? 'sold-out' : ''}" data-id="${safeId}">
+        <div class="dish-card-inner">
+          <img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onload="this.classList.add('img-is-ready')" onerror="this.src='/images/crispy-chicken.jpg'; this.classList.add('img-is-ready');">
+          <div class="dish-overlay"></div>
+
+          <!-- Top Bar: Left = 1-Tap Stock Toggle, Right = Edit & Delete Buttons (Zero Overlap) -->
+          <div class="dish-card-top-bar">
+            <button type="button" 
+                    class="btn-stock-toggle ${isStock ? 'in-stock' : 'out-of-stock'}" 
+                    data-id="${safeId}" 
+                    title="1-Tap: Click to mark ${isStock ? 'Out of Stock' : 'In Stock'}">
+              <span class="stock-toggle-dot"></span>
+              <span class="stock-toggle-label">${isStock ? 'In Stock' : 'Out of Stock'}</span>
+            </button>
+
+            <div class="dish-card-top-actions">
+              <button type="button" class="btn-dish-card-action btn-dish-card-edit btn-manage-dish-trigger" data-id="${safeId}" title="Edit ${safeName}" aria-label="Edit dish">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                </svg>
+              </button>
+              <button type="button" class="btn-dish-card-action btn-dish-card-delete btn-quick-remove-dish" data-id="${safeId}" title="Remove ${safeName} from menu" aria-label="Delete dish">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  <line x1="10" y1="11" x2="10" y2="17"></line>
+                  <line x1="14" y1="11" x2="14" y2="17"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Bottom Content Info -->
+          <div class="dish-bottom-info">
+            ${dishOrderNum ? `<div class="dish-top-order-chip">📌 #${dishOrderNum} Top</div>` : (posNumber ? `<div class="dish-category-badge-chip" style="background: rgba(15, 23, 42, 0.72); color: #FDE68A; font-weight: 700; margin-bottom: 4px;">Pos #${posNumber}</div>` : '')}
+            ${cornerChipHtml}
+            ${showCategoryChip ? `<div class="dish-category-badge-chip" style="background: rgba(0,0,0,0.55); backdrop-filter: blur(4px); color: #FFFFFF; font-weight: 600; margin-bottom: 4px;">📂 ${safeCategory}</div>` : ''}
+            ${safeBadge ? `<div class="dish-category-badge-chip">${safeBadge}</div>` : ''}
+            ${(dish.timeRestricted && dish.availableFrom && dish.availableTo) ? `<div class="dish-schedule-badge time-badge"><i class="fa-regular fa-clock"></i> ${formatTime12h(dish.availableFrom)} - ${formatTime12h(dish.availableTo)}</div>` : ''}
+            ${(Array.isArray(dish.availableDays) && dish.availableDays.length < 7) ? `<div class="dish-schedule-badge days-badge"><i class="fa-regular fa-calendar-day"></i> ${dish.availableDays.map(d => d.slice(0,3).toUpperCase()).join(', ')}</div>` : ''}
+            <h3 class="dish-title" title="${safeName}">${safeName}</h3>
+            ${comboItemsArr.length > 0 ? `<div class="dish-combo-items-count-badge">🍱 ${comboItemsArr.length} combo item${comboItemsArr.length === 1 ? '' : 's'}</div>` : ''}
+            <div class="dish-meta-sub">
+              <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
+              ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
+            </div>
+            ${cornerPriceBreakdownHtml}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function bindAdminDishGridEvents(gridEl, { verboseStockToast = false } = {}) {
+    if (!gridEl) return;
+
+    gridEl.querySelectorAll('.dish-admin-card').forEach(card => {
+      card.addEventListener('click', () => {
+        const id = card.getAttribute('data-id');
+        if (id) openEditDishModal(id);
+      });
+    });
+
+    gridEl.querySelectorAll('.btn-stock-toggle').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (!id) return;
+        btn.disabled = true;
+        try {
+          const updatedDish = await dataService.toggleDishStock(id);
+          if (updatedDish) {
+            const isNowInStock = updatedDish.inStock !== false;
+            if (verboseStockToast) {
+              showToast(
+                isNowInStock
+                  ? `✅ "${updatedDish.name}" is now Back in Stock!`
+                  : `⚠️ "${updatedDish.name}" marked Out of Stock!`,
+                isNowInStock ? 'success' : 'info'
+              );
+            } else {
+              showToast(`${updatedDish.name} marked ${isNowInStock ? 'In Stock' : 'Out of Stock'}!`, isNowInStock ? 'success' : 'info');
+            }
+            if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
+            if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+            if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) renderCornerMenuPanel();
+            renderCategories();
+          }
+        } catch (err) {
+          showToast(`Error toggling stock: ${err?.message || err}`, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    gridEl.querySelectorAll('.btn-manage-dish-trigger').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) openEditDishModal(id);
+      });
+    });
+
+    gridEl.querySelectorAll('.btn-quick-remove-dish').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) deleteDishPrompt(id);
+      });
+    });
+  }
+
+  function renderCategoryDishes() {
+    if (!currentOpenedCategorySlug) return;
+    const categories = dataService.getCategories();
+    const cat = categories.find(c => c.slug === currentOpenedCategorySlug || c.id === currentOpenedCategorySlug);
+    if (!cat) {
+      closeCategoryDetail();
+      return;
+    }
+
+    const allDishes = dataService.getDishes();
+    const categoryDishes = allDishes.filter(d => d.category === cat.slug || d.category === cat.id);
+
+    // Update Category Detail Header
+    const isComboCatDetail = isComboCategory(cat);
+    if (catDetailEmoji) catDetailEmoji.textContent = cat.emoji || '🍽️';
+    if (catDetailName) catDetailName.textContent = cat.name;
+    if (catDetailCount) catDetailCount.textContent = `${categoryDishes.length} ${isComboCatDetail ? 'Combo' : 'Dish'}${categoryDishes.length === 1 ? '' : (isComboCatDetail ? 's' : 'es')}`;
+    if (btnCatAddDish) {
+      btnCatAddDish.innerHTML = isComboCatDetail
+        ? '<i class="fa-solid fa-layer-group"></i> + Add Combo'
+        : '<i class="fa-solid fa-burger"></i> + Add Food Dish';
+    }
+    if (btnCatEmptyAddDish) {
+      btnCatEmptyAddDish.innerHTML = isComboCatDetail
+        ? '<i class="fa-solid fa-layer-group"></i> + Add Combo'
+        : '<i class="fa-solid fa-burger"></i> + Add Food Dish';
+    }
+
+    // Filter by search query within this category
+    let filteredDishes = categoryDishes;
+    if (catDishSearchQuery) {
+      const tokens = catDishSearchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      filteredDishes = filteredDishes.filter(d => {
+        const comboStr = Array.isArray(d.comboItems) ? d.comboItems.join(' ') : '';
+        const fullText = `${d.name || ''} ${d.desc || ''} ${comboStr} ${d.badge || ''} ${d.diet || ''}`.toLowerCase();
+        return tokens.every(token => fullText.includes(token));
+      });
+    }
+
+    if (!categoryDishesGrid) return;
+
+    if (filteredDishes.length === 0) {
+      categoryDishesGrid.innerHTML = '';
+      if (catDishesEmptyState) {
+        catDishesEmptyState.style.display = 'block';
+        if (catEmptyTitle) {
+          catEmptyTitle.textContent = catDishSearchQuery
+            ? `No dishes matching "${catDishSearchQuery}"`
+            : `No dishes in "${cat.name}" yet`;
+        }
+      }
+      return;
+    }
+
+    if (catDishesEmptyState) catDishesEmptyState.style.display = 'none';
+
+    categoryDishesGrid.innerHTML = filteredDishes.map(dish => buildAdminDishCardHtml(dish)).join('');
+    bindAdminDishGridEvents(categoryDishesGrid, { verboseStockToast: true });
+  }
+
+  // Safe wrapper for global render calls
+  function renderDishes() {
+    syncOutOfStockBadgeCount();
+    if (currentOpenedCategorySlug) {
+      renderCategoryDishes();
+    }
+    if ((globalDishSearchQuery || showingAllItemsOrder || showingOutOfStockOnly) && typeof renderGlobalDishes === 'function') {
+      renderGlobalDishes();
+    }
+    if (typeof renderCorners === 'function') renderCorners();
+    if (typeof renderCornerMenuPanel === 'function' && currentOpenedCornerMenuId) {
+      renderCornerMenuPanel();
+    }
+  }
+
+  // Preset & Uploaded gallery images in dish modal
+  let presetGalleryRenderSeq = 0;
+
+  function extractGalleryR2Key(url, explicitKey = '') {
+    if (explicitKey) return String(explicitKey).trim().replace(/^\/+/, '');
+    const raw = String(url || '').trim();
+    if (!raw.includes('key=')) return '';
+    try {
+      return decodeURIComponent(raw.split('key=')[1].split('&')[0]).replace(/^\/+/, '');
+    } catch {
+      return '';
+    }
+  }
+
+  function normalizeGalleryDedupKey(url, explicitKey = '') {
+    const r2Key = extractGalleryR2Key(url, explicitKey);
+    if (r2Key) return `r2:${r2Key}`;
+    return String(url || '').trim();
+  }
+
+  async function renderPresetGalleryStrip(selectedImg) {
+    const renderSeq = ++presetGalleryRenderSeq;
+    const uploaded = (typeof dataService.getUploadedImages === 'function') ? dataService.getUploadedImages() : [];
+    const presetUrls = new Set((Array.isArray(PRESET_FOOD_IMAGES) ? PRESET_FOOD_IMAGES : []).map(p => normalizeGalleryDedupKey(p.path)));
+    let candidateImages = [];
+
+    // 1. All Custom Uploaded Photos (Persistently remembered; exclude built-in presets)
+    if (Array.isArray(uploaded) && uploaded.length > 0) {
+      uploaded.forEach(u => {
+        if (!u || !u.url) return;
+        if (presetUrls.has(normalizeGalleryDedupKey(u.url))) return;
+        candidateImages.push({
+          name: u.name || 'Uploaded Photo',
+          path: u.url,
+          r2Key: extractGalleryR2Key(u.url, u.r2Key),
+          isUploaded: true,
+          uploadId: u.id
+        });
+      });
+    }
+
+    // 2. If the current selected image is custom/uploaded and not yet in images list, add it first!
+    if (selectedImg && !candidateImages.some(img => normalizeGalleryDedupKey(img.path, img.r2Key) === normalizeGalleryDedupKey(selectedImg))) {
+      if (selectedImg.startsWith('data:') || selectedImg.startsWith('blob:') || (selectedImg.startsWith('http') && !selectedImg.includes('unsplash')) || selectedImg.includes('key=')) {
+        candidateImages.unshift({
+          name: 'Current Dish Photo',
+          path: selectedImg,
+          r2Key: extractGalleryR2Key(selectedImg),
+          isUploaded: true,
+          uploadId: 'current-dish-img'
+        });
+      }
+    }
+
+    // 3. Cloudflare R2 bucket images
+    try {
+      const r2Files = await cloudflareR2Service.listImages();
+      if (renderSeq !== presetGalleryRenderSeq) return;
+      if (r2Files && r2Files.length > 0) {
+        const r2Items = r2Files.map(rf => ({
+          name: `☁️ ${rf.name}`,
+          path: rf.url || rf.directUrl,
+          r2Key: rf.key,
+          isUploaded: true
+        }));
+        candidateImages = [...r2Items, ...candidateImages];
+      }
+    } catch (e) {
+      if (renderSeq !== presetGalleryRenderSeq) return;
+      console.warn('[Admin] Cloudflare R2 list skipped:', e);
+    }
+
+    if (renderSeq !== presetGalleryRenderSeq) return;
+
+    // 4. Restaurant Presets & Deduplicate by normalized URL / R2 key
+    candidateImages = [...candidateImages, ...PRESET_FOOD_IMAGES];
+    const seenKeys = new Set();
+    const images = [];
+    for (const item of candidateImages) {
+      if (!item || !item.path) continue;
+      const dedupKey = normalizeGalleryDedupKey(item.path, item.r2Key);
+      if (!dedupKey || seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+      images.push(item);
+    }
+
+    const selectedDedupKey = normalizeGalleryDedupKey(selectedImg);
+    presetImagesStrip.innerHTML = images.map(p => {
+      const isSel = Boolean(selectedDedupKey && selectedDedupKey === normalizeGalleryDedupKey(p.path, p.r2Key));
+      const safePath = sanitizeUrl(p.path, '/images/crispy-chicken.jpg');
+      const safeName = escapeHtml(p.name || 'Dish Photo');
+      const safeR2 = escapeHtml(p.r2Key || '');
+      const safeUpId = escapeHtml(p.uploadId || '');
+      return `
+        <button type="button" class="preset-thumb-btn ${isSel ? 'active' : ''} ${p.isUploaded ? 'uploaded-thumb' : ''}" data-path="${safePath}" data-r2="${safeR2}" data-upload-id="${safeUpId}" title="${safeName}">
+          <img src="${safePath}" alt="${safeName}" onerror="this.src='/images/crispy-chicken.jpg'">
+          ${p.isUploaded ? '<span class="thumb-badge-up" title="Uploaded Photo"><i class="fa-solid fa-camera"></i></span>' : ''}
+        </button>
+      `;
+    }).join('');
+
+    presetImagesStrip.querySelectorAll('.preset-thumb-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const path = btn.getAttribute('data-path');
+        const r2Key = btn.getAttribute('data-r2');
+        const uploadId = btn.getAttribute('data-upload-id');
+        if (pendingDishUploadedR2Key && pendingDishUploadedR2Key !== r2Key && typeof cloudflareR2Service !== 'undefined' && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(pendingDishUploadedR2Key).catch(() => {});
+          pendingDishUploadedR2Key = '';
+        }
+        dishImageUrl.value = path;
+        dishPreviewImg.src = path;
+        currentDishGdriveFileId = r2Key || '';
+        fileChosenText.textContent = uploadId ? 'Selected from uploaded photos' : (r2Key ? 'Selected from photo gallery' : 'Selected from gallery');
+        fileChosenText.style.display = 'inline';
+        renderPresetGalleryStrip(path);
+      });
+    });
+  }
+
+  function setModalDishStock(isInStock) {
+    if (modalDishStockBtn) {
+      modalDishStockBtn.className = 'btn-modal-stock-pill ' + (isInStock ? 'in-stock' : 'sold-out');
+    }
+    if (modalDishStockDot) {
+      modalDishStockDot.style.background = isInStock ? '#10B981' : '#EF4444';
+    }
+    if (modalDishStockLabel) {
+      modalDishStockLabel.textContent = isInStock ? 'In Stock (Accepting Orders)' : 'Sold Out / Unavailable';
+    }
+    if (dishStockHidden) {
+      dishStockHidden.value = isInStock ? 'true' : 'false';
+    }
+  }
+
+  if (modalDishStockBtn) {
+    modalDishStockBtn.addEventListener('click', () => {
+      const isCurrentlyStock = dishStockHidden ? dishStockHidden.value === 'true' : true;
+      setModalDishStock(!isCurrentlyStock);
+    });
+  }
+
+  
+  // Dish Schedule & Availability Controls
+  const dishDaysPicker = document.getElementById('dish-days-picker');
+  const dishTimeRestricted = document.getElementById('input-dish-time-restricted');
+  const dishTimeContainer = document.getElementById('dish-time-inputs-container');
+  const dishAvailableFrom = document.getElementById('input-dish-available-from');
+  const dishAvailableTo = document.getElementById('input-dish-available-to');
+  const dishScheduleSummary = document.getElementById('admin-dish-schedule-summary');
+
+  function getSelectedDishDays() {
+    if (!dishDaysPicker) return ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+    const activePills = dishDaysPicker.querySelectorAll('.dish-day-pill.active');
+    const days = Array.from(activePills).map(p => p.getAttribute('data-day')).filter(Boolean);
+    return days.length > 0 ? days : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  }
+
+  function setSelectedDishDays(days = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']) {
+    if (!dishDaysPicker) return;
+    const lowerDays = (Array.isArray(days) ? days : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']).map(d => String(d).toLowerCase().trim());
+    dishDaysPicker.querySelectorAll('.dish-day-pill').forEach(pill => {
+      const day = pill.getAttribute('data-day');
+      if (lowerDays.includes(day)) {
+        pill.classList.add('active');
+      } else {
+        pill.classList.remove('active');
+      }
+    });
+    updateDishScheduleSummary();
+  }
+
+  function updateDishScheduleSummary() {
+    if (!dishScheduleSummary) return;
+    const selectedDays = getSelectedDishDays();
+    const isRestricted = dishTimeRestricted ? dishTimeRestricted.checked : false;
+    const fromVal = dishAvailableFrom ? dishAvailableFrom.value : '12:00';
+    const toVal = dishAvailableTo ? dishAvailableTo.value : '23:30';
+
+    let dayText = 'All 7 Days';
+    if (selectedDays.length === 7) {
+      dayText = 'All 7 Days';
+    } else if (selectedDays.length === 5 && !selectedDays.includes('sat') && !selectedDays.includes('sun')) {
+      dayText = 'Mon - Fri (Weekdays)';
+    } else if (selectedDays.length === 2 && selectedDays.includes('sat') && selectedDays.includes('sun')) {
+      dayText = 'Sat - Sun (Weekends)';
+    } else {
+      const labels = { mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' };
+      dayText = selectedDays.map(d => labels[d] || d).join(', ');
+    }
+
+    if (isRestricted && fromVal && toVal) {
+      dishScheduleSummary.textContent = `${dayText} · ${formatTime12h(fromVal)} - ${formatTime12h(toVal)}`;
+      dishScheduleSummary.style.background = '#FEF3C7';
+      dishScheduleSummary.style.color = '#92400E';
+      dishScheduleSummary.style.borderColor = '#FDE68A';
+    } else {
+      dishScheduleSummary.textContent = `${dayText} · All Day`;
+      dishScheduleSummary.style.background = '#D1FAE5';
+      dishScheduleSummary.style.color = '#065F46';
+      dishScheduleSummary.style.borderColor = '#A7F3D0';
+    }
+  }
+
+  // Set up click handlers for Day Pills & Shortcuts
+  if (dishDaysPicker) {
+    dishDaysPicker.addEventListener('click', (e) => {
+      const pill = e.target.closest('.dish-day-pill');
+      if (!pill) return;
+      const wasActive = pill.classList.contains('active');
+      const activeCount = dishDaysPicker.querySelectorAll('.dish-day-pill.active').length;
+      if (wasActive && activeCount === 1) {
+        showToast('At least 1 day must remain selected for dish availability.', 'info');
+        return;
+      }
+      pill.classList.toggle('active');
+      updateDishScheduleSummary();
+    });
+  }
+
+  document.querySelectorAll('.btn-day-quick').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const type = btn.getAttribute('data-days');
+      if (type === 'all') {
+        setSelectedDishDays(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
+      } else if (type === 'weekdays') {
+        setSelectedDishDays(['mon', 'tue', 'wed', 'thu', 'fri']);
+      } else if (type === 'weekends') {
+        setSelectedDishDays(['sat', 'sun']);
+      }
+    });
+  });
+
+  if (dishTimeRestricted) {
+    dishTimeRestricted.addEventListener('change', () => {
+      if (dishTimeContainer) {
+        dishTimeContainer.style.display = dishTimeRestricted.checked ? 'block' : 'none';
+      }
+      updateDishScheduleSummary();
+    });
+
+    const scheduleTimeToggleRow = document.querySelector('.schedule-time-toggle-row');
+    if (scheduleTimeToggleRow) {
+      scheduleTimeToggleRow.addEventListener('click', (e) => {
+        if (e.target === dishTimeRestricted || e.target.closest('.admin-switch')) return;
+        dishTimeRestricted.checked = !dishTimeRestricted.checked;
+        dishTimeRestricted.dispatchEvent(new Event('change'));
+      });
+    }
+  }
+
+  if (dishAvailableFrom) dishAvailableFrom.addEventListener('input', updateDishScheduleSummary);
+  if (dishAvailableTo) dishAvailableTo.addEventListener('input', updateDishScheduleSummary);
+
+  document.querySelectorAll('.btn-time-preset').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const from = btn.getAttribute('data-from');
+      const to = btn.getAttribute('data-to');
+      if (dishAvailableFrom) dishAvailableFrom.value = from;
+      if (dishAvailableTo) dishAvailableTo.value = to;
+      updateDishScheduleSummary();
+    });
+  });
+
+  function isComboEditorModeActive() {
+    const toggleOn = Boolean(dishIsComboInput?.checked);
+    const catCombo = isComboCategory(dishCategorySelect?.value || '');
+    return toggleOn || catCombo;
+  }
+
+  function renderComboChipsBuilder() {
+    if (!dishComboChipsList) return;
+    const count = currentComboItems.length;
+    if (comboItemsCountPill) {
+      comboItemsCountPill.textContent = `${count} item${count === 1 ? '' : 's'}`;
+    }
+
+    const legacyRaw = (dishDescInput?.value || '').trim();
+    if (comboLegacyConvertBar) {
+      const showLegacyBar = count === 0 && isComboEditorModeActive() && (legacyRaw.includes('+') || legacyRaw.includes('\n'));
+      comboLegacyConvertBar.style.display = showLegacyBar ? 'flex' : 'none';
+    }
+
+    if (count === 0) {
+      dishComboChipsList.innerHTML = '<div class="combo-chips-empty">No combo items added yet — type 1 item above and press <strong>Enter</strong>.</div>';
+      return;
+    }
+
+    dishComboChipsList.innerHTML = currentComboItems.map((itemText, idx) => {
+      const safeText = escapeHtml(itemText);
+      if (editingComboChipIndex === idx) {
+        return `
+          <div class="combo-item-chip is-editing" data-index="${idx}">
+            <span class="combo-chip-num">${idx + 1}</span>
+            <input type="text" class="combo-chip-inline-input" data-index="${idx}" value="${safeText}" maxlength="120" aria-label="Edit combo item ${idx + 1}" />
+            <button type="button" class="combo-chip-btn combo-chip-save" data-index="${idx}" title="Save item"><i class="fa-solid fa-check"></i></button>
+          </div>
+        `;
+      }
+      return `
+        <div class="combo-item-chip" data-index="${idx}">
+          <span class="combo-chip-num">${idx + 1}</span>
+          <span class="combo-chip-text" data-index="${idx}" title="Click to edit item">${safeText}</span>
+          <div class="combo-chip-actions">
+            ${idx > 0 ? `<button type="button" class="combo-chip-btn combo-chip-up" data-index="${idx}" title="Move up" aria-label="Move item up"><i class="fa-solid fa-arrow-up"></i></button>` : ''}
+            ${idx < count - 1 ? `<button type="button" class="combo-chip-btn combo-chip-down" data-index="${idx}" title="Move down" aria-label="Move item down"><i class="fa-solid fa-arrow-down"></i></button>` : ''}
+            <button type="button" class="combo-chip-btn combo-chip-edit" data-index="${idx}" title="Edit item" aria-label="Edit item"><i class="fa-solid fa-pen"></i></button>
+            <button type="button" class="combo-chip-btn combo-chip-remove" data-index="${idx}" title="Remove item" aria-label="Remove item">✕</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    dishComboChipsList.querySelectorAll('.combo-chip-text, .combo-chip-edit').forEach(el => {
+      el.addEventListener('click', () => {
+        const idx = parseInt(el.getAttribute('data-index'), 10);
+        if (Number.isInteger(idx)) {
+          editingComboChipIndex = idx;
+          renderComboChipsBuilder();
+          const inlineInp = dishComboChipsList.querySelector(`.combo-chip-inline-input[data-index="${idx}"]`);
+          if (inlineInp) {
+            inlineInp.focus();
+            inlineInp.select();
+          }
+        }
+      });
+    });
+
+    dishComboChipsList.querySelectorAll('.combo-chip-inline-input').forEach(inp => {
+      let isInlineSettled = false;
+      const saveInline = () => {
+        if (isInlineSettled) return;
+        const idx = parseInt(inp.getAttribute('data-index'), 10);
+        if (editingComboChipIndex !== idx || !Number.isInteger(idx) || idx < 0 || idx >= currentComboItems.length) return;
+        isInlineSettled = true;
+        const val = inp.value.replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!val) {
+          currentComboItems.splice(idx, 1);
+        } else {
+          currentComboItems[idx] = val;
+        }
+        editingComboChipIndex = -1;
+        renderComboChipsBuilder();
+      };
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          saveInline();
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          isInlineSettled = true;
+          editingComboChipIndex = -1;
+          renderComboChipsBuilder();
+        }
+      });
+      inp.addEventListener('blur', saveInline);
+    });
+
+    dishComboChipsList.querySelectorAll('.combo-chip-up').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        if (idx > 0 && idx < currentComboItems.length) {
+          [currentComboItems[idx - 1], currentComboItems[idx]] = [currentComboItems[idx], currentComboItems[idx - 1]];
+          editingComboChipIndex = -1;
+          renderComboChipsBuilder();
+        }
+      });
+    });
+
+    dishComboChipsList.querySelectorAll('.combo-chip-down').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        if (idx >= 0 && idx < currentComboItems.length - 1) {
+          [currentComboItems[idx], currentComboItems[idx + 1]] = [currentComboItems[idx + 1], currentComboItems[idx]];
+          editingComboChipIndex = -1;
+          renderComboChipsBuilder();
+        }
+      });
+    });
+
+    dishComboChipsList.querySelectorAll('.combo-chip-remove').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        if (Number.isInteger(idx) && idx >= 0 && idx < currentComboItems.length) {
+          currentComboItems.splice(idx, 1);
+          editingComboChipIndex = -1;
+          renderComboChipsBuilder();
+        }
+      });
+    });
+  }
+
+  function syncDishEditorComboFieldMode() {
+    const comboActive = isComboEditorModeActive();
+    if (dishDescGroup) {
+      dishDescGroup.style.display = comboActive ? 'none' : '';
+    }
+    if (dishComboItemsGroup) {
+      dishComboItemsGroup.style.display = comboActive ? 'block' : 'none';
+    }
+    if (comboActive && currentComboItems.length === 0) {
+      const legacyDesc = (dishDescInput?.value || '').trim();
+      if (legacyDesc.includes('+') || legacyDesc.includes('\n')) {
+        const parsed = parseComboItemsFromText(legacyDesc);
+        if (parsed.length > 0) currentComboItems = parsed;
+      }
+    }
+    renderComboChipsBuilder();
+  }
+
+  function commitComboItemInput({ silent = false } = {}) {
+    if (!dishComboItemInput) return false;
+    const raw = dishComboItemInput.value;
+    if (!raw || !raw.trim()) return false;
+
+    const parts = (raw.includes('+') || raw.includes('\n'))
+      ? parseComboItemsFromText(raw)
+      : [raw.replace(/\s+/g, ' ').trim().slice(0, 120)];
+
+    let addedAny = false;
+    for (const part of parts) {
+      if (!part) continue;
+      const isDup = currentComboItems.some(x => x.toLowerCase() === part.toLowerCase());
+      if (isDup) {
+        if (!silent && parts.length === 1) {
+          showToast(`"${part}" is already in this combo list.`, 'info');
+        }
+        continue;
+      }
+      if (currentComboItems.length >= 40) {
+        if (!silent) showToast('Maximum 40 items allowed per combo.', 'warning');
+        break;
+      }
+      currentComboItems.push(part);
+      addedAny = true;
+    }
+
+    dishComboItemInput.value = '';
+    editingComboChipIndex = -1;
+    renderComboChipsBuilder();
+    return addedAny;
+  }
+
+  if (dishComboItemInput) {
+    dishComboItemInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitComboItemInput();
+      }
+    });
+  }
+  if (btnAddComboItem) {
+    btnAddComboItem.addEventListener('click', () => {
+      commitComboItemInput();
+      if (dishComboItemInput) dishComboItemInput.focus();
+    });
+  }
+  if (btnSplitComboDesc) {
+    btnSplitComboDesc.addEventListener('click', () => {
+      const parsed = parseComboItemsFromText(dishDescInput?.value || '');
+      if (parsed.length > 0) {
+        currentComboItems = parsed;
+        renderComboChipsBuilder();
+        showToast(`Split into ${parsed.length} combo boxes!`, 'success');
+      }
+    });
+  }
+
+  function openAddDishModal(defaultCategorySlug = '', opts = {}) {
+    const targetSlug = defaultCategorySlug || (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all' ? currentOpenedCategorySlug : '');
+    const isComboMode = Boolean(opts.isCombo) || isComboCategory(targetSlug);
+
+    dishModalTitle.textContent = isComboMode ? 'Add New Combo Meal' : 'Add New Food Dish';
+    if (dishModalIcon) dishModalIcon.textContent = isComboMode ? '🍱' : '🍔';
+    if (dishModalSub) {
+      dishModalSub.textContent = isComboMode
+        ? 'Create a value combo meal — automatically featured first at the top of the storefront menu.'
+        : 'Fill out the dish details, pricing, and choose or upload a food image.';
+    }
+    dishEditId.value = '';
+    dishNameInput.value = '';
+    dishNameInput.placeholder = isComboMode ? 'e.g. Chicken Biryani + 2pc Kebab Combo' : 'e.g. Signature Double Smash Burger';
+    currentDishGdriveFileId = '';
+    
+    if (defaultCategorySlug) {
+      dishCategorySelect.value = defaultCategorySlug;
+    } else if (opts && typeof opts.cornerId === 'string' && opts.cornerId.trim()) {
+      const targetCid = opts.cornerId.trim().toLowerCase();
+      const cornerCat = dataService.getCategories().find(c => String(c.cornerId || c.corner_id || '').trim().toLowerCase() === targetCid);
+      if (cornerCat && dishCategorySelect) {
+        dishCategorySelect.value = cornerCat.slug || cornerCat.id;
+      }
+    } else if (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all') {
+      dishCategorySelect.value = currentOpenedCategorySlug;
+    }
+
+    populateCornerSelects();
+    const activeCatSlug = dishCategorySelect?.value || '';
+    const activeCatObj = dataService.getCategories().find(c => c.slug === activeCatSlug || c.id === activeCatSlug);
+    const defaultCornerId = (opts && typeof opts.cornerId === 'string')
+      ? opts.cornerId.trim().toLowerCase()
+      : (activeCatObj?.cornerId || activeCatObj?.corner_id || '');
+    if (dishCornerSelect) dishCornerSelect.value = defaultCornerId;
+
+    dishPriceInput.value = isComboMode ? '249' : '199';
+    if (dishCornerPriceInput) dishCornerPriceInput.value = dishPriceInput.value;
+    if (dishOwnerMarkupInput) dishOwnerMarkupInput.value = '0';
+    syncDishTwoPriceMode(defaultCornerId);
+    if (dishOriginalPriceInput) dishOriginalPriceInput.value = '';
+    if (dishSortOrderInput) dishSortOrderInput.value = '';
+    syncOrderPresetActiveState('.btn-dish-order-preset', '');
+    if (dishIsComboInput) dishIsComboInput.checked = isComboMode;
+
+    dishBadgeInput.value = isComboMode ? '🔥 Value Combo' : '';
+    if (dishBadgeCustomInput) {
+      dishBadgeCustomInput.style.display = 'none';
+      dishBadgeCustomInput.value = '';
+    }
+    dishTimeInput.value = '12 - 15 mins';
+    dishCaloriesInput.value = '560 kcal';
+    dishDietInput.value = 'Fresh Daily';
+    dishDescInput.value = '';
+    dishDescInput.placeholder = isComboMode
+      ? 'List everything included in this combo (e.g. 1 Chicken Biryani + 2 Kebabs + Cold Drink)...'
+      : 'Describe the flavors, seasoning, and texture...';
+    currentComboItems = [];
+    editingComboChipIndex = -1;
+    if (dishComboItemInput) dishComboItemInput.value = '';
+    syncDishEditorComboFieldMode();
+
+    setModalDishStock(true);
+    if (btnModalDeleteDish) btnModalDeleteDish.style.display = 'none';
+    setSelectedDishDays(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
+    if (dishTimeRestricted) dishTimeRestricted.checked = false;
+    if (dishTimeContainer) dishTimeContainer.style.display = 'none';
+    if (dishAvailableFrom) dishAvailableFrom.value = '12:00';
+    if (dishAvailableTo) dishAvailableTo.value = '23:30';
+    updateDishScheduleSummary();
+
+    const defaultImg = '/images/crispy-chicken.jpg';
+    dishImageUrl.value = defaultImg;
+    dishPreviewImg.src = defaultImg;
+    fileChosenText.textContent = 'No custom file chosen';
+    pendingDishUploadedR2Key = '';
+
+    renderPresetGalleryStrip(defaultImg);
+    modalDishBackdrop.classList.add('open');
+    backNav.pushStep('modal-dish', () => modalDishBackdrop.classList.remove('open'));
+    dishNameInput.focus();
+  }
+
+  function openAddComboModal(opts = {}) {
+    const categories = dataService.getCategories();
+    updateCategoryDropdowns(categories);
+    const comboCat = categories.find(c => isComboCategory(c));
+    const targetSlug = comboCat ? (comboCat.slug || comboCat.id) : 'combos';
+    const explicitCornerId = (opts && typeof opts.cornerId === 'string') ? opts.cornerId : undefined;
+    openAddDishModal(targetSlug, {
+      isCombo: true,
+      ...(explicitCornerId !== undefined ? { cornerId: explicitCornerId } : {})
+    });
+  }
+
+  function openEditDishModal(id) {
+    const dishes = dataService.getDishes();
+    const dish = dishes.find(d => d.id === id);
+    if (!dish) return;
+
+    const isComboItem = isComboDish(dish);
+    dishModalTitle.textContent = isComboItem ? 'Edit Combo Meal' : 'Edit Food Dish';
+    if (dishModalIcon) dishModalIcon.textContent = isComboItem ? '🍱' : '🍔';
+    if (dishModalSub) {
+      dishModalSub.textContent = isComboItem
+        ? 'Update combo meal details — combos are shown first at the top of the menu.'
+        : 'Fill out the dish details, pricing, and choose or upload a food image.';
+    }
+    dishEditId.value = dish.id;
+    dishNameInput.value = dish.name;
+
+    const categories = dataService.getCategories();
+    const matchedCategory = categories.find(c => c.slug === dish.category || c.id === dish.category);
+    if (dishCategorySelect) {
+      dishCategorySelect.value = matchedCategory ? (matchedCategory.slug || matchedCategory.id) : dish.category;
+    }
+
+    populateCornerSelects();
+    const currentDishCornerId = (dish.cornerId || dish.corner_id) ? String(dish.cornerId || dish.corner_id).trim().toLowerCase() : '';
+    if (dishCornerSelect) dishCornerSelect.value = currentDishCornerId;
+    const pricingList = typeof dataService.getCornerPricing === 'function' ? dataService.getCornerPricing() : [];
+    const pRow = pricingList.find(p => (p.dish_id || p.dishId) === dish.id);
+    const resolvedBasePrice = pRow ? Number(pRow.corner_price ?? pRow.cornerPrice ?? dish.price) : (dish.cornerPrice !== undefined ? Number(dish.cornerPrice) : Number(dish.price || 0));
+    const resolvedMarkup = pRow ? Number(pRow.owner_markup ?? pRow.ownerMarkup ?? 0) : (dish.ownerMarkup !== undefined ? Number(dish.ownerMarkup) : Math.max(0, Number(dish.price || 0) - resolvedBasePrice));
+    if (dishCornerPriceInput) dishCornerPriceInput.value = Math.max(0, Math.round(resolvedBasePrice || 0));
+    if (dishOwnerMarkupInput) dishOwnerMarkupInput.value = Math.max(0, Math.round(resolvedMarkup || 0));
+
+    dishPriceInput.value = dish.price;
+    syncDishTwoPriceMode(currentDishCornerId);
+    if (dishOriginalPriceInput) {
+      dishOriginalPriceInput.value = (dish.originalPrice && Number(dish.originalPrice) > Number(dish.price)) ? dish.originalPrice : '';
+    }
+    const currentDishOrder = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
+    if (dishSortOrderInput) {
+      dishSortOrderInput.value = currentDishOrder || '';
+    }
+    syncOrderPresetActiveState('.btn-dish-order-preset', currentDishOrder || '');
+    if (dishIsComboInput) {
+      dishIsComboInput.checked = isComboItem;
+    }
+
+    const rawBadge = (dish.badge || '').trim();
+    const hasOption = Array.from(dishBadgeInput.options).some(o => o.value === rawBadge);
+
+    if (!rawBadge) {
+      dishBadgeInput.value = '';
+      if (dishBadgeCustomInput) {
+        dishBadgeCustomInput.style.display = 'none';
+        dishBadgeCustomInput.value = '';
+      }
+    } else if (hasOption) {
+      dishBadgeInput.value = rawBadge;
+      if (dishBadgeCustomInput) {
+        dishBadgeCustomInput.style.display = 'none';
+        dishBadgeCustomInput.value = '';
+      }
+    } else {
+      dishBadgeInput.value = 'Custom';
+      if (dishBadgeCustomInput) {
+        dishBadgeCustomInput.style.display = 'block';
+        dishBadgeCustomInput.value = rawBadge;
+      }
+    }
+
+    dishTimeInput.value = dish.time || '12 - 15 mins';
+    dishCaloriesInput.value = dish.calories || '560 kcal';
+    dishDietInput.value = dish.diet || 'Fresh Daily';
+    dishDescInput.value = dish.desc || '';
+    const existingComboItems = normalizeComboItems(dish.comboItems ?? dish.combo_items);
+    const isCatCombo = isComboCategory({ slug: dish.category, name: dish.categoryName });
+    if (existingComboItems.length > 0) {
+      currentComboItems = existingComboItems;
+    } else if ((isComboItem || isCatCombo) && dish.desc && (dish.desc.includes('+') || dish.desc.includes('\n'))) {
+      currentComboItems = parseComboItemsFromText(dish.desc);
+    } else {
+      currentComboItems = [];
+    }
+    editingComboChipIndex = -1;
+    if (dishComboItemInput) dishComboItemInput.value = '';
+    syncDishEditorComboFieldMode();
+    currentDishGdriveFileId = dish.r2Key || dish.gdriveFileId || '';
+    setSelectedDishDays(dish.availableDays || ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
+    if (dishTimeRestricted) dishTimeRestricted.checked = Boolean(dish.timeRestricted);
+    if (dishTimeContainer) dishTimeContainer.style.display = dish.timeRestricted ? 'block' : 'none';
+    if (dishAvailableFrom) dishAvailableFrom.value = dish.availableFrom || '12:00';
+    if (dishAvailableTo) dishAvailableTo.value = dish.availableTo || '23:30';
+    updateDishScheduleSummary();
+
+    setModalDishStock(dish.inStock !== false);
+    if (btnModalDeleteDish) btnModalDeleteDish.style.display = 'inline-flex';
+
+    const currentImg = dish.image || '/api/r2-image?key=dishes/crispy-chicken.jpg';
+    dishImageUrl.value = currentImg.startsWith('data:') ? '' : currentImg;
+    dishPreviewImg.src = currentImg;
+    fileChosenText.textContent = currentImg.startsWith('data:') ? 'Photo upload required' : 'Current active dish photo';
+    pendingDishUploadedR2Key = '';
+
+    renderPresetGalleryStrip(currentImg);
+    modalDishBackdrop.classList.add('open');
+    backNav.pushStep('modal-dish', () => modalDishBackdrop.classList.remove('open'));
+    dishNameInput.focus();
+  }
+
+  let pendingDishUploadedR2Key = '';
+
+  function closeDishModal() {
+    if (pendingDishUploadedR2Key) {
+      const orphanKey = pendingDishUploadedR2Key;
+      pendingDishUploadedR2Key = '';
+      if (typeof cloudflareR2Service !== 'undefined' && cloudflareR2Service && typeof cloudflareR2Service.deleteImage === 'function') {
+        cloudflareR2Service.deleteImage(orphanKey).catch(() => {});
+      }
+    }
+    modalDishBackdrop.classList.remove('open');
+    backNav.removeStep('modal-dish');
+  }
+
+  async function deleteDishPrompt(id) {
+    const dishes = dataService.getDishes();
+    const dish = dishes.find(d => d.id === id);
+    if (!dish) return false;
+
+    if (confirm(`Are you sure you want to remove dish "${dish.name}" from your restaurant menu?`)) {
+      try {
+        await dataService.deleteDish(id);
+        renderDishes();
+        renderCategories();
+        showToast(`Dish "${dish.name}" removed from menu!`, 'info');
+
+        // Only delete the R2 image asset after DB deletion succeeds and if no other dish shares it
+        const extractedR2Key = (!dish.r2Key && dish.image && dish.image.includes('key='))
+          ? decodeURIComponent(dish.image.split('key=')[1].split('&')[0])
+          : '';
+        if (dish.r2Key || dish.gdriveFileId || extractedR2Key) {
+          const remainingDishes = dataService.getDishes();
+          const targetKey = dish.r2Key || dish.gdriveFileId || extractedR2Key;
+          const isShared = remainingDishes.some(d => d.id !== id && (d.r2Key === targetKey || (dish.image && d.image === dish.image)));
+          if (!isShared) {
+            try {
+              await cloudflareR2Service.deleteImage(targetKey);
+            } catch (e) {
+              console.warn('[Cloudflare R2] delete error:', e);
+            }
+          }
+        }
+        return true;
+      } catch (err) {
+        showToast(`Error deleting dish: ${err?.message || err}`, 'error');
+        return false;
+      }
+    }
+    return false;
+  }
+
+  if (btnModalDeleteDish) {
+    btnModalDeleteDish.addEventListener('click', async () => {
+      const id = dishEditId.value;
+      if (id) {
+        const deleted = await deleteDishPrompt(id);
+        if (deleted) {
+          closeDishModal();
+        }
+      }
+    });
+  }
+
+  if (btnCatAddDish) {
+    btnCatAddDish.addEventListener('click', () => {
+      openAddDishModal(currentOpenedCategorySlug || '');
+    });
+  }
+  if (btnCatEmptyAddDish) {
+    btnCatEmptyAddDish.addEventListener('click', () => {
+      openAddDishModal(currentOpenedCategorySlug || '');
+    });
+  }
+  if (btnBackToCategories) {
+    btnBackToCategories.addEventListener('click', closeCategoryDetail);
+  }
+  if (catDishSearchInput) {
+    catDishSearchInput.addEventListener('input', (e) => {
+      catDishSearchQuery = e.target.value.toLowerCase().trim();
+      if (btnClearCatDishSearch) {
+        btnClearCatDishSearch.style.display = catDishSearchQuery.length > 0 ? 'block' : 'none';
+      }
+      renderCategoryDishes();
+    });
+  }
+  if (btnClearCatDishSearch) {
+    btnClearCatDishSearch.addEventListener('click', () => {
+      catDishSearchInput.value = '';
+      catDishSearchQuery = '';
+      btnClearCatDishSearch.style.display = 'none';
+      renderCategoryDishes();
+    });
+  }
+
+  // Global Menu Search, Out-of-Stock & All Items Display Order Controller
+  function renderGlobalDishes() {
+    if (!globalDishesResultsGrid || !globalDishSearchResultsPanel) return;
+    const allDishes = dataService.getDishes() || [];
+    syncOutOfStockBadgeCount(allDishes);
+
+    if (!globalDishSearchQuery && !showingAllItemsOrder && !showingOutOfStockOnly) {
+      globalDishSearchResultsPanel.style.display = 'none';
+      if (categoriesGridTitleBar) categoriesGridTitleBar.style.display = 'flex';
+      if (categoriesAdminGrid) categoriesAdminGrid.style.display = 'grid';
+      return;
+    }
+
+    const allPosMap = new Map(allDishes.map((d, i) => [d.id, i + 1]));
+    const tokens = globalDishSearchQuery ? globalDishSearchQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    let matched = tokens.length > 0
+      ? allDishes.filter(d => {
+          const comboStr = Array.isArray(d.comboItems) ? d.comboItems.join(' ') : '';
+          const fullText = `${d.name || ''} ${d.categoryName || ''} ${d.category || ''} ${d.desc || ''} ${comboStr} ${d.badge || ''}`.toLowerCase();
+          return tokens.every(token => fullText.includes(token));
+        })
+      : allDishes;
+
+    if (showingOutOfStockOnly) {
+      matched = matched.filter(d => d && d.inStock === false);
+    }
+
+    if (categoriesGridTitleBar) categoriesGridTitleBar.style.display = 'none';
+    if (categoriesAdminGrid) categoriesAdminGrid.style.display = 'none';
+    globalDishSearchResultsPanel.style.display = 'block';
+
+    if (globalResultsIcon) {
+      globalResultsIcon.textContent = showingOutOfStockOnly ? '🚫' : (tokens.length > 0 ? '🔍' : '📌');
+    }
+    if (globalResultsTitle) {
+      if (showingOutOfStockOnly) {
+        globalResultsTitle.textContent = tokens.length > 0 ? 'Out-of-Stock Search Results' : 'Out-of-Stock (86\'d) Dishes';
+      } else {
+        globalResultsTitle.textContent = tokens.length > 0 ? 'Menu Search Results' : 'All Items Display Order';
+      }
+    }
+    if (globalResultsHint) {
+      if (showingOutOfStockOnly) {
+        globalResultsHint.textContent = '1-tap In Stock to restore any item back onto your live storefront';
+      } else {
+        globalResultsHint.textContent = tokens.length > 0
+          ? 'Instant 1-tap in-stock toggle or edit dish'
+          : 'Shown in exact storefront "All" order — tap any item to set Position #';
+      }
+    }
+
+    if (globalSearchCountBadge) {
+      globalSearchCountBadge.textContent = `${matched.length} Dish${matched.length === 1 ? '' : 'es'}`;
+    }
+
+    if (matched.length === 0) {
+      const emptyIcon = showingOutOfStockOnly ? '🎉' : '🔍';
+      const emptyHeading = showingOutOfStockOnly
+        ? (tokens.length > 0 ? `No out-of-stock dishes match "${escapeHtml(globalDishSearchQuery)}"` : 'All dishes are currently In Stock!')
+        : `No dishes match "${escapeHtml(globalDishSearchQuery)}"`;
+      const emptyDesc = showingOutOfStockOnly
+        ? 'Every dish on your menu is currently available for customers.'
+        : 'Check your spelling or search by another keyword.';
+      globalDishesResultsGrid.innerHTML = `
+        <div style="grid-column: 1 / -1; text-align: center; padding: 32px 16px; background: #FFFFFF; border-radius: 14px; border: 1.5px dashed #E5DCCB;">
+          <div style="font-size: 2rem; margin-bottom: 8px;">${emptyIcon}</div>
+          <h3 style="margin: 0 0 6px; font-size: 1.1rem; color: var(--admin-text-main);">${emptyHeading}</h3>
+          <p style="margin: 0; font-size: 0.88rem; color: var(--admin-text-muted);">${emptyDesc}</p>
+        </div>
+      `;
+      return;
+    }
+
+    globalDishesResultsGrid.innerHTML = matched.map((dish, idx) => {
+      const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
+      const posNumber = (!dishOrderNum && showingAllItemsOrder) ? (allPosMap.get(dish.id) ?? (idx + 1)) : 0;
+      return buildAdminDishCardHtml(dish, { showCategoryChip: true, posNumber });
+    }).join('');
+
+    bindAdminDishGridEvents(globalDishesResultsGrid);
+  }
+
+  if (globalDishSearchInput) {
+    globalDishSearchInput.addEventListener('input', (e) => {
+      globalDishSearchQuery = e.target.value.toLowerCase().trim();
+      if (btnClearGlobalDishSearch) {
+        btnClearGlobalDishSearch.style.display = globalDishSearchQuery.length > 0 ? 'inline-flex' : 'none';
+      }
+      renderGlobalDishes();
+    });
+  }
+
+  if (btnClearGlobalDishSearch) {
+    btnClearGlobalDishSearch.addEventListener('click', () => {
+      globalDishSearchInput.value = '';
+      globalDishSearchQuery = '';
+      btnClearGlobalDishSearch.style.display = 'none';
+      renderGlobalDishes();
+    });
+  }
+  if (btnAdminOutOfStockFilter) {
+    btnAdminOutOfStockFilter.addEventListener('click', () => {
+      showingOutOfStockOnly = !showingOutOfStockOnly;
+      if (showingOutOfStockOnly && showingAllItemsOrder) {
+        showingAllItemsOrder = false;
+        if (btnAdminAllItemsOrder) btnAdminAllItemsOrder.classList.remove('active');
+      }
+      btnAdminOutOfStockFilter.classList.toggle('active', showingOutOfStockOnly);
+      renderGlobalDishes();
+    });
+  }
+  if (btnAdminAllItemsOrder) {
+    btnAdminAllItemsOrder.addEventListener('click', () => {
+      showingAllItemsOrder = !showingAllItemsOrder;
+      if (showingAllItemsOrder && showingOutOfStockOnly) {
+        showingOutOfStockOnly = false;
+        if (btnAdminOutOfStockFilter) btnAdminOutOfStockFilter.classList.remove('active');
+      }
+      btnAdminAllItemsOrder.classList.toggle('active', showingAllItemsOrder);
+      renderGlobalDishes();
+    });
+  }
+  modalDishClose.addEventListener('click', closeDishModal);
+  btnCancelDish.addEventListener('click', closeDishModal);
+  modalDishBackdrop.addEventListener('click', (e) => {
+    if (e.target === modalDishBackdrop) closeDishModal();
+  });
+
+  // URL input change updates preview
+  dishImageUrl.addEventListener('input', (e) => {
+    const val = e.target.value.trim();
+    if (val) {
+      dishPreviewImg.src = val;
+      renderPresetGalleryStrip(val);
+    }
+  });
+
+  // Compress image file: preserve alpha transparency (PNG/WebP) with empty margin trim so transparent category/corner icons never turn black, strip accidental black corners on circular icons, while compressing opaque photos to lightweight JPEG
+  function compressImageFile(file, maxWidth = 640, quality = 0.72, options = {}) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const rawResult = e?.target?.result || '';
+        const isGif = file && (file.type === 'image/gif' || /\.gif$/i.test(file.name || ''));
+        if (isGif && file.size <= 2 * 1024 * 1024 && rawResult) {
+          resolve(rawResult);
+          return;
+        }
+        compressImageDataUrl(rawResult, file, maxWidth, quality, options).then(resolve);
+      };
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Strip accidental solid black outer borders from category icon uploads while leaving clean transparent cutouts and normal photos untouched
+  function cleanCategoryIconDataUrl(dataUrl, maxWidth = 640, quality = 0.72) {
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/') || dataUrl.startsWith('data:image/gif')) {
+      return Promise.resolve(dataUrl);
+    }
+    return compressImageDataUrl(dataUrl, null, maxWidth, quality, {
+      circularIcon: true,
+      onlyOnBlackBorderStrip: true
+    });
+  }
+
+  function compressImageDataUrl(rawResult, fileMeta = null, maxWidth = 640, quality = 0.72, options = {}) {
+    const circularIcon = options?.circularIcon === true;
+    const onlyOnBlackBorderStrip = options?.onlyOnBlackBorderStrip === true;
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (!width || !height) {
+          resolve(rawResult);
+          return;
+        }
+        const maxDim = Math.max(width, height);
+        if (maxDim > maxWidth) {
+          const scale = maxWidth / maxDim;
+          width = Math.max(1, Math.round(width * scale));
+          height = Math.max(1, Math.round(height * scale));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        let hasAlpha = false;
+        let stripModified = false;
+        let minX = width;
+        let minY = height;
+        let maxX = -1;
+        let maxY = -1;
+        try {
+          const pixels = ctx.getImageData(0, 0, width, height).data;
+          const info = inspectImagePixels(pixels, width, height, { circularIcon });
+          hasAlpha = info.hasAlpha;
+          minX = info.minX;
+          minY = info.minY;
+          maxX = info.maxX;
+          maxY = info.maxY;
+
+          if (circularIcon) {
+            const stripRegion = (hasAlpha && maxX >= minX && maxY >= minY)
+              ? { minX, minY, maxX, maxY }
+              : null;
+            const stripRes = stripCircularBlackBorder(pixels, width, height, stripRegion);
+            if (stripRes.modified) {
+              const patchedData = ctx.createImageData(width, height);
+              patchedData.data.set(pixels);
+              ctx.putImageData(patchedData, 0, 0);
+              hasAlpha = true;
+              stripModified = true;
+              minX = stripRes.minX;
+              minY = stripRes.minY;
+              maxX = stripRes.maxX;
+              maxY = stripRes.maxY;
+            }
+          }
+        } catch {
+          const nameOrType = `${fileMeta?.type || ''} ${fileMeta?.name || ''}`.toLowerCase();
+          hasAlpha = nameOrType.includes('png') || nameOrType.includes('webp');
+        }
+
+        if (onlyOnBlackBorderStrip && !stripModified) {
+          resolve(rawResult);
+          return;
+        }
+
+        if (hasAlpha) {
+          let exportCanvas = canvas;
+          if (maxX >= minX && maxY >= minY) {
+            const { trimW, trimH, outSize, drawW, drawH, dx, dy } = computeTrimmedSquareRect(
+              { minX, minY, maxX, maxY },
+              maxWidth,
+              circularIcon
+            );
+            const outCanvas = document.createElement('canvas');
+            outCanvas.width = outSize;
+            outCanvas.height = outSize;
+            const outCtx = outCanvas.getContext('2d');
+            outCtx.clearRect(0, 0, outSize, outSize);
+            outCtx.drawImage(canvas, minX, minY, trimW, trimH, dx, dy, drawW, drawH);
+            exportCanvas = outCanvas;
+          }
+          let pngDataUrl = exportCanvas.toDataURL('image/png');
+          if (pngDataUrl.length > 2000000) {
+            const webpDataUrl = exportCanvas.toDataURL('image/webp', Math.max(quality, 0.85));
+            if (webpDataUrl && webpDataUrl.startsWith('data:image/webp')) {
+              pngDataUrl = webpDataUrl;
+            }
+          }
+          resolve(pngDataUrl);
+          return;
+        }
+
+        // Composite opaque fallback over crisp white so any edge alpha never turns black in JPEG
+        ctx.save();
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.restore();
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => resolve(rawResult);
+      img.src = rawResult;
+    });
+  }
+
+  // Image File Upload reader & Cloud Sync (Instant preview + Persistent Gallery Store + Non-blocking Google Drive sync)
+  dishFileUpload.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+
+    isUploadingDishPhoto = true;
+    if (btnSaveDish) btnSaveDish.disabled = true;
+
+    const uploadSpinner = document.getElementById('dish-upload-spinner');
+    if (uploadSpinner) {
+      uploadSpinner.style.display = 'inline-flex';
+      uploadSpinner.innerHTML = `<i class="fa-solid fa-circle-notch fa-spin"></i> Processing ${files.length > 1 ? files.length + ' photos' : 'photo'}...`;
+    }
+
+    try {
+      let firstUploadedUrl = null;
+      let successCount = 0;
+
+      for (const file of files) {
+        try {
+          // 1. Immediately compress & render image preview locally (optimized 640px, 0.72 ~35KB)
+          const compressedDataUrl = await compressImageFile(file, 640, 0.72);
+          if (!compressedDataUrl) continue;
+
+          let finalUrl = compressedDataUrl;
+          let finalFileId = '';
+
+          // 2. Set UI preview immediately so user NEVER waits
+          if (!firstUploadedUrl) {
+            firstUploadedUrl = compressedDataUrl;
+            dishPreviewImg.src = compressedDataUrl;
+            // DO NOT write Base64 into dishImageUrl.value! Keep input reserved for permanent R2 URL.
+            fileChosenText.textContent = `Uploading ${file.name}...`;
+            fileChosenText.style.display = 'inline';
+          }
+
+          // 3. Cloud photo upload
+          let uploadSucceeded = false;
+          try {
+            const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('TIMEOUT')), 15000));
+            const r2Res = await Promise.race([cloudflareR2Service.uploadImage(compressedDataUrl || file, file.name), timeoutPromise]);
+            if (r2Res?.url) {
+              if (files.length === 1 && pendingDishUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+                cloudflareR2Service.deleteImage(pendingDishUploadedR2Key).catch(() => {});
+              }
+              finalUrl = r2Res.url;
+              finalFileId = r2Res.key || '';
+              pendingDishUploadedR2Key = files.length === 1 ? finalFileId : '';
+              await dataService.saveUploadedImage(finalUrl, file.name);
+              dishPreviewImg.src = finalUrl;
+              dishImageUrl.value = finalUrl;
+              currentDishGdriveFileId = finalFileId;
+              fileChosenText.textContent = `✓ Saved photo: ${file.name}`;
+              uploadSucceeded = true;
+              successCount++;
+            } else {
+              fileChosenText.textContent = `⚠️ Photo upload issue. Please retry.`;
+            }
+          } catch (r2Err) {
+            console.warn('[Upload] Photo storage notice:', r2Err?.message || r2Err);
+            fileChosenText.textContent = `⚠️ Photo upload issue. Please retry.`;
+          }
+
+          if (!uploadSucceeded) {
+            dishPreviewImg.src = dishImageUrl.value || '/images/crispy-chicken.jpg';
+            showToast('⚠️ Cloud photo upload could not be completed. Please ensure admin session is active and retry.', 'warning');
+          }
+        } catch (err) {
+          console.error('Error processing upload file:', file.name, err);
+        }
+      }
+
+      if (firstUploadedUrl && successCount > 0) {
+        await renderPresetGalleryStrip(dishImageUrl.value || firstUploadedUrl);
+        showToast(
+          successCount > 1 
+            ? `✓ ${successCount} photos ready and saved to gallery! Click Save Food Dish to publish.` 
+            : '✓ Photo ready and saved to gallery! Click Save Food Dish to publish.', 
+          'success'
+        );
+      } else if (files.length > 0 && successCount === 0) {
+        showToast('⚠️ Image upload failed. Please verify connection and retry.', 'error');
+      }
+    } finally {
+      isUploadingDishPhoto = false;
+      if (btnSaveDish) btnSaveDish.disabled = false;
+      if (uploadSpinner) uploadSpinner.style.display = 'none';
+      dishFileUpload.value = '';
+    }
+  });
+
+  if (dishBadgeInput) {
+    dishBadgeInput.addEventListener('change', () => {
+      if (dishBadgeInput.value === 'Custom') {
+        if (dishBadgeCustomInput) {
+          dishBadgeCustomInput.style.display = 'block';
+          dishBadgeCustomInput.focus();
+        }
+      } else {
+        if (dishBadgeCustomInput) {
+          dishBadgeCustomInput.style.display = 'none';
+        }
+      }
+      if (dishIsComboInput && /\bcombos?\b/i.test(dishBadgeInput.value)) {
+        dishIsComboInput.checked = true;
+        if (dishModalTitle) dishModalTitle.textContent = dishEditId?.value ? 'Edit Combo Meal' : 'Add New Combo Meal';
+        if (dishModalIcon) dishModalIcon.textContent = '🍱';
+        syncDishEditorComboFieldMode();
+      }
+    });
+  }
+
+  if (dishIsComboInput) {
+    dishIsComboInput.addEventListener('change', () => {
+      const isEditing = Boolean(dishEditId?.value);
+      if (dishIsComboInput.checked) {
+        if (dishBadgeInput && !dishBadgeInput.value) {
+          dishBadgeInput.value = '🔥 Value Combo';
+          if (dishBadgeCustomInput) dishBadgeCustomInput.style.display = 'none';
+        }
+        if (dishModalTitle) dishModalTitle.textContent = isEditing ? 'Edit Combo Meal' : 'Add New Combo Meal';
+        if (dishModalIcon) dishModalIcon.textContent = '🍱';
+      } else {
+        if (dishBadgeInput && dishBadgeInput.value === '🔥 Value Combo') {
+          dishBadgeInput.value = '';
+        }
+        if (dishModalTitle) dishModalTitle.textContent = isEditing ? 'Edit Food Dish' : 'Add New Food Dish';
+        if (dishModalIcon) dishModalIcon.textContent = '🍔';
+      }
+      syncDishEditorComboFieldMode();
+    });
+  }
+
+  if (dishCategorySelect) {
+    dishCategorySelect.addEventListener('change', () => {
+      if (isComboCategory(dishCategorySelect.value)) {
+        if (dishIsComboInput) dishIsComboInput.checked = true;
+        if (dishBadgeInput && !dishBadgeInput.value) {
+          dishBadgeInput.value = '🔥 Value Combo';
+          if (dishBadgeCustomInput) dishBadgeCustomInput.style.display = 'none';
+        }
+        if (dishModalTitle) dishModalTitle.textContent = dishEditId?.value ? 'Edit Combo Meal' : 'Add New Combo Meal';
+        if (dishModalIcon) dishModalIcon.textContent = '🍱';
+      }
+      if (!dishEditId?.value && dishCornerSelect) {
+        const selCat = dataService.getCategories().find(c => c.slug === dishCategorySelect.value || c.id === dishCategorySelect.value);
+        const catCid = selCat ? String(selCat.cornerId || selCat.corner_id || '').trim().toLowerCase() : '';
+        if (catCid && !dishCornerSelect.value) {
+          dishCornerSelect.value = catCid;
+          dishCornerSelect.dispatchEvent(new Event('change'));
+        }
+      }
+      syncDishEditorComboFieldMode();
+    });
+  }
+
+  formDish.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (isSubmittingDish) return;
+    if (isUploadingDishPhoto) {
+      showToast('⚠️ Photo is still uploading. Please wait a moment...', 'warning');
+      return;
+    }
+
+    const name = dishNameInput.value.trim();
+    if (!name) {
+      showToast('Please enter a dish title / name.', 'warning');
+      dishNameInput.focus();
+      return;
+    }
+
+    const category = dishCategorySelect.value;
+    const dishCornerId = dishCornerSelect ? (String(dishCornerSelect.value || '').trim().toLowerCase() || null) : null;
+    const selectedCornerObj = dishCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(dishCornerId) : null;
+    const isOutsideCornerDish = Boolean(selectedCornerObj && selectedCornerObj.cornerType === 'outside');
+    const parsedCornerBase = isOutsideCornerDish && dishCornerPriceInput ? Math.round(Number(dishCornerPriceInput.value)) : null;
+    const parsedOwnerMarkup = isOutsideCornerDish && dishOwnerMarkupInput
+      ? Math.max(0, Math.round(Number(dishOwnerMarkupInput.value) || 0))
+      : null;
+    if (isOutsideCornerDish) {
+      if (isNaN(parsedCornerBase) || parsedCornerBase <= 0) {
+        showToast('Please enter a valid Main Price (₹) for this corner dish.', 'warning');
+        if (dishCornerPriceInput) dishCornerPriceInput.focus();
+        return;
+      }
+      if (dishPriceInput) {
+        dishPriceInput.value = parsedCornerBase + parsedOwnerMarkup;
+      }
+    }
+    const parsedPrice = parseFloat(dishPriceInput.value);
+    if (isNaN(parsedPrice) || parsedPrice <= 0) {
+      showToast('Please enter a valid price for the dish.', 'warning');
+      dishPriceInput.focus();
+      return;
+    }
+    const price = Math.round(parsedPrice);
+
+    const parsedOrigPrice = dishOriginalPriceInput ? parseFloat(dishOriginalPriceInput.value) : NaN;
+    const originalPrice = (!isNaN(parsedOrigPrice) && parsedOrigPrice > price) ? Math.round(parsedOrigPrice) : null;
+
+    const isCombo = dishIsComboInput ? Boolean(dishIsComboInput.checked) : isComboCategory(category);
+    const isComboEditorMode = isCombo || isComboCategory(category);
+    if (isComboEditorMode) {
+      commitComboItemInput({ silent: true });
+      if (currentComboItems.length === 0) {
+        showToast('Please add at least 1 combo item box (type item name and press Enter).', 'warning');
+        if (dishComboItemInput) dishComboItemInput.focus();
+        return;
+      }
+    }
+
+    const sortOrder = dishSortOrderInput ? normalizeSortOrder(dishSortOrderInput.value.trim()) : null;
+    let badge = dishBadgeInput.value.trim();
+    if (badge === 'Custom') {
+      badge = dishBadgeCustomInput ? dishBadgeCustomInput.value.trim() : '';
+    }
+    if (isCombo && !badge) {
+      badge = '🔥 Value Combo';
+    } else if (!isCombo && badge === '🔥 Value Combo') {
+      badge = '';
+    }
+    const time = dishCornerId ? '' : dishTimeInput.value.trim();
+    const calories = dishCaloriesInput.value.trim();
+    const diet = dishDietInput.value.trim();
+    const comboItems = isComboEditorMode ? normalizeComboItems(currentComboItems) : [];
+    const desc = (isComboEditorMode && comboItems.length > 0)
+      ? comboItems.join(' + ')
+      : dishDescInput.value.trim();
+    if (isComboEditorMode && dishDescInput && desc) {
+      dishDescInput.value = desc;
+    }
+    let image = dishImageUrl.value.trim();
+    const inStock = dishStockHidden ? dishStockHidden.value === 'true' : true;
+    const gdriveFileId = currentDishGdriveFileId || '';
+    const editId = dishEditId.value;
+
+    const availableDays = getSelectedDishDays();
+    const timeRestricted = dishTimeRestricted ? dishTimeRestricted.checked : false;
+    const availableFrom = (dishAvailableFrom ? dishAvailableFrom.value : '12:00').trim();
+    const availableTo = (dishAvailableTo ? dishAvailableTo.value : '23:30').trim();
+
+    if (image.startsWith('data:')) {
+      showToast('⚠️ Photo is still uploading. Please wait a moment...', 'warning');
+      return;
+    }
+
+    if (!image) {
+      if (editId) {
+        const existing = dataService.getDishes().find(d => d.id === editId);
+        image = (existing?.image && !existing.image.startsWith('data:'))
+          ? existing.image
+          : '/api/r2-image?key=dishes/crispy-chicken.jpg';
+      } else {
+        image = '/api/r2-image?key=dishes/crispy-chicken.jpg';
+      }
+    }
+
+    // Ensure Combos category exists in database/storage when saving a dish into Combos
+    if (isComboCategory(category) && typeof dataService.ensureCombosCategory === 'function') {
+      await dataService.ensureCombosCategory();
+    }
+
+    const categories = dataService.getCategories();
+    const catObj = categories.find(c => c.slug === category || c.id === category);
+    const categoryName = catObj ? catObj.name : (isComboCategory(category) ? 'Combos' : category);
+
+    // Ensure custom uploaded image is saved in the gallery (never pollute uploaded_images with built-in presets/defaults)
+    const isBuiltInPresetImg = Array.isArray(PRESET_FOOD_IMAGES) && PRESET_FOOD_IMAGES.some(p => p.path === image);
+    const isDefaultFallbackImg = image === '/images/crispy-chicken.jpg' || image === '/api/r2-image?key=dishes/crispy-chicken.jpg';
+    if (image && !image.startsWith('data:') && !isBuiltInPresetImg && !isDefaultFallbackImg) {
+      dataService.saveUploadedImage(image, name);
+    }
+
+    isSubmittingDish = true;
+    const submitBtn = formDish.querySelector('button[type="submit"]') || btnSaveDish;
+    const origBtnContent = submitBtn ? submitBtn.innerHTML : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+    }
+
+    try {
+      if (editId) {
+        const prevDish = dataService.getDishes().find(d => d.id === editId);
+        const prevImg = prevDish?.image || '';
+        const prevR2Key = prevDish?.r2Key || prevDish?.gdriveFileId || (prevImg.includes('key=') ? decodeURIComponent(prevImg.split('key=')[1].split('&')[0]) : '');
+        await dataService.updateDish(editId, {
+          name,
+          category,
+          categoryName,
+          cornerId: dishCornerId,
+          ...(isOutsideCornerDish ? { cornerPrice: parsedCornerBase, ownerMarkup: parsedOwnerMarkup } : {}),
+          price,
+          originalPrice,
+          isCombo,
+          sortOrder,
+          badge,
+          time,
+          calories,
+          diet,
+          desc,
+          comboItems,
+          image,
+          inStock,
+          availableDays,
+          timeRestricted,
+          availableFrom,
+          availableTo,
+          r2Key: currentDishGdriveFileId,
+          gdriveFileId
+        });
+        if (prevR2Key && prevImg !== image) {
+          const remaining = dataService.getDishes();
+          const isShared = remaining.some(d => d.id !== editId && (d.r2Key === prevR2Key || d.image === prevImg));
+          if (!isShared && typeof cloudflareR2Service !== 'undefined' && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(prevR2Key).catch(() => {});
+          }
+        }
+        showToast(`${isCombo ? 'Combo' : 'Dish'} "${name}" updated successfully!`, 'success');
+      } else {
+        await dataService.addDish({
+          name,
+          category,
+          categoryName,
+          cornerId: dishCornerId,
+          ...(isOutsideCornerDish ? { cornerPrice: parsedCornerBase, ownerMarkup: parsedOwnerMarkup } : {}),
+          price,
+          originalPrice,
+          isCombo,
+          sortOrder,
+          badge,
+          time,
+          calories,
+          diet,
+          desc,
+          comboItems,
+          image,
+          inStock,
+          availableDays,
+          timeRestricted,
+          availableFrom,
+          availableTo,
+          r2Key: currentDishGdriveFileId,
+          gdriveFileId
+        });
+        showToast(`New ${isCombo ? 'combo' : 'dish'} "${name}" added to menu!`, 'success');
+      }
+
+      pendingDishUploadedR2Key = '';
+      closeDishModal();
+      renderDishes();
+      renderCategories();
+    } catch (err) {
+      console.error('[Dish Save Error]:', err);
+      showToast(`Error saving dish: ${err?.message || err}`, 'error');
+    } finally {
+      isSubmittingDish = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = origBtnContent;
+      }
+    }
+  });
+
+  // ========================================================
+  // GOOGLE DRIVE SETTINGS MODAL
+  // ========================================================
+  // CLOUDFLARE R2 OBJECT STORAGE STATUS & SYNC
+  // ========================================================
+  console.log('[Cloudflare R2] Active Bucket: cryspychiken | Endpoint: https://ac8ec178ff831995f9cc03213674c306.r2.cloudflarestorage.com');
+
+  // ========================================================
+  // 4. LIVE ORDERS MANAGEMENT & TRACKING
+  // ========================================================
+  function calculateOrderKPIs(orders) {
+    const list = Array.isArray(orders) ? orders.filter(Boolean) : [];
+    const visibleOrders = list.filter(o => o.status !== 'pending_payment' && isMainKitchenOrderVisible(o));
+    const total = visibleOrders.length;
+    const accepted = visibleOrders.filter(o => o.status === 'accepted' || o.status === 'pending').length;
+    const cooking = visibleOrders.filter(o => o.status === 'cooking').length;
+    const ready = visibleOrders.filter(o => o.status === 'ready_for_pickup').length;
+    const outForDelivery = visibleOrders.filter(o => o.status === 'on_the_way').length;
+    const delivered = visibleOrders.filter(o => o.status === 'delivered').length;
+    const undelivered = visibleOrders.filter(o => o.status === 'undelivered').length;
+    const cancelled = visibleOrders.filter(o => o.status === 'cancelled').length;
+
+    let totalRevenue = 0;
+    let todayRevenue = 0;
+    const now = new Date();
+    const todayStart = getShiftStartTimeMs(now);
+
+    visibleOrders.forEach(o => {
+      // Exclude cancelled and undelivered returned orders from revenue
+      if (o.status !== 'cancelled' && o.status !== 'undelivered') {
+        const num = parseFloat(String(o.total ?? '0').replace(/[^0-9.]/g, ''));
+        if (!isNaN(num)) {
+          totalRevenue += num;
+          const rawCreated = o.createdAt ?? o.created_at;
+          const createdMs = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
+          if (!isNaN(createdMs) && createdMs >= todayStart) {
+            todayRevenue += num;
+          }
+        }
+      }
+    });
+
+    const kpiCancelledOrders = document.getElementById('kpi-cancelled-orders');
+    const kpiUndeliveredOrders = document.getElementById('kpi-undelivered-orders');
+    const kpiAlltimeRevenue = document.getElementById('kpi-alltime-revenue');
+    if (kpiTotalOrders) kpiTotalOrders.textContent = total;
+    if (kpiAcceptedOrders) kpiAcceptedOrders.textContent = accepted;
+    if (kpiCookingOrders) kpiCookingOrders.textContent = cooking;
+    if (kpiReadyOrders) kpiReadyOrders.textContent = ready;
+    if (kpiOutOrders) kpiOutOrders.textContent = outForDelivery;
+    if (kpiDeliveredOrders) kpiDeliveredOrders.textContent = delivered;
+    if (kpiUndeliveredOrders) kpiUndeliveredOrders.textContent = undelivered;
+    if (kpiCancelledOrders) kpiCancelledOrders.textContent = cancelled;
+    if (kpiTotalRevenue) kpiTotalRevenue.textContent = `₹${Math.round(todayRevenue)}`;
+    const revScopeLabel = dataService._hasLoadedFullOrderHistory ? 'Recent History' : 'Last 2 days';
+    if (kpiAlltimeRevenue) kpiAlltimeRevenue.textContent = `(${revScopeLabel}: ₹${Math.round(totalRevenue)})`;
+
+    updateOrderBadges();
+  }
+
+  // ========================================================
+  // ACCEPTED ORDERS > 5 MINUTES ALERT ENGINE (UNSTARTED ORDERS)
+  // ========================================================
+  const alertedOverdueOrderIds = new Set();
+  let lastRelativeTimestampRenderAt = Date.now();
+
+  function checkOverduePendingOrders() {
+    if (!isStaffSessionActive('admin') && !isStaffSessionActive('owner')) {
+      if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+      return;
+    }
+
+    const orders = dataService.getOrders();
+    const now = Date.now();
+    const overdueOrders = orders.filter(o => {
+      if (!o || !isMainKitchenOrderVisible(o)) return false;
+      if ((o.status || 'accepted') !== 'accepted' && o.status !== 'pending') return false;
+      const rawCreated = o.createdAt ?? o.created_at;
+      const created = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
+      return !isNaN(created) && created > 0 && (now - created) >= 5 * 60 * 1000;
+    });
+
+    let newlyTriggered = false;
+    overdueOrders.forEach(o => {
+      const cleanId = String(o.id || '').replace(/^#/, '');
+      if (!alertedOverdueOrderIds.has(cleanId)) {
+        alertedOverdueOrderIds.add(cleanId);
+        newlyTriggered = true;
+
+        const rawCreated = o.createdAt ?? o.created_at;
+        const created = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
+        const waitMins = Math.max(5, Math.floor((now - created) / 60000));
+
+        // Audible chime alert
+        playKitchenChime();
+
+        // Push / Desktop notification
+        const dispId = formatDisplayOrderId(o.id, o.pickupCode);
+        sendSystemNotification({
+          title: `⚠️ Alert: Order ${dispId} Accepted > ${waitMins} Mins!`,
+          body: `Order ${dispId} (${o.customerName || 'Guest'}) has been accepted for ${waitMins}m without kitchen preparation!`,
+          tag: `admin-overdue-${cleanId}`,
+          onClick: () => {
+            switchView('view-orders');
+            openOrderManageModal(o.id);
+          }
+        });
+
+        // Flash title & toast
+        flashTabTitle(`⚠️ WAITING > 5M: ${dispId}!`);
+        showToast(`⚠️ URGENT: Order ${dispId} has been waiting for ${waitMins} minutes! Start preparation.`, 'warning');
+      }
+    });
+
+    // Clean up any alerted orders that are no longer unstarted
+    alertedOverdueOrderIds.forEach(id => {
+      const stillUnstarted = orders.some(o => o && String(o.id || '').replace(/^#/, '') === id && ((o.status || 'accepted') === 'accepted' || o.status === 'pending'));
+      if (!stillUnstarted) {
+        alertedOverdueOrderIds.delete(id);
+      }
+    });
+
+    // Update banner UI
+    updateOverdueBanner(overdueOrders);
+
+    // If active view is orders and newly triggered (or periodic 60s ticker), re-render
+    const shouldPeriodicRender = (now - lastRelativeTimestampRenderAt >= 60000) && orders.some(o => ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(o.status));
+    if ((newlyTriggered || shouldPeriodicRender) && activeView === 'view-orders') {
+      lastRelativeTimestampRenderAt = now;
+      renderOrders();
+    }
+  }
+
+  function updateOverdueBanner(overdueList) {
+    if (!pendingOverdueAlertBanner) return;
+    if (!Array.isArray(overdueList) || overdueList.length === 0) {
+      pendingOverdueAlertBanner.style.display = 'none';
+      return;
+    }
+
+    pendingOverdueAlertBanner.style.display = 'flex';
+    const first = overdueList[0];
+    const firstDisplayId = formatDisplayOrderId(first.id, first.pickupCode);
+    const rawCreated = first.createdAt ?? first.created_at;
+    const created = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
+    const waitMins = Math.max(5, Math.floor((Date.now() - created) / 60000));
+
+    if (overdueBannerTitle) {
+      overdueBannerTitle.textContent = overdueList.length === 1
+        ? `⚠️ Order ${firstDisplayId} Accepted > ${waitMins} Minutes!`
+        : `⚠️ ${overdueList.length} Orders Waiting for Preparation > 5 Mins!`;
+    }
+    if (overdueBannerSub) {
+      overdueBannerSub.textContent = `Action required: ${first.customerName || 'Customer'} is waiting. Please start kitchen preparation now.`;
+    }
+
+    if (btnOverdueQuickAccept) {
+      btnOverdueQuickAccept.onclick = (e) => {
+        e.stopPropagation();
+        const isDirectDispatch = dataService.isDirectDispatchOnPrep
+          ? dataService.isDirectDispatchOnPrep()
+          : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
+        const nextTarget = first.status === 'pending'
+          ? 'accepted'
+          : (isDirectDispatch ? 'ready_for_pickup' : 'cooking');
+        const updated = dataService.updateOrderStatus(first.id, nextTarget);
+        if (updated) {
+          if (isKitchenAlarmRinging) {
+            stopKitchenAlarm(true, { orderId: first.id });
+          }
+          const label = nextTarget === 'accepted'
+            ? 'Accepted'
+            : (nextTarget === 'ready_for_pickup' ? 'Ready to Dispatch' : 'Preparing');
+          showToast(`🔥 Order ${firstDisplayId} moved to ${label}!`, 'success');
+          checkOverduePendingOrders();
+          renderOrders();
+          if (updated.serverPromise) {
+            updated.serverPromise.catch(err => {
+              showToast(`⚠️ Could not update order ${firstDisplayId}: ${err?.message || 'Server rejected transition'}`, 'error');
+              renderOrders();
+              checkOverduePendingOrders();
+            });
+          }
+        }
+      };
+    }
+
+    if (btnOverdueQuickView) {
+      btnOverdueQuickView.onclick = (e) => {
+        e.stopPropagation();
+        switchView('view-orders');
+        openOrderManageModal(first.id);
+      };
+    }
+  }
+
+  function resolveOrderItemComboItems(it) {
+    if (!it || typeof it !== 'object') return [];
+    const snapshotItems = normalizeComboItems(it.comboItems ?? it.combo_items);
+    if (snapshotItems.length > 0) return snapshotItems;
+    const allDishes = (typeof dataService.getDishes === 'function') ? dataService.getDishes() : [];
+    const matched = (it.id && typeof dataService.getDishById === 'function' ? dataService.getDishById(it.id) : null)
+      || allDishes.find(d => d && it.name && String(d.name).trim().toLowerCase() === String(it.name).trim().toLowerCase());
+    if (!matched) return [];
+    const catalogCombo = normalizeComboItems(matched.comboItems ?? matched.combo_items);
+    if (catalogCombo.length > 0) return catalogCombo;
+    if ((isComboDish(matched) || isComboCategory({ slug: matched.category, name: matched.categoryName })) && matched.desc && (matched.desc.includes('+') || matched.desc.includes('\n'))) {
+      return parseComboItemsFromText(matched.desc);
+    }
+    return [];
+  }
+
+  function renderOrders() {
+    const orders = dataService.getOrders();
+    calculateOrderKPIs(orders);
+
+    // Check for stale unresolved orders from prior shift
+    const now = new Date();
+    const todayStart = getShiftStartTimeMs(now);
+    const staleShiftOrders = (orders || []).filter(o => {
+      if (!o) return false;
+      const isUnresolved = ['pending', 'accepted', 'cooking', 'ready', 'ready_for_pickup'].includes(o.status);
+      if (!isUnresolved) return false;
+      const rawCreated = o.createdAt ?? o.created_at;
+      const createdMs = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
+      return !isNaN(createdMs) && createdMs > 0 && createdMs < todayStart;
+    });
+
+    const staleBanner = document.getElementById('stale-shift-orders-banner');
+    const staleCountEl = document.getElementById('stale-orders-count');
+    const btnStaleFilter = document.getElementById('btn-stale-orders-filter');
+    const btnStaleDismiss = document.getElementById('btn-stale-orders-dismiss');
+
+    if (staleBanner && staleCountEl) {
+      if (staleShiftOrders.length > 0 && !sessionStorage.getItem('dismiss_stale_shift_banner')) {
+        staleBanner.style.display = 'flex';
+        staleCountEl.textContent = staleShiftOrders.length;
+        if (btnStaleFilter) {
+          const firstRawId = staleShiftOrders[0]?.id ? String(staleShiftOrders[0].id) : '';
+          const firstDigits = firstRawId.replace(/\D/g, '').slice(-4);
+          btnStaleFilter.dataset.firstStaleId = firstDigits || firstRawId.replace(/^#/, '').trim();
+          if (!btnStaleFilter.dataset.bound) {
+            btnStaleFilter.dataset.bound = '1';
+            btnStaleFilter.addEventListener('click', () => {
+              const staleId = (btnStaleFilter.dataset.firstStaleId || '').trim();
+              if (!staleId) return;
+              orderSearchQuery = staleId.toLowerCase();
+              if (orderSearchInput) orderSearchInput.value = staleId;
+              const clearAdminSearchBtn = document.getElementById('btn-clear-admin-order-search');
+              if (clearAdminSearchBtn) clearAdminSearchBtn.style.display = 'inline-flex';
+              if (typeof setActiveOrderFilter === 'function') {
+                setActiveOrderFilter('all');
+              } else {
+                activeOrderFilter = 'all';
+                adminOrdersPage = 1;
+                renderOrders();
+              }
+            });
+          }
+        }
+        if (btnStaleDismiss && !btnStaleDismiss.dataset.bound) {
+          btnStaleDismiss.dataset.bound = '1';
+          btnStaleDismiss.addEventListener('click', () => {
+            sessionStorage.setItem('dismiss_stale_shift_banner', '1');
+            staleBanner.style.display = 'none';
+          });
+        }
+      } else {
+        staleBanner.style.display = 'none';
+      }
+    }
+
+    let filtered = Array.isArray(orders) ? orders.filter(Boolean) : [];
+    filtered = filtered.filter(o => o.status !== 'pending_payment' && isMainKitchenOrderVisible(o));
+
+    // Status filter
+    if (activeOrderFilter && activeOrderFilter !== 'all') {
+      filtered = filtered.filter(o => {
+        if (!o) return false;
+        const st = o.status || 'accepted';
+        if (activeOrderFilter === 'accepted') {
+          return st === 'accepted' || st === 'pending';
+        }
+        return st === activeOrderFilter;
+      });
+    }
+
+    // Search query
+    if (orderSearchQuery) {
+      const q = String(orderSearchQuery).toLowerCase().trim();
+      filtered = filtered.filter(o => {
+        if (!o) return false;
+        const oid = String(o.id || '').toLowerCase();
+        const dispId = formatDisplayOrderId(o.id, o.pickupCode).toLowerCase();
+        const itemsFromArr = Array.isArray(o.items) ? o.items.map(it => it?.name || '').join(' ').toLowerCase() : '';
+        const items = `${String(o.itemsSummary || '').toLowerCase()} ${itemsFromArr}`;
+        const cname = String(o.customerName || '').toLowerCase();
+        const cphone = String(o.customerPhone || o.phone || '').toLowerCase();
+        const pcode = String(o.pickupCode || '').toLowerCase();
+        const payMethod = (o.paymentMethod || (o.isPaidOnline ? 'online paid' : (o.doorstepUpi ? 'doorstep upi' : 'cod cash'))).toLowerCase();
+        return oid.includes(q) ||
+               dispId.includes(q) ||
+               items.includes(q) ||
+               cname.includes(q) ||
+               cphone.includes(q) ||
+               pcode.includes(q) ||
+               payMethod.includes(q);
+      });
+    }
+
+    if (filtered.length === 0) {
+      ordersContainer.innerHTML = '';
+      ordersEmptyState.style.display = 'block';
+      const oldPagination = document.getElementById('admin-orders-pagination');
+      if (oldPagination) oldPagination.style.display = 'none';
+      checkOverduePendingOrders();
+      return;
+    }
+
+    ordersEmptyState.style.display = 'none';
+
+    // Calculate pagination (25 orders per page)
+    const totalOrders = filtered.length;
+    const totalPages = Math.ceil(totalOrders / ADMIN_ORDERS_PER_PAGE) || 1;
+    if (adminOrdersPage > totalPages) adminOrdersPage = totalPages;
+    if (adminOrdersPage < 1) adminOrdersPage = 1;
+    const startIndex = (adminOrdersPage - 1) * ADMIN_ORDERS_PER_PAGE;
+    const endIndex = Math.min(startIndex + ADMIN_ORDERS_PER_PAGE, totalOrders);
+    const pageOrders = filtered.slice(startIndex, endIndex);
+
+    ordersContainer.innerHTML = pageOrders.map(order => {
+      const timeAgo = formatTimeAgo(order.createdAt);
+      const statusClass = `status-${order.status || 'accepted'}`;
+      let statusLabel = '';
+      const rawStatusLabelStr = String(order.statusLabel || '');
+      if (order.status === 'cancelled') statusLabel = 'Cancelled';
+      else if (order.status === 'undelivered') statusLabel = 'Undelivered (Returned)';
+      else if (order.status === 'cooking') statusLabel = rawStatusLabelStr.startsWith('Waiting for') ? rawStatusLabelStr : 'Preparing';
+      else if (order.status === 'ready_for_pickup') statusLabel = 'Ready to Dispatch';
+      else if (order.status === 'on_the_way') statusLabel = 'Dispatched';
+      else if (order.status === 'delivered') statusLabel = 'Delivered';
+      else if (order.status === 'accepted') statusLabel = 'Accepted';
+      else if (order.status === 'pending') statusLabel = 'Pending Acceptance';
+      else statusLabel = order.statusLabel || 'Accepted';
+
+      const orderCornerStatuses = order.cornerStatuses || order.corner_statuses || order.addressDetails?.cornerStatuses || null;
+      const orderScopeVal = String(order.orderScope || order.order_scope || order.addressDetails?.orderScope || 'main_only');
+      let pubgLobbyHtml = '';
+      if (orderScopeVal === 'mixed' && orderCornerStatuses && typeof orderCornerStatuses === 'object') {
+        const lobbyChips = Object.entries(orderCornerStatuses).map(([key, slot]) => {
+          const st = String(slot?.status || 'pending').toLowerCase();
+          const label = key === 'main' ? '🏠 SMM Taj Main' : `🏪 ${escapeHtml(slot?.cornerName || key)}`;
+          const isReady = st === 'ready' || st === 'handed_over';
+          const stateText = isReady
+            ? (key === 'main' ? '✅ Ready' : '✅ Handed Over')
+            : (st === 'cooking' ? '🔥 Cooking' : (st === 'accepted' ? '👍 Accepted' : '⏳ Waiting'));
+          return `<span class="pubg-lobby-chip ${isReady ? 'is-ready' : ''}">${label}: ${stateText}</span>`;
+        }).join('');
+        if (lobbyChips) {
+          pubgLobbyHtml = `
+            <div class="pubg-lobby-banner">
+              <div class="pubg-lobby-title">🎮 PUBG Dispatch Lobby (Rider notifies when ALL ready)</div>
+              <div class="pubg-lobby-chips">${lobbyChips}</div>
+            </div>
+          `;
+        }
+      }
+
+      // Check if order has been waiting without cooking for > 5 minutes
+      const isUnstarted = (order.status || 'accepted') === 'accepted' || order.status === 'pending';
+      const rawCreated = order.createdAt ?? order.created_at;
+      const createdMs = typeof rawCreated === 'number' ? rawCreated : new Date(rawCreated).getTime();
+      const ageMs = !isNaN(createdMs) && createdMs > 0 ? Math.max(0, Date.now() - createdMs) : 0;
+      const actualAgeMins = Math.floor(ageMs / 60000);
+      const isOverdue = isUnstarted && ageMs >= 5 * 60 * 1000;
+      const overdueMins = Math.max(5, actualAgeMins);
+      const cardOverdueClass = isOverdue ? 'order-card-overdue' : '';
+      const overdueBadgeHtml = isOverdue ? `
+        <div class="badge-pending-overdue">
+          <i class="fa-solid fa-triangle-exclamation fa-beat"></i> ⚠️ WAITING: Accepted ${overdueMins}m ago!
+        </div>
+      ` : '';
+
+      // Next status action: Accepted -> Preparing -> Ready to Dispatch -> Dispatched -> Delivered
+      const safeOrderId = escapeHtml(String(order.id || ''));
+      let nextActionBtn = '';
+      if (order.status === 'cancelled') {
+        const reasonText = order.cancellationReason ? escapeHtml(order.cancellationReason) : 'Cancelled by Kitchen';
+        nextActionBtn = `<span class="btn-advance-status" style="background:#FEE2E2; color:#DC2626; border:1px solid #FECACA; cursor:default;" title="${reasonText}">❌ Cancelled</span>`;
+      } else if (order.status === 'undelivered') {
+        const reasonText = order.undeliveredReason || order.cancellationReason || 'Customer unreachable at doorstep';
+        nextActionBtn = `<span class="btn-advance-status" style="background:#FFF7ED; color:#C2410C; border:1.5px solid #FDBA74; cursor:default;" title="${escapeHtml(reasonText)}"><i class="fa-solid fa-box-archive"></i> Returned to Kitchen</span>`;
+      } else if (order.status === 'pending') {
+        nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="accepted">✅ Accept Order</button>`;
+      } else if (order.status === 'accepted') {
+        const isDirectDispatch = dataService.isDirectDispatchOnPrep ? dataService.isDirectDispatchOnPrep() : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
+        if (isDirectDispatch) {
+          nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="ready_for_pickup" title="Advance directly to Ready to Dispatch & alarm all delivery riders">📦 Ready to Dispatch</button>`;
+        } else {
+          nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="cooking">🔥 Start Preparing</button>`;
+        }
+      } else if (order.status === 'cooking') {
+        nextActionBtn = `<button class="btn-advance-status" data-id="${safeOrderId}" data-next="ready_for_pickup">📦 Pack & Ready to Dispatch</button>`;
+      } else if (order.status === 'ready_for_pickup') {
+        const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
+        const safeBagCode = escapeHtml(String(bagCode));
+        nextActionBtn = `<span class="btn-advance-status rider-only-pill" title="Food packed and ready on shelf. Rider enters 4-digit code to dispatch."><i class="fa-solid fa-box"></i> Ready on Shelf (Bag #${safeBagCode})</span>`;
+      } else if (order.status === 'on_the_way') {
+        nextActionBtn = `<span class="btn-advance-status rider-only-pill" title="Only the Delivery Partner can mark this order as delivered at customer doorstep"><i class="fa-solid fa-motorcycle"></i> Rider Delivering</span>`;
+      } else {
+        nextActionBtn = `<button class="btn-advance-status" style="background:#10B981;" disabled>✓ Delivered</button>`;
+      }
+
+      // Items list
+      let itemsHtml = '';
+      if (Array.isArray(order.items) && order.items.length > 0) {
+        itemsHtml = order.items.map(it => {
+          const itemQty = parseInt(it.quantity, 10) || 1;
+          const comboParts = resolveOrderItemComboItems(it);
+          const comboBoxHtml = comboParts.length > 0 ? `
+            <div class="order-item-combo-breakdown">
+              <div class="combo-breakdown-head">
+                <span><i class="fa-solid fa-layer-group"></i> Combo Items (${comboParts.length})</span>
+                ${itemQty > 1 ? `<span class="combo-qty-multiplier">×${itemQty} COMBOS</span>` : ''}
+              </div>
+              <div class="combo-breakdown-chips">
+                ${comboParts.map(part => `<span class="combo-breakdown-chip">${escapeHtml(part)}</span>`).join('')}
+              </div>
+            </div>
+          ` : '';
+          const itemCid = it.cornerId || it.corner_id;
+          const itemCornerObj = itemCid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(itemCid) : null;
+          const itemCType = it.cornerType || itemCornerObj?.cornerType || null;
+          const itemCornerBadge = itemCType === 'personal'
+            ? `<span class="inside-corner-item-tag">❄️ Inside: ${escapeHtml(it.cornerName || itemCornerObj?.name || itemCid)}</span>`
+            : (itemCType === 'outside'
+              ? `<span class="outside-corner-item-tag">🏪 ${escapeHtml(it.cornerName || itemCornerObj?.name || itemCid)}</span>`
+              : '');
+          return `
+            <div class="order-item-block ${comboParts.length > 0 ? 'has-combo-breakdown' : ''}">
+              <div class="order-item-row">
+                <span class="item-qty-name">${itemQty}x ${escapeHtml(it.name)}${itemCornerBadge}</span>
+                <span class="item-subtotal">₹${Math.round((parseFloat(it.price) || 0) * itemQty)}</span>
+              </div>
+              ${comboBoxHtml}
+            </div>
+          `;
+        }).join('');
+      } else {
+        itemsHtml = `
+          <div class="order-item-row">
+            <span class="item-qty-name">${escapeHtml(order.itemsSummary || 'Standard Food Combo')}</span>
+            <span class="item-subtotal">${escapeHtml(order.total || '₹330')}</span>
+          </div>
+        `;
+      }
+
+      const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
+      const displayOrderId = formatDisplayOrderId(order.id, bagCode);
+      const safeCustomerName = escapeHtml(order.customerName || 'Online Order');
+      const rawAddrs = dataService.getAllAddressesRaw();
+      const extractedPhone = extractPhoneFromOrder(order, rawAddrs) || order.customerPhone || '';
+      const safePhone = extractedPhone ? escapeHtml(extractedPhone) : '';
+      const safeAddress = escapeHtml(cleanDeliveryAddress(order.deliveryAddress || 'Priority Food Delivery'));
+      const safeTotal = escapeHtml(order.total || '₹0');
+      const safeStatusLabel = escapeHtml(statusLabel);
+      const cleanPhoneDigits = (extractedPhone || '').replace(/\D/g, '');
+      const hasRealPhone = cleanPhoneDigits.length >= 10;
+      const dialerPhone = hasRealPhone ? cleanPhoneDigits.slice(-10) : '';
+      const displayPhone = hasRealPhone ? `+91 ${dialerPhone.slice(0, 5)} ${dialerPhone.slice(5)}` : safePhone;
+      const whatsappText = `Hello ${order.customerName || 'Customer'}, regarding your SMM Taj Imperia order ${order.id}.`;
+      const whatsappUrl = hasRealPhone ? `https://wa.me/91${dialerPhone}?text=${encodeURIComponent(whatsappText)}` : '#';
+
+      const isTerminalOrder = order.status === 'delivered' || order.status === 'cancelled' || order.status === 'undelivered';
+      const isCardExpanded = expandedOrderIds.has(String(order.id || ''));
+      const codBlockTarget = resolveOrderCustomerBlockTarget(order, dialerPhone);
+      const codBlockedBadgeHtml = codBlockTarget.existingBlock
+        ? `<span class="cod-blocked-cust-pill" title="COD Blocked: ${escapeHtml(codBlockTarget.existingBlock.reason || 'Blocked')}"><i class="fa-solid fa-ban"></i> COD Blocked</span>`
+        : '';
+      const codBlockBtnHtml = renderCodBlockButtonHtml(codBlockTarget, safeOrderId, false);
+      const codBlockCompactBtnHtml = renderCodBlockButtonHtml(codBlockTarget, safeOrderId, true);
+      const returnKitchenBtnHtml = order.status === 'on_the_way'
+        ? `<button type="button" class="btn-return-kitchen" data-id="${safeOrderId}" title="Rider called? Mark order as Returned to Kitchen with reason"><i class="fa-solid fa-rotate-left"></i> Return to Kitchen</button>`
+        : '';
+      const returnKitchenCompactBtnHtml = order.status === 'on_the_way'
+        ? `<button type="button" class="btn-return-kitchen is-compact" data-id="${safeOrderId}" title="Rider called? Mark order as Returned to Kitchen with reason"><i class="fa-solid fa-rotate-left"></i> Return to Kitchen</button>`
+        : '';
+      const compactCodUtilityRowHtml = (codBlockCompactBtnHtml || returnKitchenCompactBtnHtml) ? `
+        <div class="compact-cod-utility-row" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${codBlockCompactBtnHtml}</div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${returnKitchenCompactBtnHtml}</div>
+        </div>
+      ` : '';
+
+      let riderTagHtml = '';
+      if (order.assignedRiderName) {
+        const isGoingToStore = !isTerminalOrder && typeof dataService.isOrderGoingToRestaurant === 'function' && dataService.isOrderGoingToRestaurant(order);
+        let stageText = 'Assigned Rider';
+        if (isTerminalOrder) {
+          stageText = order.status === 'delivered'
+            ? 'Delivered by Rider'
+            : (order.status === 'cancelled' ? 'Order Cancelled' : 'Returned to Kitchen');
+        } else if (isGoingToStore) {
+          stageText = `Going to Restaurant to Pick Up Bag #${escapeHtml(bagCode)}`;
+        } else if (order.status === 'on_the_way') {
+          stageText = 'On the Way to Customer';
+        }
+
+        const assignedAt = Number(order.riderAssignedAt || order.rider_assigned_at || (order.addressDetails && order.addressDetails.riderAssignedAt) || 0);
+        let waitText = '';
+        if (!isTerminalOrder && assignedAt > 0) {
+          const waitMins = Math.max(1, Math.floor((Date.now() - assignedAt) / 60000));
+          waitText = ` <span class="rider-wait-badge" title="Rider claimed ${waitMins}m ago">⏳ ${waitMins}m wait</span>`;
+        }
+        const releaseBtn = order.status === 'ready_for_pickup' ? `
+          <button type="button" class="btn-release-rider" data-id="${safeOrderId}" data-rider-name="${escapeHtml(order.assignedRiderName || 'Rider')}" title="Release rider from this order and return to broadcast pool">
+            <i class="fa-solid fa-user-xmark"></i> Release Rider
+          </button>
+        ` : '';
+
+        riderTagHtml = `
+          <div class="order-rider-status-bar" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;">
+            <span class="rider-assigned-chip ${isGoingToStore ? 'going-to-restaurant' : ''}" title="${stageText} — ${escapeHtml(order.assignedRiderName)}">
+              <i class="fa-solid ${isGoingToStore ? 'fa-store' : 'fa-motorcycle'}"></i> <strong>${escapeHtml(order.assignedRiderName)}</strong> • ${stageText}${waitText}
+            </span>
+            ${releaseBtn}
+          </div>
+        `;
+      } else if (order.status === 'ready_for_pickup') {
+        riderTagHtml = `
+          <div class="order-rider-status-bar">
+            <span class="rider-unassigned-chip ready-shelf">
+              <i class="fa-solid fa-box-open"></i> Kitchen Shelf • Awaiting Rider Pickup
+            </span>
+          </div>
+        `;
+      } else if (order.status === 'cooking') {
+        riderTagHtml = `
+          <div class="order-rider-status-bar">
+            <span class="rider-unassigned-chip kitchen-cooking" style="background:#FEF3C7; color:#B45309; border:1px solid #FDE68A;">
+              <i class="fa-solid fa-fire-burner"></i> Chef Preparing • Cooking in Kitchen
+            </span>
+          </div>
+        `;
+      } else if (order.status === 'accepted' || order.status === 'pending') {
+        riderTagHtml = `
+          <div class="order-rider-status-bar">
+            <span class="rider-unassigned-chip order-accepted" style="background:#EFF6FF; color:#1D4ED8; border:1px solid #BFDBFE;">
+              <i class="fa-solid fa-clock"></i> Order Accepted • Awaiting Kitchen Cooking
+            </span>
+          </div>
+        `;
+      } else if (order.status === 'cancelled') {
+        riderTagHtml = `
+          <div class="order-rider-status-bar">
+            <span class="rider-unassigned-chip order-cancelled" style="background:#FEF2F2; color:#DC2626; border:1px solid #FECACA;">
+              <i class="fa-solid fa-circle-xmark"></i> Order Cancelled
+            </span>
+          </div>
+        `;
+      } else if (order.status === 'undelivered') {
+        riderTagHtml = `
+          <div class="order-rider-status-bar">
+            <span class="rider-unassigned-chip order-undelivered" style="background:#FFF7ED; color:#C2410C; border:1px solid #FFEDD5;">
+              <i class="fa-solid fa-box-archive"></i> Returned to Kitchen
+            </span>
+          </div>
+        `;
+      }
+
+      const isDoorstepWaiting = order.status === 'on_the_way' && order.riderWaitingAtDoorstep;
+      const doorstepWaitingBadgeHtml = isDoorstepWaiting ? `
+        <div class="badge-doorstep-waiting" style="background:#FFFBEB; border:1.5px solid #FDE68A; color:#92400E; padding:8px 12px; border-radius:8px; margin:8px 0; font-size:0.82rem; font-weight:700; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+          <span><i class="fa-solid fa-hourglass-half fa-spin" style="color:#D97706; margin-right:4px;"></i> ⚠️ Rider Waiting at Doorstep (Customer Unreachable)</span>
+          ${hasRealPhone ? `<a href="tel:${dialerPhone}" class="btn-kitchen-call-cust" onclick="event.stopPropagation();" style="background:#D97706; color:#FFF; padding:4px 10px; border-radius:6px; text-decoration:none; font-size:0.75rem; font-weight:800; display:inline-flex; align-items:center; gap:4px;"><i class="fa-solid fa-phone"></i> Call Customer</a>` : ''}
+        </div>
+      ` : '';
+
+      const undeliveredReasonHtml = order.status === 'undelivered' ? `
+        <div class="badge-undelivered-notice" style="background:#FFF7ED; border:1.5px solid #FDBA74; color:#C2410C; padding:8px 12px; border-radius:8px; margin:8px 0; font-size:0.8rem; font-weight:700;">
+          <i class="fa-solid fa-box-archive"></i> Returned to Kitchen: ${escapeHtml(order.undeliveredReason || order.cancellationReason || 'Customer unreachable at doorstep')}
+        </div>
+      ` : '';
+
+      // Special cooking / packaging note callout directly on card
+      const customerNotes = (order.kitchenNotes || order.notes || order.customerNotes || (order.addressDetails && order.addressDetails.instructions) || '').trim();
+      const chefNoteHtml = customerNotes ? `
+        <div class="order-chef-note-box">
+          <div class="chef-note-title">
+            <i class="fa-solid fa-bell-concierge"></i> Special Cooking / Packing Note
+          </div>
+          <div class="chef-note-text">
+            "${escapeHtml(customerNotes)}"
+          </div>
+        </div>
+      ` : '';
+
+      // Distance chip
+      const distanceKm = order.addressDetails?.distanceKm || '';
+      const distanceBadgeHtml = distanceKm ? `<span class="cust-distance-chip" title="Distance from restaurant"><i class="fa-solid fa-route"></i> ${escapeHtml(distanceKm)} km</span>` : '';
+
+      // Payment Method distinction (COD vs Online vs Doorstep UPI)
+      let paymentStatusBadge = '';
+      let totalLabel = 'Total Paid';
+      const rawPayMethodCard = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+      const isDoorstepUpiCard = Boolean(
+        order.doorstepUpi === true ||
+        order.doorstep_upi === true ||
+        rawPayMethodCard === 'doorstep_upi' ||
+        rawPayMethodCard.includes('doorstep')
+      );
+      const isExplicitCodCard = /cash|cod|pay on delivery/i.test(rawPayMethodCard) && !isDoorstepUpiCard;
+      const isPaidOnline = Boolean(
+        !isDoorstepUpiCard &&
+        !isExplicitCodCard && (
+          order.isPaidOnline === true ||
+          order.is_paid_online === true ||
+          order.paymentMethod === 'online' ||
+          order.payment_method === 'online' ||
+          rawPayMethodCard.includes('online') ||
+          rawPayMethodCard.includes('cashfree') ||
+          String(order.paymentStatus || order.payment_status || '').toLowerCase() === 'paid' ||
+          order.cf_payment_id ||
+          order.cfPaymentId
+        )
+      );
+      if (isPaidOnline) {
+        paymentStatusBadge = `
+          <span class="order-payment-pill is-online" title="Customer paid online via UPI/Card">
+            <i class="fa-solid fa-circle-check"></i> Paid Online
+          </span>
+        `;
+        totalLabel = 'Total Paid';
+      } else if (isDoorstepUpiCard) {
+        paymentStatusBadge = `
+          <span class="order-payment-pill is-doorstep-upi" title="Payment to be collected via Doorstep Dynamic UPI QR">
+            <i class="fa-solid fa-qrcode"></i> Doorstep UPI QR
+          </span>
+        `;
+        totalLabel = order.status === 'delivered' ? 'Total Paid' : 'To Collect';
+      } else {
+        paymentStatusBadge = `
+          <span class="order-payment-pill is-cod" title="Cash to be collected upon doorstep delivery">
+            <i class="fa-solid fa-hand-holding-dollar"></i> Collect Cash (COD)
+          </span>
+        `;
+        totalLabel = order.status === 'delivered' ? 'Total Paid' : 'To Collect';
+      }
+
+      // Kitchen Urgency Timer
+      let timeClass = 'order-time-tag';
+      let timeDisplay = timeAgo;
+      if (isUnstarted) {
+        if (actualAgeMins >= 5) {
+          timeClass = 'order-time-tag time-urgent';
+          timeDisplay = `⚠️ Waiting ${actualAgeMins}m!`;
+        } else if (actualAgeMins >= 3) {
+          timeClass = 'order-time-tag time-warning';
+          timeDisplay = `🕒 ${timeAgo} (Prepare soon)`;
+        }
+      }
+
+      const compactPayLabel = isPaidOnline
+        ? 'Paid Online'
+        : (isDoorstepUpiCard ? 'Doorstep UPI' : 'Cash (COD)');
+      const compactPayClass = isPaidOnline
+        ? 'is-online'
+        : (isDoorstepUpiCard ? 'is-doorstep-upi' : 'is-cod');
+
+      const displayEndsWithBag = bagCode && String(displayOrderId || '').endsWith(String(bagCode));
+      const compactBagBadgeHtml = (isTerminalOrder || displayEndsWithBag)
+        ? ''
+        : `<span class="order-pickup-code-badge compact-bag-badge" title="Write this 4-digit token on the food delivery bag/box"><i class="fa-solid fa-tag"></i> <strong>#${escapeHtml(String(bagCode))}</strong></span>`;
+
+      const isGoingToStoreCompact = !isTerminalOrder && typeof dataService.isOrderGoingToRestaurant === 'function' && dataService.isOrderGoingToRestaurant(order);
+      const compactAssignedAt = Number(order.riderAssignedAt || order.rider_assigned_at || (order.addressDetails && order.addressDetails.riderAssignedAt) || 0);
+      const compactWaitMins = (!isTerminalOrder && compactAssignedAt > 0) ? Math.max(1, Math.floor((Date.now() - compactAssignedAt) / 60000)) : 0;
+
+      const compactTerminalRiderPillHtml = (isTerminalOrder && order.assignedRiderName) ? `
+        <span class="compact-meta-pill compact-rider-pill">
+          <i class="fa-solid fa-motorcycle"></i>
+          <span>${escapeHtml(order.assignedRiderName)}</span>
+        </span>
+      ` : '';
+
+      const compactActiveRiderRowHtml = (!isTerminalOrder && order.assignedRiderName) ? `
+        <div class="compact-rider-row ${isGoingToStoreCompact ? 'is-going-store' : ''}">
+          <div class="compact-rider-info">
+            <i class="fa-solid ${isGoingToStoreCompact ? 'fa-store' : 'fa-motorcycle'}"></i>
+            <strong>${escapeHtml(order.assignedRiderName)}</strong>
+            ${isGoingToStoreCompact ? '<span class="compact-rider-stage">• Going to Pickup</span>' : (order.status === 'on_the_way' ? '<span class="compact-rider-stage">• On the Way</span>' : '')}
+            ${compactWaitMins > 0 ? `<span class="rider-wait-badge">⏳ ${compactWaitMins}m wait</span>` : ''}
+          </div>
+          ${order.status === 'ready_for_pickup' ? `
+            <button type="button" class="btn-release-rider btn-compact-release" data-id="${safeOrderId}" data-rider-name="${escapeHtml(order.assignedRiderName || 'Rider')}" title="Release rider from this order and return to broadcast pool">
+              <i class="fa-solid fa-user-xmark"></i> Release Rider
+            </button>
+          ` : ''}
+        </div>
+      ` : '';
+
+      const compactChefNoteHtml = customerNotes ? `
+        <div class="compact-chef-note">
+          <i class="fa-solid fa-bell-concierge"></i> <span>"${escapeHtml(customerNotes)}"</span>
+        </div>
+      ` : '';
+
+      const normSpeakId = String(order.id || '').trim().replace(/^#/, '');
+      const isSpeakingThisOrder = Boolean(speakingOrderId && speakingOrderId === normSpeakId);
+      const speakOrderBtnHtml = `<button type="button" class="btn-speak-order ${isSpeakingThisOrder ? 'is-speaking' : ''}" data-id="${safeOrderId}" title="${isSpeakingThisOrder ? 'Stop reading items' : 'Speak item names aloud'}" aria-label="Speak items for ${escapeHtml(displayOrderId)}" aria-pressed="${isSpeakingThisOrder ? 'true' : 'false'}"><i class="fa-solid ${isSpeakingThisOrder ? 'fa-volume-xmark' : 'fa-volume-high'}"></i></button>`;
+
+      if (!isCardExpanded) {
+        return `
+          <div class="order-card-admin ${cardOverdueClass} ${isTerminalOrder ? 'is-terminal-order' : 'is-active-order'} is-collapsed ${statusClass}" data-id="${safeOrderId}">
+            <div class="order-terminal-compact-row">
+              <div class="order-terminal-compact-left">
+                <div class="order-terminal-top-meta">
+                  <span class="order-id-label">${escapeHtml(displayOrderId)}</span>
+                  ${compactBagBadgeHtml}
+                  <span class="order-status-badge ${statusClass}">
+                    <span class="status-pulse-dot"></span>
+                    ${safeStatusLabel}
+                  </span>
+                  <span class="${timeClass}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</span>
+                </div>
+                ${overdueBadgeHtml}
+              </div>
+              <div class="order-terminal-compact-actions">
+                <div class="compact-actions-top">
+                  ${speakOrderBtnHtml}
+                  <button type="button" class="btn-toggle-order-expand" data-id="${safeOrderId}" aria-expanded="false" aria-label="Expand order ${escapeHtml(displayOrderId)}" title="Expand full order details">
+                    <i class="fa-solid fa-chevron-down"></i>
+                  </button>
+                </div>
+                ${hasRealPhone ? `
+                  <a href="tel:${dialerPhone}" class="btn-admin-call btn-terminal-call" title="Call Customer (${displayPhone})" onclick="event.stopPropagation();">
+                    <i class="fa-solid fa-phone"></i> Call
+                  </a>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="order-terminal-summary-line">
+              <div class="compact-summary-left">
+                <span class="terminal-customer-name">${safeCustomerName}</span>
+                <span class="compact-meta-pill ${compactPayClass}">${compactPayLabel}</span>
+                ${codBlockedBadgeHtml}
+                ${compactTerminalRiderPillHtml}
+              </div>
+              <span class="terminal-total-amount">${safeTotal}</span>
+            </div>
+
+            ${compactActiveRiderRowHtml}
+            ${doorstepWaitingBadgeHtml}
+            ${undeliveredReasonHtml}
+            ${compactCodUtilityRowHtml}
+
+            <div class="order-items-scroll-box compact-items-scroll-box">
+              ${itemsHtml}
+            </div>
+
+            ${compactChefNoteHtml}
+
+            ${!isTerminalOrder ? `
+              <div class="compact-order-actions">
+                <button type="button" class="btn-quick-kot btn-compact-kot" data-id="${safeOrderId}" title="Print Kitchen Order Ticket (KOT)">
+                  <i class="fa-solid fa-print"></i> KOT
+                </button>
+                <div class="compact-primary-action-wrap">
+                  ${nextActionBtn}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }
+
+      const terminalCardClass = isTerminalOrder ? 'is-terminal-order is-expanded' : 'is-active-order is-expanded';
+      const bagBadgeHtml = isTerminalOrder
+        ? `<div class="order-pickup-code-badge is-terminal-bag" title="Order Bag Tag #${escapeHtml(String(bagCode))}"><i class="fa-solid fa-tag"></i> <span>Bag</span> <strong>#${escapeHtml(String(bagCode))}</strong></div>`
+        : `<div class="order-pickup-code-badge" title="Write this 4-digit token on the food delivery bag/box"><i class="fa-solid fa-tag"></i> <span>Write on Bag:</span> <strong>#${escapeHtml(String(bagCode))}</strong></div>`;
+      const collapseToggleHtml = `<button type="button" class="btn-toggle-order-expand is-expanded" data-id="${safeOrderId}" aria-expanded="true" aria-label="Collapse order ${escapeHtml(displayOrderId)}" title="Collapse card"><i class="fa-solid fa-chevron-up"></i></button>`;
+
+      return `
+        <div class="order-card-admin ${cardOverdueClass} ${terminalCardClass}" data-id="${safeOrderId}">
+          <div class="order-card-header">
+            <div class="order-card-header-left">
+              <div class="order-id-label">${escapeHtml(displayOrderId)}</div>
+              ${bagBadgeHtml}
+              <div class="${timeClass}"><i class="fa-regular fa-clock"></i> ${timeDisplay}</div>
+              ${overdueBadgeHtml}
+            </div>
+            <div class="order-card-header-right">
+              <span class="order-status-badge ${statusClass}">
+                <span class="status-pulse-dot"></span>
+                ${safeStatusLabel}
+              </span>
+              <div class="expanded-header-tools">
+                ${speakOrderBtnHtml}
+                ${collapseToggleHtml}
+              </div>
+            </div>
+          </div>
+
+          ${riderTagHtml}
+          ${doorstepWaitingBadgeHtml}
+          ${undeliveredReasonHtml}
+
+          <div class="order-customer-box">
+            <div class="order-customer-header">
+              <span class="customer-name"><i class="fa-regular fa-user"></i> ${safeCustomerName} ${codBlockedBadgeHtml}</span>
+              ${hasRealPhone ? `
+                <div class="admin-customer-contact-actions">
+                  <a href="tel:${dialerPhone}" class="btn-admin-call" title="Call Customer (${displayPhone})" onclick="event.stopPropagation();">
+                    <i class="fa-solid fa-phone"></i> Call
+                  </a>
+                  <a href="${whatsappUrl}" target="_blank" rel="noopener noreferrer" class="btn-admin-wa" title="WhatsApp Customer (${displayPhone})" onclick="event.stopPropagation();">
+                    <i class="fa-brands fa-whatsapp"></i> Chat
+                  </a>
+                  ${codBlockBtnHtml}
+                </div>
+              ` : `<div class="admin-customer-contact-actions">${codBlockBtnHtml}<span class="no-phone-tag">No phone</span></div>`}
+            </div>
+            ${hasRealPhone ? `<div class="customer-phone-line"><i class="fa-solid fa-phone"></i> ${escapeHtml(displayPhone)}</div>` : ''}
+            <span>📍 ${safeAddress}${distanceBadgeHtml}</span>
+          </div>
+
+          <div class="order-items-scroll-box">
+            ${itemsHtml}
+          </div>
+
+          ${pubgLobbyHtml}
+
+          ${chefNoteHtml}
+
+          ${(order.status === 'cancelled' && order.cancellationReason) ? `
+            <div style="background:#FEF2F2; color:#B91C1C; padding:6px 10px; border-radius:8px; font-size:0.78rem; font-weight:600; margin-bottom:8px; border:1px solid #FECACA;">
+              <i class="fa-solid fa-ban"></i> Reason: ${escapeHtml(order.cancellationReason)}
+            </div>
+          ` : ''}
+
+          <div class="order-total-row">
+            <div class="order-payment-col">
+              ${paymentStatusBadge}
+            </div>
+            <div class="order-amount-col">
+              <span class="order-total-title">${totalLabel}</span>
+              <span class="order-total-val">${safeTotal}</span>
+            </div>
+          </div>
+
+          <div class="order-card-actions-bar">
+            <div class="order-actions-secondary-row">
+              <button type="button" class="btn-manage-order" data-id="${safeOrderId}">
+                <i class="fa-solid fa-receipt"></i> View Order
+              </button>
+              <button type="button" class="btn-quick-kot" data-id="${safeOrderId}" title="Quick Print Kitchen Order Ticket (KOT)">
+                <i class="fa-solid fa-print"></i> Print KOT
+              </button>
+            </div>
+            <div class="order-actions-primary-row">
+              ${returnKitchenBtnHtml}
+              ${nextActionBtn}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Attach Order Event Listeners
+    // 0. Collapsible order card expand/collapse & tap-to-speak items buttons
+    ordersContainer.querySelectorAll('.btn-speak-order').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        const order = (dataService.getOrderById ? dataService.getOrderById(id) : null) || dataService.getOrders().find(o => o.id === id);
+        if (order) toggleSpeakOrder(order);
+      });
+    });
+
+    ordersContainer.querySelectorAll('.btn-toggle-order-expand').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (!id) return;
+        if (expandedOrderIds.has(id)) {
+          expandedOrderIds.delete(id);
+        } else {
+          expandedOrderIds.add(id);
+        }
+        renderOrders();
+      });
+    });
+
+    // 1. Collapsed cards expand in-place; expanded cards open Bottom Sheet Receipt Modal
+    ordersContainer.querySelectorAll('.order-card-admin').forEach(card => {
+      card.addEventListener('click', () => {
+        const id = card.getAttribute('data-id');
+        if (!id) return;
+        if (card.classList.contains('is-collapsed')) {
+          expandedOrderIds.add(id);
+          renderOrders();
+          return;
+        }
+        openOrderManageModal(id);
+      });
+    });
+
+    ordersContainer.querySelectorAll('.btn-manage-order').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        openOrderManageModal(id);
+      });
+    });
+
+    // 1B. Quick KOT Thermal Print
+    ordersContainer.querySelectorAll('.btn-quick-kot').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        const order = (dataService.getOrderById ? dataService.getOrderById(id) : null) || dataService.getOrders().find(o => o.id === id);
+        if (order) {
+          printOrderKOT(order);
+        } else {
+          showToast('Order details not found.', 'warning');
+        }
+      });
+    });
+
+    // 1C. Release Rider from Order Button
+    ordersContainer.querySelectorAll('.btn-release-rider').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        const riderName = btn.getAttribute('data-rider-name') || 'assigned rider';
+        if (!id) return;
+        if (!confirm(`Release ${riderName} from order ${id}? This will return the order to the rider broadcast pool so another delivery partner can accept it.`)) {
+          return;
+        }
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Releasing...';
+        try {
+          const res = await dataService.releaseRiderFromOrder(id, 'Kitchen released rider');
+          if (res && res.success) {
+            showToast(`✅ Rider released from order ${id}. Order returned to broadcast pool.`, 'success');
+          } else {
+            showToast(res?.error || 'Failed to release rider', 'warning');
+          }
+        } catch (err) {
+          showToast(`⚠️ Error releasing rider: ${err?.message || err}`, 'error');
+        }
+        renderOrders();
+      });
+    });
+
+    // 1D. COD Block / Unblock Toggle Button (Live, Delivered, Undelivered & Cancelled Cards)
+    ordersContainer.querySelectorAll('.btn-admin-cod-block').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        handleAdminCodBlockToggleButton(btn);
+      });
+    });
+
+    // 1E. Return to Kitchen Button (Dispatched 'on_the_way' Orders when Rider Calls)
+    ordersContainer.querySelectorAll('.btn-return-kitchen').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        if (id) openReturnKitchenModal(id);
+      });
+    });
+
+    // 2. Quick Advance Next Status Button
+    ordersContainer.querySelectorAll('.btn-advance-status').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-id');
+        const next = btn.getAttribute('data-next');
+        if (id && next) {
+          if (next === 'on_the_way' || next === 'delivered') {
+            showToast('🛵 Rider Privilege: Only the assigned Delivery Partner can pick up and deliver orders!', 'warning');
+            return;
+          }
+          const updated = dataService.updateOrderStatus(id, next);
+          if (updated) {
+            if (next !== 'pending' && isKitchenAlarmRinging) {
+              stopKitchenAlarm(true, { orderId: id });
+            }
+            const dispId = formatDisplayOrderId(id, updated.pickupCode);
+            showToast(`Order ${dispId} advanced to "${next.replace(/_/g, ' ')}"!`, 'success');
+            checkOverduePendingOrders();
+            renderOrders();
+            if (updated.serverPromise) {
+              updated.serverPromise.then(resOrder => {
+                const effStatus = resOrder?.status || next;
+                const effLabel = resOrder?.status_label || resOrder?.statusLabel || '';
+                if (effStatus === 'cooking' && next === 'ready_for_pickup') {
+                  showToast(`⏳ SMM Taj items packed! ${effLabel || 'Waiting for Outside Corner handover before notifying riders.'}`, 'info');
+                  renderOrders();
+                  updateOrderBadges();
+                }
+              }).catch(err => {
+                showToast(`⚠️ Could not advance order ${dispId}: ${err?.message || 'Server rejected transition'}`, 'error');
+                renderOrders();
+                checkOverduePendingOrders();
+              });
+            }
+          }
+        }
+      });
+    });
+
+    checkOverduePendingOrders();
+    renderAdminPagination(totalOrders, totalPages, adminOrdersPage, startIndex, endIndex);
+  }
+
+  function renderAdminPagination(totalOrders, totalPages, currentPage, startIndex, endIndex) {
+    let paginationEl = document.getElementById('admin-orders-pagination');
+    if (!paginationEl) {
+      if (!ordersContainer || !ordersContainer.parentNode) return;
+      paginationEl = document.createElement('div');
+      paginationEl.id = 'admin-orders-pagination';
+      ordersContainer.parentNode.insertBefore(paginationEl, ordersContainer.nextSibling);
+    }
+
+    if (totalPages <= 1) {
+      paginationEl.innerHTML = '';
+      paginationEl.style.display = 'none';
+      return;
+    }
+
+    paginationEl.style.display = 'block';
+    paginationEl.innerHTML = `
+      <div class="admin-pagination-bar">
+        <div>
+          Showing <strong>${startIndex + 1}–${endIndex}</strong> of <strong>${totalOrders}</strong> orders
+        </div>
+        <div class="admin-pagination-actions">
+          <button type="button" id="btn-admin-prev-page" class="btn-admin-pagination" ${currentPage <= 1 ? 'disabled style="opacity:0.4; cursor:not-allowed;"' : 'style="cursor:pointer;"'}>
+            <i class="fa-solid fa-chevron-left"></i> Prev
+          </button>
+          <span class="admin-pagination-page-label">Page ${currentPage} of ${totalPages}</span>
+          <button type="button" id="btn-admin-next-page" class="btn-admin-pagination" ${currentPage >= totalPages ? 'disabled style="opacity:0.4; cursor:not-allowed;"' : 'style="cursor:pointer;"'}>
+            Next <i class="fa-solid fa-chevron-right"></i>
+          </button>
+        </div>
+      </div>
+    `;
+
+    const btnPrev = document.getElementById('btn-admin-prev-page');
+    const btnNext = document.getElementById('btn-admin-next-page');
+    if (btnPrev && currentPage > 1) {
+      btnPrev.addEventListener('click', () => {
+        adminOrdersPage--;
+        renderOrders();
+        ordersContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    if (btnNext && currentPage < totalPages) {
+      btnNext.addEventListener('click', () => {
+        adminOrdersPage++;
+        renderOrders();
+        ordersContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+  }
+
+  // ========================================================
+  // 4B. ORDER EDIT & MANAGE MODAL (POP UP FROM BELOW)
+  // ========================================================
+  // ========================================================
+  // 4B. ORDER DETAILS & RECEIPT MODAL (READ-ONLY)
+  // ========================================================
+  function openOrderManageModal(orderId) {
+    const orders = dataService.getOrders();
+    const norm = (id) => String(id || '').trim().replace(/^#/, '');
+    const cleanTarget = norm(orderId);
+    const order = orders.find(o => o && norm(o.id) === cleanTarget);
+    if (!order) return;
+
+    if (orderEditId) orderEditId.value = order.id;
+    const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
+    const displayOrderId = formatDisplayOrderId(order.id, bagCode);
+    if (orderModalTitle) orderModalTitle.textContent = `Order Receipt ${displayOrderId} • Bag #${bagCode}`;
+
+    if (orderModalTimeSub) {
+      const riderStr = order.assignedRiderName ? ` • 🏍️ Rider: ${order.assignedRiderName}` : ' • 📦 Waiting for Rider Pickup';
+      orderModalTimeSub.textContent = `Placed ${formatTimeAgo(order.createdAt)}${riderStr}`;
+    }
+
+    const rawAddrs = dataService.getAllAddressesRaw();
+    const phone = extractPhoneFromOrder(order, rawAddrs) || order.customerPhone || '';
+    if (orderDetailCustomer) orderDetailCustomer.textContent = `${order.customerName || 'Online Guest'}${phone ? ` (📞 ${phone})` : ''}`;
+
+    const modalPhoneActions = document.getElementById('order-detail-phone-actions');
+    const btnModalCall = document.getElementById('btn-modal-call-customer');
+    const btnModalWa = document.getElementById('btn-modal-wa-customer');
+    const modalDigits = (phone || '').replace(/\D/g, '');
+    if (modalDigits.length >= 10 && modalPhoneActions && btnModalCall && btnModalWa) {
+      const dialer = modalDigits.slice(-10);
+      btnModalCall.href = `tel:${dialer}`;
+      btnModalCall.title = `Call Customer (${dialer})`;
+      const waMsg = `Hello ${order.customerName || 'Customer'}, regarding your SMM Taj Imperia order ${order.id}.`;
+      btnModalWa.href = `https://wa.me/91${dialer}?text=${encodeURIComponent(waMsg)}`;
+      modalPhoneActions.style.display = 'inline-flex';
+    } else if (modalPhoneActions) {
+      modalPhoneActions.style.display = 'none';
+    }
+    updateModalCodActionsUI(order, phone);
+    if (orderDetailEta) orderDetailEta.textContent = order.eta || (order.status === 'delivered' ? 'Delivered' : '30 - 40 Minutes');
+    if (orderDetailAddress) orderDetailAddress.textContent = cleanDeliveryAddress(order.deliveryAddress || 'Express Street Food Delivery');
+
+    if (orderDetailNotesCard) {
+      const notes = (order.kitchenNotes || order.notes || order.customerNotes || (order.addressDetails && order.addressDetails.instructions) || '').trim();
+      if (notes) {
+        orderDetailNotesCard.style.display = 'block';
+        if (orderDetailNotes) orderDetailNotes.textContent = notes;
+      } else {
+        orderDetailNotesCard.style.display = 'none';
+      }
+    }
+
+    renderOrderModalReadonlyItems(order);
+
+    const rawModalPayMethod = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+    const isModalDoorstepUpi = Boolean(
+      order.doorstepUpi === true ||
+      order.doorstep_upi === true ||
+      order.paymentMethod === 'doorstep_upi' ||
+      rawModalPayMethod === 'doorstep_upi' ||
+      rawModalPayMethod.includes('doorstep')
+    );
+    const isModalExplicitCod = /cash|cod|pay on delivery/i.test(rawModalPayMethod) && !isModalDoorstepUpi;
+    const isModalOnline = Boolean(
+      !isModalDoorstepUpi &&
+      !isModalExplicitCod && (
+        order.isPaidOnline === true ||
+        order.is_paid_online === true ||
+        order.paymentMethod === 'online' ||
+        rawModalPayMethod === 'online' ||
+        rawModalPayMethod.includes('online') ||
+        rawModalPayMethod.includes('cashfree') ||
+        order.cf_payment_id ||
+        order.cfPaymentId
+      )
+    );
+    const isPaid = Boolean(order.isPaidOnline || order.is_paid_online || isModalOnline || String(order.paymentStatus || order.payment_status || '').toLowerCase() === 'paid' || order.status === 'delivered');
+
+    if (orderDetailTotal) {
+      orderDetailTotal.textContent = order.total || '₹0';
+    }
+
+    const totalLabelEl = document.getElementById('order-detail-total-label') || (modalOrderBackdrop && modalOrderBackdrop.querySelector('.readonly-total-label'));
+    if (totalLabelEl) {
+      totalLabelEl.textContent = isPaid ? 'Total Amount Paid' : 'Amount to Collect';
+    }
+
+    const orderDetailPaymentTag = document.getElementById('order-detail-payment-tag');
+    if (orderDetailPaymentTag) {
+      if (order.isPaidOnline === true || order.paymentMethod === 'online' || isModalOnline) {
+        orderDetailPaymentTag.className = 'readonly-payment-tag payment-online';
+        orderDetailPaymentTag.innerHTML = '<i class="fa-solid fa-circle-check"></i> Paid Online';
+      } else if (order.doorstepUpi === true || order.paymentMethod === 'doorstep_upi' || isModalDoorstepUpi) {
+        orderDetailPaymentTag.className = 'readonly-payment-tag payment-upi';
+        if (isPaid) {
+          orderDetailPaymentTag.innerHTML = '<i class="fa-solid fa-qrcode"></i> Paid via Doorstep UPI';
+        } else {
+          orderDetailPaymentTag.innerHTML = '<i class="fa-solid fa-qrcode"></i> Collect via UPI QR (Unpaid)';
+        }
+      } else {
+        orderDetailPaymentTag.className = 'readonly-payment-tag payment-cod';
+        orderDetailPaymentTag.innerHTML = '<i class="fa-solid fa-money-bill-wave"></i> Cash on Delivery (COD)';
+      }
+    }
+
+    updateModalStatusUI(order);
+
+    if (modalOrderBackdrop) {
+      modalOrderBackdrop.classList.add('open');
+      backNav.pushStep('modal-order', () => modalOrderBackdrop.classList.remove('open'));
+    }
+  }
+
+  function closeOrderManageModal() {
+    if (modalOrderBackdrop) modalOrderBackdrop.classList.remove('open');
+    backNav.removeStep('modal-order');
+  }
+
+  function renderOrderModalReadonlyItems(order) {
+    if (!orderItemsReadonlyList) return;
+
+    let items = [];
+    if (Array.isArray(order.items) && order.items.length > 0) {
+      items = order.items.map(it => ({
+        id: it.id,
+        name: it.name || 'Dish Item',
+        quantity: Math.max(1, Number(it.quantity) || 1),
+        price: parseFloat(it.price) || 0,
+        comboItems: resolveOrderItemComboItems(it)
+      }));
+    } else if (order.itemsSummary) {
+      const parsedPrice = parseFloat(String(order.total || '0').replace(/[^0-9.]/g, '')) || 0;
+      items = [{
+        name: order.itemsSummary,
+        quantity: 1,
+        price: parsedPrice,
+        comboItems: []
+      }];
+    }
+
+    const totalQty = items.reduce((acc, it) => acc + it.quantity, 0);
+    if (orderEditItemsCount) {
+      orderEditItemsCount.textContent = `${totalQty} item${totalQty === 1 ? '' : 's'}`;
+    }
+
+    if (items.length === 0) {
+      orderItemsReadonlyList.innerHTML = `
+        <div style="padding: 14px 8px; color: var(--admin-text-muted); font-size: 0.88rem; text-align: center;">
+          No items listed in this order receipt.
+        </div>
+      `;
+      return;
+    }
+
+    orderItemsReadonlyList.innerHTML = items.map(it => {
+      const lineSubtotal = Math.round(it.price * it.quantity);
+      const unitPriceStr = it.price > 0 && it.quantity > 1 ? `₹${Math.round(it.price)} ea` : '';
+      const safeName = escapeHtml(it.name);
+      const comboParts = Array.isArray(it.comboItems) ? it.comboItems : [];
+      const comboReadonlyHtml = comboParts.length > 0 ? `
+        <div class="order-item-readonly-combo-box">
+          <div class="combo-readonly-label">🍱 Included in combo (${comboParts.length} items)${it.quantity > 1 ? ` · Pack ×${it.quantity} sets` : ''}:</div>
+          <div class="combo-readonly-chips">
+            ${comboParts.map(part => `<span class="combo-readonly-chip">${escapeHtml(part)}</span>`).join('')}
+          </div>
+        </div>
+      ` : '';
+      return `
+        <div class="order-item-readonly-wrapper">
+          <div class="order-item-readonly-row">
+            <div class="item-readonly-left">
+              <span class="item-readonly-qty-badge">${parseInt(it.quantity) || 1}x</span>
+              <span class="item-readonly-name" title="${safeName}">${safeName}</span>
+            </div>
+            <div class="item-readonly-pricing">
+              ${unitPriceStr ? `<span class="item-readonly-unit-price">${unitPriceStr}</span>` : ''}
+              <span class="item-readonly-subtotal">₹${lineSubtotal}</span>
+            </div>
+          </div>
+          ${comboReadonlyHtml}
+        </div>
+      `;
+    }).join('');
+  }
+
+  function updateModalStatusUI(order) {
+    const status = order.status || 'accepted';
+    const cfStatusLower = String(order.cf_payment_status || order.cfPaymentStatus || '').toLowerCase();
+    const rawModalStatusPayMethod = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+    const isModalStatusDoorstepOrCod = Boolean(
+      order.doorstepUpi === true ||
+      order.doorstep_upi === true ||
+      rawModalStatusPayMethod.includes('doorstep') ||
+      /cash|cod|pay on delivery/i.test(rawModalStatusPayMethod)
+    );
+    const isOnline = Boolean(
+      !isModalStatusDoorstepOrCod && (
+        order.isPaidOnline === true ||
+        order.is_paid_online === true ||
+        order.cf_payment_id ||
+        order.cfPaymentId ||
+        cfStatusLower === 'success' ||
+        String(order.paymentStatus || order.payment_status || '').toLowerCase() === 'paid' ||
+        rawModalStatusPayMethod.includes('online') ||
+        rawModalStatusPayMethod.includes('cashfree') ||
+        cfStatusLower === 'refund_initiated' ||
+        cfStatusLower === 'refunded'
+      )
+    );
+    const isRefundCompleted = isOnline && (
+      cfStatusLower === 'refunded' ||
+      Boolean(order.address_details?.refund_completed_at) ||
+      (order.address_details?.refund_status === 'SUCCESS' && Boolean(order.address_details?.refund_arn))
+    );
+    let statusLabel = '';
+    if (status === 'cancelled') {
+      statusLabel = isRefundCompleted ? 'Cancelled • Refund Completed' : (isOnline ? 'Cancelled • Refund Initiated' : 'Cancelled');
+    }
+    else if (status === 'undelivered') statusLabel = 'Undelivered (Returned)';
+    else if (status === 'cooking') statusLabel = 'Preparing';
+    else if (status === 'ready_for_pickup') statusLabel = 'Ready to Dispatch';
+    else if (status === 'on_the_way') statusLabel = 'Dispatched';
+    else if (status === 'delivered') statusLabel = 'Delivered';
+    else if (status === 'accepted' || status === 'pending') statusLabel = 'Accepted';
+    else statusLabel = order.statusLabel || status;
+
+    if (orderModalStatusBadge) {
+      orderModalStatusBadge.className = `order-modal-status-badge status-${status}`;
+      orderModalStatusBadge.innerHTML = `<span class="status-pulse-dot"></span> ${escapeHtml(statusLabel)}`;
+    }
+
+    // Pipeline ranks for status progression (Irreversible forward-only)
+    // 0: Accepted -> 1: Preparing -> 2: Ready to Dispatch -> 3: Dispatched -> 4: Delivered
+    const STATUS_RANKS = {
+      'pending': -1,
+      'accepted': 0,
+      'cooking': 1,
+      'ready_for_pickup': 2,
+      'on_the_way': 3,
+      'delivered': 4,
+      'undelivered': 4
+    };
+    const currentRank = STATUS_RANKS[status] !== undefined ? STATUS_RANKS[status] : 0;
+
+    // Update active and locked status pills
+    orderStatusStepPills.forEach(pill => {
+      const pillStatus = pill.getAttribute('data-status');
+      const pillRank = STATUS_RANKS[pillStatus] !== undefined ? STATUS_RANKS[pillStatus] : 0;
+      
+      const isActive = pillStatus === status;
+      pill.classList.toggle('active', isActive);
+
+      // Lock passed steps so admins clearly see completed stages cannot be reversed
+      if (pillRank < currentRank) {
+        pill.classList.add('status-passed-locked');
+        pill.setAttribute('disabled', 'true');
+        pill.setAttribute('title', `Step "${pillStatus.replace(/_/g, ' ')}" already passed • Cannot be reversed`);
+      } else if (pillRank === currentRank) {
+        pill.classList.remove('status-passed-locked');
+        pill.removeAttribute('disabled');
+        pill.setAttribute('title', `Current order status: ${statusLabel}`);
+      } else {
+        pill.classList.remove('status-passed-locked');
+        pill.removeAttribute('disabled');
+        pill.setAttribute('title', `Advance order to ${pillStatus.replace(/_/g, ' ')}`);
+      }
+    });
+
+    if (orderDetailEta && order.eta) {
+      orderDetailEta.textContent = order.eta;
+    }
+
+    // Configure the Advance Status action button
+    if (btnModalAdvanceStatus && btnModalAdvanceText) {
+      if (status === 'cancelled' || status === 'undelivered') {
+        btnModalAdvanceStatus.disabled = true;
+        btnModalAdvanceStatus.removeAttribute('data-next');
+        btnModalAdvanceStatus.style.background = '#FEE2E2';
+        btnModalAdvanceStatus.style.color = '#DC2626';
+        btnModalAdvanceStatus.style.border = '1px solid #FECACA';
+        btnModalAdvanceText.textContent = status === 'cancelled'
+          ? (isRefundCompleted ? '❌ Cancelled (Refund Credited)' : (isOnline ? '❌ Cancelled (Refund Initiated)' : '❌ Order Cancelled'))
+          : '⚠️ Undelivered (Returned)';
+        if (btnModalRejectOrder) btnModalRejectOrder.style.display = 'none';
+        if (btnModalReturnKitchen) btnModalReturnKitchen.style.display = 'none';
+      } else {
+        btnModalAdvanceStatus.style.background = '';
+        btnModalAdvanceStatus.style.color = '';
+        btnModalAdvanceStatus.style.border = '';
+        if (btnModalRejectOrder) {
+          btnModalRejectOrder.style.display = (status === 'accepted' || status === 'pending' || status === 'ready_for_pickup') ? 'inline-flex' : 'none';
+        }
+        if (btnModalReturnKitchen) {
+          btnModalReturnKitchen.style.display = status === 'on_the_way' ? 'inline-flex' : 'none';
+        }
+
+        if (status === 'pending') {
+          btnModalAdvanceStatus.disabled = false;
+          btnModalAdvanceStatus.setAttribute('data-next', 'accepted');
+          btnModalAdvanceText.textContent = '✅ Accept Order';
+        } else if (status === 'accepted') {
+          btnModalAdvanceStatus.disabled = false;
+          const isDirectDispatch = dataService.isDirectDispatchOnPrep ? dataService.isDirectDispatchOnPrep() : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
+          if (isDirectDispatch) {
+            btnModalAdvanceStatus.setAttribute('data-next', 'ready_for_pickup');
+            btnModalAdvanceText.textContent = '📦 Ready to Dispatch';
+          } else {
+            btnModalAdvanceStatus.setAttribute('data-next', 'cooking');
+            btnModalAdvanceText.textContent = '🔥 Start Preparing';
+          }
+        } else if (status === 'cooking') {
+          btnModalAdvanceStatus.disabled = false;
+          btnModalAdvanceStatus.setAttribute('data-next', 'ready_for_pickup');
+          btnModalAdvanceText.textContent = '📦 Pack & Ready to Dispatch';
+        } else if (status === 'ready_for_pickup') {
+          btnModalAdvanceStatus.disabled = true;
+          btnModalAdvanceStatus.removeAttribute('data-next');
+          btnModalAdvanceText.innerHTML = '<i class="fa-solid fa-box"></i> Ready on Shelf • Enter Code on Bag to Dispatch';
+        } else if (status === 'on_the_way') {
+          btnModalAdvanceStatus.disabled = true;
+          btnModalAdvanceStatus.removeAttribute('data-next');
+          btnModalAdvanceText.innerHTML = '<i class="fa-solid fa-motorcycle"></i> Out for Delivery (Rider Task)';
+        } else if (status === 'delivered') {
+          btnModalAdvanceStatus.disabled = true;
+          btnModalAdvanceStatus.removeAttribute('data-next');
+          btnModalAdvanceText.textContent = 'Order Delivered 🎉';
+        }
+      }
+    }
+  }
+
+  // Quick 1-Click Status Pipeline Pills Click Handlers
+  orderStatusStepPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      const orderId = orderEditId ? orderEditId.value : null;
+      if (!orderId) return;
+
+      const targetStatus = pill.getAttribute('data-status');
+      if (!targetStatus) return;
+
+      const STATUS_RANKS = {
+        'pending': -1,
+        'accepted': 0,
+        'cooking': 1,
+        'ready_for_pickup': 2,
+        'on_the_way': 3,
+        'delivered': 4,
+        'undelivered': 4
+      };
+
+      const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+      if (order && order.status === 'cancelled') {
+        showToast('🔒 Cancelled Order: Cannot modify status of a cancelled order!', 'warning');
+        return;
+      }
+      if (order && (order.status === 'delivered' || order.status === 'undelivered')) {
+        showToast('🔒 Finalized Order: Order has reached its final delivery state!', 'warning');
+        return;
+      }
+      const currentRank = order && STATUS_RANKS[order.status] !== undefined ? STATUS_RANKS[order.status] : 0;
+      const targetRank = STATUS_RANKS[targetStatus] !== undefined ? STATUS_RANKS[targetStatus] : -1;
+
+      // STEP-BY-STEP FORWARD PROGRESSION: Must move to Preparing before Ready to Dispatch (unless Direct Dispatch Mode is ON)
+      if (targetStatus === 'ready_for_pickup' && (order?.status === 'accepted' || order?.status === 'pending')) {
+        if (order?.status === 'pending') {
+          showToast('✅ Accept Order first: Move the order to "Accepted" before dispatching!', 'warning');
+          return;
+        }
+        const isDirectDispatch = dataService.isDirectDispatchOnPrep ? dataService.isDirectDispatchOnPrep() : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
+        if (!isDirectDispatch) {
+          showToast('🔥 Start Preparing first: Move the order to "Preparing" before packing for dispatch!', 'warning');
+          return;
+        }
+      }
+
+      // STRICT CHECK: Cannot reverse or set to previous/current status
+      if (targetRank <= currentRank) {
+        showToast('🔒 Cannot Reverse Status: Order status pipeline is permanent and forward-only!', 'warning');
+        return;
+      }
+
+      // STRICT: Only Delivery Boy / Rider can pick up (on_the_way) and mark delivered (delivered)!
+      if (targetStatus === 'on_the_way') {
+        showToast('🛵 Rider Privilege: Only the assigned Delivery Partner can pick up and dispatch orders from the kitchen shelf!', 'warning');
+        return;
+      }
+      if (targetStatus === 'delivered') {
+        showToast('🛵 Delivery Partner Privilege: Only the assigned Delivery Partner can mark an order Delivered at the customer doorstep!', 'warning');
+        return;
+      }
+
+      const updated = dataService.updateOrderStatus(orderId, targetStatus);
+
+      if (updated) {
+        if (targetStatus !== 'pending' && isKitchenAlarmRinging) {
+          stopKitchenAlarm(true, { orderId });
+        }
+        updateModalStatusUI(updated);
+        showToast(`Order status updated to "${updated.statusLabel || targetStatus}"!`, 'success');
+        renderOrders();
+        if (updated.serverPromise) {
+          updated.serverPromise.catch(err => {
+            showToast(`⚠️ Could not update order ${orderId}: ${err?.message || 'Server rejected transition'}`, 'error');
+            const latestOrder = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+            if (latestOrder) updateModalStatusUI(latestOrder);
+            renderOrders();
+          });
+        }
+      }
+    });
+  });
+
+  // Advance Status Modal Action Button Click Handler
+  if (btnModalAdvanceStatus) {
+    btnModalAdvanceStatus.addEventListener('click', () => {
+      const orderId = orderEditId ? orderEditId.value : null;
+      const nextStatus = btnModalAdvanceStatus.getAttribute('data-next');
+      if (!orderId || !nextStatus) return;
+
+      const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+      if (order && (order.status === 'cancelled' || order.status === 'delivered' || order.status === 'undelivered')) {
+        showToast('🔒 Finalized Order: Cannot advance a finalized or cancelled order!', 'warning');
+        return;
+      }
+
+      // STRICT: Only Delivery Boy / Rider can pick up (on_the_way) and mark delivered (delivered)!
+      if (nextStatus === 'on_the_way') {
+        showToast('🛵 Rider Privilege: Only the assigned Delivery Partner can pick up and dispatch orders from the kitchen shelf!', 'warning');
+        return;
+      }
+      if (nextStatus === 'delivered') {
+        showToast('🛵 Delivery Partner Privilege: Only the assigned Delivery Partner can mark an order Delivered at the customer doorstep!', 'warning');
+        return;
+      }
+
+      if (btnModalAdvanceStatus.disabled) return;
+      btnModalAdvanceStatus.disabled = true;
+
+      const updated = dataService.updateOrderStatus(orderId, nextStatus);
+
+      if (updated) {
+        if (nextStatus !== 'pending' && isKitchenAlarmRinging) {
+          stopKitchenAlarm(true, { orderId });
+        }
+        updateModalStatusUI(updated);
+        showToast(`Order advanced to "${updated.statusLabel || nextStatus}"!`, 'success');
+        renderOrders();
+        if (updated.serverPromise) {
+          updated.serverPromise.catch(err => {
+            showToast(`⚠️ Could not advance order ${orderId}: ${err?.message || 'Server rejected transition'}`, 'error');
+            const latestOrder = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+            if (latestOrder) updateModalStatusUI(latestOrder);
+            renderOrders();
+          }).finally(() => {
+            btnModalAdvanceStatus.disabled = false;
+          });
+        } else {
+          btnModalAdvanceStatus.disabled = false;
+        }
+      } else {
+        btnModalAdvanceStatus.disabled = false;
+      }
+    });
+  }
+
+  // Close Order Modal Handlers
+  if (modalOrderClose) modalOrderClose.addEventListener('click', closeOrderManageModal);
+  if (btnCancelOrder) btnCancelOrder.addEventListener('click', closeOrderManageModal);
+  if (modalOrderBackdrop) {
+    modalOrderBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalOrderBackdrop) closeOrderManageModal();
+    });
+  }
+
+  // 1-Click KOT & Thermal Receipt Printing (58mm / 80mm)
+  const btnModalPrintKot = document.getElementById('btn-modal-print-kot');
+  if (btnModalPrintKot) {
+    btnModalPrintKot.addEventListener('click', () => {
+      const orderId = orderEditId ? orderEditId.value : null;
+      if (!orderId) return;
+      const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null) || dataService.getOrders().find(o => o.id === orderId);
+      if (order) {
+        printOrderKOT(order);
+      }
+    });
+  }
+
+  function printOrderKOT(order) {
+    if (!order) return;
+    const printArea = document.getElementById('kot-print-area');
+    if (!printArea) return;
+
+    const rawPhone = extractPhoneFromOrder(order, dataService.getAllAddressesRaw()) || order.customerPhone || order.phone || 'N/A';
+    const cleanAddr = cleanDeliveryAddress(order.address || order.deliveryAddress || 'Doorstep Delivery');
+    const bagCode = String(order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000')).padStart(4, '0');
+    const displayOrderId = formatDisplayOrderId(order.id, bagCode);
+    const noteText = (order.notes || order.kitchenNotes || order.customerNotes || (order.addressDetails && order.addressDetails.instructions) || '').trim();
+
+    let paymentLabel = 'CASH ON DELIVERY (COD)';
+    const rawKotPayMethod = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+    const isDoorstepUpiKOT = Boolean(
+      order.doorstepUpi === true ||
+      order.doorstep_upi === true ||
+      order.paymentMethod === 'doorstep_upi' ||
+      order.payment_method === 'doorstep_upi' ||
+      rawKotPayMethod.includes('doorstep')
+    );
+    const isExplicitCodKOT = /cash|cod|pay on delivery/i.test(rawKotPayMethod) && !isDoorstepUpiKOT;
+    const isPaidOnlineKOT = Boolean(
+      !isDoorstepUpiKOT &&
+      !isExplicitCodKOT && (
+        order.isPaidOnline === true ||
+        order.is_paid_online === true ||
+        order.paymentMethod === 'online' ||
+        order.payment_method === 'online' ||
+        rawKotPayMethod.includes('online') ||
+        rawKotPayMethod.includes('cashfree') ||
+        String(order.paymentStatus || order.payment_status || '').toLowerCase() === 'paid' ||
+        order.cf_payment_id ||
+        order.cfPaymentId
+      )
+    );
+    if (isPaidOnlineKOT) {
+      paymentLabel = 'PAID ONLINE';
+    } else if (isDoorstepUpiKOT) {
+      paymentLabel = 'DOORSTEP UPI';
+    }
+
+    const dateStr = new Date(order.createdAt ?? order.created_at ?? Date.now()).toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+
+    const items = Array.isArray(order.items) ? order.items : [];
+    const itemsRows = items.length > 0 ? items.map(item => {
+      const itemQty = parseInt(item.quantity, 10) || 1;
+      const comboParts = resolveOrderItemComboItems(item);
+      const comboSubRows = comboParts.length > 0 ? comboParts.map(part => `
+        <tr>
+          <td style="text-align: left; padding: 1px 0 1px 6px; font-size: 11px;">•</td>
+          <td colspan="2" style="text-align: left; padding: 1px 0; font-size: 11px; font-weight: 600;">${itemQty > 1 ? `(${itemQty}x) ` : ''}${escapeHtml(part)}</td>
+        </tr>
+      `).join('') : '';
+      return `
+        <tr>
+          <td style="text-align: left; padding: 3px 0; font-weight: 700; width: 15%;">${itemQty}x</td>
+          <td style="text-align: left; padding: 3px 0; width: 60%;">${escapeHtml(item.name || 'Food Item')}</td>
+          <td style="text-align: right; padding: 3px 0; font-weight: 700; width: 25%;">₹${Math.round((item.price || 0) * (item.quantity || 1))}</td>
+        </tr>
+        ${comboSubRows}
+      `;
+    }).join('') : `
+      <tr>
+        <td style="text-align: left; padding: 3px 0; font-weight: 700; width: 15%;">1x</td>
+        <td style="text-align: left; padding: 3px 0; width: 60%;">${escapeHtml(order.itemsSummary || 'Assorted Dishes')}</td>
+        <td style="text-align: right; padding: 3px 0; font-weight: 700; width: 25%;">${escapeHtml(order.total || '₹0')}</td>
+      </tr>
+    `;
+
+    printArea.innerHTML = `
+      <div class="kot-receipt-ticket">
+        <div class="kot-center">
+          <h2 style="margin: 0; font-size: 16px; font-weight: 900; letter-spacing: 1px;">SMM TAJ IMPERIA</h2>
+          <div style="font-size: 11px; margin-top: 2px;">*** KITCHEN ORDER TICKET (KOT) ***</div>
+        </div>
+        <div class="kot-divider">================================</div>
+        <div class="kot-row"><span>ORDER NO:</span> <strong>${escapeHtml(displayOrderId)}</strong></div>
+        <div class="kot-row"><span>BAG PICKUP CODE:</span> <strong style="font-size:15px; letter-spacing: 1px;">#${escapeHtml(bagCode)}</strong></div>
+        <div class="kot-row"><span>DATE/TIME:</span> <span>${dateStr}</span></div>
+        <div class="kot-row"><span>PAYMENT:</span> <strong>${paymentLabel}</strong></div>
+        <div class="kot-divider">--------------------------------</div>
+        <div class="kot-section-title">CUSTOMER DETAILS:</div>
+        <div class="kot-row"><span>Name:</span> <strong>${escapeHtml(order.customerName || 'Online Guest')}</strong></div>
+        <div class="kot-row"><span>Phone:</span> <strong>${escapeHtml(rawPhone)}</strong></div>
+        <div style="margin-top: 4px; font-size: 11px;">
+          <strong>Address:</strong><br>${escapeHtml(cleanAddr)}
+        </div>
+        ${noteText ? `<div style="margin-top: 4px; font-size: 11px; background: #e5e7eb; padding: 4px; border-radius: 4px;"><strong>Note:</strong> ${escapeHtml(noteText)}</div>` : ''}
+        <div class="kot-divider">--------------------------------</div>
+        <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
+          <thead>
+            <tr style="border-bottom: 1px dashed #000;">
+              <th style="text-align: left;">QTY</th>
+              <th style="text-align: left;">ITEM</th>
+              <th style="text-align: right;">AMT</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${itemsRows}
+          </tbody>
+        </table>
+        <div class="kot-divider">--------------------------------</div>
+        ${Number(order.packagingFee || order.packingCharge || (order.addressDetails && (order.addressDetails.platformFee || order.addressDetails.packagingFee)) || 0) > 0 ? `<div class="kot-row"><span>Packaging Fee:</span> <span>₹${Number(order.packagingFee || order.packingCharge || (order.addressDetails && (order.addressDetails.platformFee || order.addressDetails.packagingFee)) || 0)}</span></div>` : ''}
+        ${Number(order.deliveryFee || (order.addressDetails && order.addressDetails.deliveryFee) || 0) > 0 ? `<div class="kot-row"><span>Delivery Fee:</span> <span>₹${Number(order.deliveryFee || (order.addressDetails && order.addressDetails.deliveryFee) || 0)}</span></div>` : ''}
+        ${Number(order.discount || order.discountAmount || order.couponDiscount || (order.addressDetails && order.addressDetails.discount) || 0) > 0 ? `<div class="kot-row"><span>Coupon Discount:</span> <span>-₹${Number(order.discount || order.discountAmount || order.couponDiscount || (order.addressDetails && order.addressDetails.discount) || 0)}</span></div>` : ''}
+        <div class="kot-row" style="font-size: 13px; font-weight: 900;">
+          <span>TOTAL AMOUNT:</span>
+          <span>${escapeHtml(order.total || `₹${order.totalAmount || 0}`)}</span>
+        </div>
+        <div class="kot-divider">================================</div>
+        <div class="kot-center" style="font-size: 10px; margin-top: 6px;">
+          PREPARE FRESH & DELIVER HOT<br>
+          Thank you for ordering with SMM Taj Imperia!
+        </div>
+      </div>
+    `;
+
+    setTimeout(() => {
+      window.print();
+    }, 80);
+  }
+
+  // Order Cancellation Controller
+  const btnModalRejectOrder = document.getElementById('btn-modal-reject-order');
+  const modalCancelOrderBackdrop = document.getElementById('modal-cancel-order-backdrop');
+  const modalCancelOrderClose = document.getElementById('modal-cancel-order-close');
+  const btnDismissCancelModal = document.getElementById('btn-dismiss-cancel-modal');
+  const btnConfirmCancelOrder = document.getElementById('btn-confirm-cancel-order');
+  const cancelOrderIdLabel = document.getElementById('cancel-order-id-label');
+  const cancelOrderNote = document.getElementById('cancel-order-note');
+  let selectedCancelReason = 'Item(s) Out of Stock';
+  let activeCancellingOrderId = null;
+
+  const cancelReasonPills = document.querySelectorAll('.cancel-reason-pill');
+  cancelReasonPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      cancelReasonPills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedCancelReason = pill.getAttribute('data-reason') || 'Cancelled by Kitchen';
+    });
+  });
+
+  function openCancelOrderModal(orderId) {
+    if (!modalCancelOrderBackdrop) return;
+    activeCancellingOrderId = orderId;
+    if (orderEditId && orderId) orderEditId.value = orderId;
+    if (cancelOrderIdLabel) cancelOrderIdLabel.textContent = formatDisplayOrderId(orderId);
+    if (cancelOrderNote) cancelOrderNote.value = '';
+    selectedCancelReason = 'Item(s) Out of Stock';
+    cancelReasonPills.forEach((p, idx) => {
+      if (idx === 0) {
+        p.classList.add('active');
+        selectedCancelReason = p.getAttribute('data-reason') || 'Item(s) Out of Stock';
+      } else {
+        p.classList.remove('active');
+      }
+    });
+
+    const cancelPrepaidWarning = document.getElementById('cancel-prepaid-warning');
+    const cancelPrepaidConfirmCheck = document.getElementById('cancel-prepaid-confirm-check');
+    const order = (typeof dataService.getOrderById === 'function' ? dataService.getOrderById(orderId) : null) || (dataService.getOrders() || []).find(o => o.id === orderId);
+
+    const isPrepaid = Boolean(
+      order && (
+        order.isPaidOnline ||
+        order.is_paid_online ||
+        String(order.paymentMethod || order.payment_method || '').toLowerCase() === 'online' ||
+        String(order.paymentStatus || order.payment_status || '').toLowerCase() === 'paid' ||
+        order.cf_payment_id ||
+        order.cfPaymentId
+      )
+    );
+
+    if (cancelPrepaidWarning && cancelPrepaidConfirmCheck) {
+      if (isPrepaid) {
+        cancelPrepaidWarning.style.display = 'block';
+        cancelPrepaidConfirmCheck.checked = false;
+        if (btnConfirmCancelOrder) {
+          btnConfirmCancelOrder.disabled = true;
+          btnConfirmCancelOrder.style.opacity = '0.5';
+          btnConfirmCancelOrder.style.cursor = 'not-allowed';
+        }
+        if (!cancelPrepaidConfirmCheck.dataset.bound) {
+          cancelPrepaidConfirmCheck.dataset.bound = '1';
+          cancelPrepaidConfirmCheck.addEventListener('change', () => {
+            if (btnConfirmCancelOrder) {
+              btnConfirmCancelOrder.disabled = !cancelPrepaidConfirmCheck.checked;
+              btnConfirmCancelOrder.style.opacity = cancelPrepaidConfirmCheck.checked ? '1' : '0.5';
+              btnConfirmCancelOrder.style.cursor = cancelPrepaidConfirmCheck.checked ? 'pointer' : 'not-allowed';
+            }
+          });
+        }
+      } else {
+        cancelPrepaidWarning.style.display = 'none';
+        if (btnConfirmCancelOrder) {
+          btnConfirmCancelOrder.disabled = false;
+          btnConfirmCancelOrder.style.opacity = '1';
+          btnConfirmCancelOrder.style.cursor = 'pointer';
+        }
+      }
+    }
+
+    modalCancelOrderBackdrop.classList.add('open');
+    modalCancelOrderBackdrop.style.display = 'flex';
+    backNav.pushStep('modal-cancel-order', () => {
+      if (modalCancelOrderBackdrop) {
+        modalCancelOrderBackdrop.classList.remove('open');
+        modalCancelOrderBackdrop.style.display = 'none';
+      }
+    });
+  }
+
+  function closeCancelOrderModal() {
+    if (modalCancelOrderBackdrop) {
+      modalCancelOrderBackdrop.classList.remove('open');
+      modalCancelOrderBackdrop.style.display = 'none';
+    }
+    if (typeof backNav.removeStep === 'function') {
+      backNav.removeStep('modal-cancel-order');
+    } else {
+      backNav.removeStepDirect('modal-cancel-order');
+    }
+  }
+
+  if (btnModalRejectOrder) {
+    btnModalRejectOrder.addEventListener('click', () => {
+      const orderId = orderEditId ? orderEditId.value : null;
+      if (!orderId) {
+        showToast('No order selected to cancel.', 'warning');
+        return;
+      }
+      openCancelOrderModal(orderId);
+    });
+  }
+
+  if (modalCancelOrderClose) modalCancelOrderClose.addEventListener('click', closeCancelOrderModal);
+  if (btnDismissCancelModal) btnDismissCancelModal.addEventListener('click', closeCancelOrderModal);
+  if (modalCancelOrderBackdrop) {
+    modalCancelOrderBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalCancelOrderBackdrop) closeCancelOrderModal();
+    });
+  }
+
+  if (btnConfirmCancelOrder) {
+    btnConfirmCancelOrder.addEventListener('click', async () => {
+      const orderId = activeCancellingOrderId || (orderEditId ? orderEditId.value : null);
+      if (!orderId) return;
+
+      const customNote = cancelOrderNote ? cancelOrderNote.value.trim() : '';
+      const fullReason = customNote ? `${selectedCancelReason}: ${customNote}` : selectedCancelReason;
+
+      const updated = dataService.updateOrderStatus(orderId, 'cancelled', 'admin', { cancellationReason: fullReason });
+      if (!updated) {
+        showToast(`⚠️ Order ${orderId} cannot be cancelled because kitchen preparation has already begun or it is out for delivery.`, 'warning');
+        closeCancelOrderModal();
+        return;
+      }
+      if (isKitchenAlarmRinging) {
+        stopKitchenAlarm(true, { orderId });
+      }
+
+      closeCancelOrderModal();
+      closeOrderManageModal();
+      showToast(`❌ Order ${formatDisplayOrderId(orderId, updated.pickupCode)} has been cancelled.`, 'info');
+      renderOrders();
+
+      if (updated && updated.serverPromise) {
+        try {
+          await updated.serverPromise;
+        } catch (err) {
+          console.error('[Admin] Order cancellation rejected by server:', err);
+          showToast(`⚠️ Order cancellation failed on server: ${err?.message || 'Error'}`, 'warning');
+          renderOrders();
+        }
+      }
+    });
+  }
+
+  // ========================================================
+  // COD BLOCKING & RETURN TO KITCHEN CONTROLLERS (ADMIN)
+  // ========================================================
+  const btnModalReturnKitchen = document.getElementById('btn-modal-return-kitchen');
+  const btnModalToggleCodBlock = document.getElementById('btn-modal-toggle-cod-block');
+  const orderDetailCodActions = document.getElementById('order-detail-cod-actions');
+
+  const modalReturnKitchenBackdrop = document.getElementById('modal-return-kitchen-backdrop');
+  const modalReturnKitchenClose = document.getElementById('modal-return-kitchen-close');
+  const btnDismissReturnKitchen = document.getElementById('btn-dismiss-return-kitchen');
+  const btnConfirmReturnKitchen = document.getElementById('btn-confirm-return-kitchen');
+  const returnKitchenOrderIdLabel = document.getElementById('return-kitchen-order-id-label');
+  const returnKitchenCustomerSub = document.getElementById('return-kitchen-customer-sub');
+  const returnKitchenNote = document.getElementById('return-kitchen-note');
+  const returnKitchenBlockCodWrap = document.getElementById('return-kitchen-block-cod-wrap');
+  const returnKitchenBlockCodCheckbox = document.getElementById('return-kitchen-block-cod');
+  const returnReasonPills = document.querySelectorAll('.return-reason-pill');
+  let selectedReturnReason = 'Rider called: Customer did not answer calls';
+  let activeReturnKitchenOrderId = null;
+  let isSubmittingReturnKitchen = false;
+
+  const modalCodBlockBackdrop = document.getElementById('modal-cod-block-backdrop');
+  const modalCodBlockClose = document.getElementById('modal-cod-block-close');
+  const btnDismissCodBlock = document.getElementById('btn-dismiss-cod-block');
+  const btnConfirmCodBlock = document.getElementById('btn-confirm-cod-block');
+  const codBlockCustomerSummary = document.getElementById('cod-block-customer-summary');
+  const codBlockNote = document.getElementById('cod-block-note');
+  const codBlockReasonPills = document.querySelectorAll('.cod-block-reason-pill');
+  let selectedCodBlockReason = 'Customer refused COD order at doorstep';
+  let activeCodBlockTarget = null;
+  let isSubmittingCodBlock = false;
+
+  function resolveOrderCustomerBlockTarget(order, preExtractedPhone = '') {
+    const rawAddrs = dataService.getAllAddressesRaw ? dataService.getAllAddressesRaw() : [];
+    const rawPhone = preExtractedPhone || extractPhoneFromOrder(order, rawAddrs) || order?.customerPhone || order?.phone || '';
+    const phone = dataService._normalizeCodPhone ? dataService._normalizeCodPhone(rawPhone) : String(rawPhone || '').replace(/\D/g, '').slice(-10);
+    const userId = String(order?.userId || order?.user_id || order?.addressDetails?.userId || '').trim();
+    const customerName = String(order?.customerName || 'Customer').trim() || 'Customer';
+    const existingBlock = (dataService.isCustomerCodBlocked && (phone || userId))
+      ? dataService.isCustomerCodBlocked({ phone, userId })
+      : null;
+    return {
+      orderId: order?.id || '',
+      phone,
+      userId,
+      customerName,
+      canBlock: Boolean(phone || userId),
+      existingBlock
+    };
+  }
+
+  function renderCodBlockButtonHtml(target, safeOrderId, isCompact = false) {
+    if (!target || !target.canBlock) return '';
+    const compactCls = isCompact ? ' is-compact' : '';
+    if (target.existingBlock) {
+      return `
+        <button type="button" class="btn-admin-cod-block is-blocked${compactCls}"
+          data-action="unblock"
+          data-id="${safeOrderId}"
+          data-phone="${escapeHtml(target.phone)}"
+          data-user-id="${escapeHtml(target.userId)}"
+          data-customer-name="${escapeHtml(target.customerName)}"
+          data-block-key="${escapeHtml(target.existingBlock.blockKey || '')}"
+          title="Unblock Cash on Delivery for ${escapeHtml(target.customerName)}">
+          <i class="fa-solid fa-unlock"></i> Unblock COD
+        </button>
+      `;
+    }
+    return `
+      <button type="button" class="btn-admin-cod-block${compactCls}"
+        data-action="block"
+        data-id="${safeOrderId}"
+        data-phone="${escapeHtml(target.phone)}"
+        data-user-id="${escapeHtml(target.userId)}"
+        data-customer-name="${escapeHtml(target.customerName)}"
+        title="Block Cash on Delivery for ${escapeHtml(target.customerName)} (Online payment remains enabled)">
+        <i class="fa-solid fa-ban"></i> Block COD
+      </button>
+    `;
+  }
+
+  function updateModalCodActionsUI(order, preExtractedPhone = '') {
+    if (!orderDetailCodActions || !btnModalToggleCodBlock) return;
+    if (!order) {
+      orderDetailCodActions.style.display = 'none';
+      return;
+    }
+    const target = resolveOrderCustomerBlockTarget(order, preExtractedPhone);
+    if (!target.canBlock) {
+      orderDetailCodActions.style.display = 'none';
+      return;
+    }
+    orderDetailCodActions.style.display = 'flex';
+    btnModalToggleCodBlock.setAttribute('data-id', target.orderId);
+    btnModalToggleCodBlock.setAttribute('data-phone', target.phone);
+    btnModalToggleCodBlock.setAttribute('data-user-id', target.userId);
+    btnModalToggleCodBlock.setAttribute('data-customer-name', target.customerName);
+    if (target.existingBlock) {
+      btnModalToggleCodBlock.setAttribute('data-action', 'unblock');
+      btnModalToggleCodBlock.setAttribute('data-block-key', target.existingBlock.blockKey || '');
+      btnModalToggleCodBlock.classList.add('is-blocked');
+      btnModalToggleCodBlock.innerHTML = '<i class="fa-solid fa-unlock"></i> Unblock COD for Customer';
+    } else {
+      btnModalToggleCodBlock.setAttribute('data-action', 'block');
+      btnModalToggleCodBlock.removeAttribute('data-block-key');
+      btnModalToggleCodBlock.classList.remove('is-blocked');
+      btnModalToggleCodBlock.innerHTML = '<i class="fa-solid fa-ban"></i> Block COD for Customer';
+    }
+  }
+
+  async function handleAdminCodBlockToggleButton(btn) {
+    if (!btn) return;
+    const action = btn.getAttribute('data-action') || 'block';
+    const orderId = btn.getAttribute('data-id') || '';
+    const phone = btn.getAttribute('data-phone') || '';
+    const userId = btn.getAttribute('data-user-id') || '';
+    const customerName = btn.getAttribute('data-customer-name') || 'Customer';
+    const blockKey = btn.getAttribute('data-block-key') || '';
+
+    if (action === 'unblock') {
+      const displayTarget = phone ? `+91 ${phone}` : customerName;
+      if (!confirm(`Unblock Cash on Delivery (COD) for ${displayTarget}? They will be able to pay by Cash on Delivery again.`)) {
+        return;
+      }
+      const prevHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Unblocking...';
+      try {
+        await dataService.unblockCustomerCod({ blockKey, phone, userId });
+        showToast(`✅ COD unblocked for ${displayTarget}.`, 'success');
+        renderOrders();
+        const openOrderId = orderEditId ? orderEditId.value : null;
+        if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && openOrderId) {
+          const openOrder = (dataService.getOrderById ? dataService.getOrderById(openOrderId) : null)
+            || dataService.getOrders().find(o => o && String(o.id || '').replace(/^#/, '') === String(openOrderId).replace(/^#/, ''));
+          if (openOrder) updateModalCodActionsUI(openOrder);
+        }
+      } catch (err) {
+        showToast(`⚠️ Could not unblock COD: ${err?.message || 'Error'}`, 'error');
+        btn.innerHTML = prevHtml;
+      } finally {
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    openCodBlockModal({ orderId, phone, userId, customerName });
+  }
+
+  returnReasonPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      returnReasonPills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedReturnReason = pill.getAttribute('data-reason') || 'Rider called: Customer did not answer calls';
+    });
+  });
+
+  codBlockReasonPills.forEach(pill => {
+    pill.addEventListener('click', () => {
+      codBlockReasonPills.forEach(p => p.classList.remove('active'));
+      pill.classList.add('active');
+      selectedCodBlockReason = pill.getAttribute('data-reason') || 'Customer refused COD order at doorstep';
+    });
+  });
+
+  function openReturnKitchenModal(orderId) {
+    if (!modalReturnKitchenBackdrop) return;
+    const norm = (v) => String(v || '').trim().replace(/^#/, '');
+    const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null)
+      || dataService.getOrders().find(o => o && norm(o.id) === norm(orderId));
+    if (!order || order.status !== 'on_the_way') {
+      showToast('Only orders currently Out for Delivery can be returned to kitchen.', 'warning');
+      return;
+    }
+
+    activeReturnKitchenOrderId = order.id;
+    const bagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '0000');
+    if (returnKitchenOrderIdLabel) returnKitchenOrderIdLabel.textContent = formatDisplayOrderId(order.id, bagCode);
+    const target = resolveOrderCustomerBlockTarget(order);
+    if (returnKitchenCustomerSub) {
+      const phoneStr = target.phone ? ` (+91 ${target.phone})` : '';
+      const riderStr = order.assignedRiderName ? ` • Rider: ${order.assignedRiderName}` : '';
+      returnKitchenCustomerSub.textContent = `${target.customerName}${phoneStr}${riderStr}`;
+    }
+    if (returnKitchenNote) returnKitchenNote.value = '';
+    if (returnKitchenBlockCodCheckbox) returnKitchenBlockCodCheckbox.checked = false;
+    if (returnKitchenBlockCodWrap) {
+      returnKitchenBlockCodWrap.style.display = (target.canBlock && !target.existingBlock) ? 'block' : 'none';
+    }
+    returnReasonPills.forEach((p, idx) => {
+      if (idx === 0) {
+        p.classList.add('active');
+        selectedReturnReason = p.getAttribute('data-reason') || 'Rider called: Customer did not answer calls';
+      } else {
+        p.classList.remove('active');
+      }
+    });
+
+    modalReturnKitchenBackdrop.classList.add('open');
+    modalReturnKitchenBackdrop.style.display = 'flex';
+    backNav.pushStep('modal-return-kitchen', () => closeReturnKitchenModal());
+  }
+
+  function closeReturnKitchenModal() {
+    if (modalReturnKitchenBackdrop) {
+      modalReturnKitchenBackdrop.classList.remove('open');
+      modalReturnKitchenBackdrop.style.display = 'none';
+    }
+    activeReturnKitchenOrderId = null;
+    if (typeof backNav.removeStep === 'function') {
+      backNav.removeStep('modal-return-kitchen');
+    } else if (typeof backNav.removeStepDirect === 'function') {
+      backNav.removeStepDirect('modal-return-kitchen');
+    }
+  }
+
+  function openCodBlockModal(target = {}) {
+    if (!modalCodBlockBackdrop) return;
+    if (!target.phone && !target.userId) {
+      showToast('No customer phone number or account ID found on this order.', 'warning');
+      return;
+    }
+    activeCodBlockTarget = target;
+    if (codBlockCustomerSummary) {
+      const phoneStr = target.phone ? `+91 ${target.phone}` : 'Guest Account';
+      const orderStr = target.orderId ? ` • Order ${target.orderId}` : '';
+      codBlockCustomerSummary.textContent = `Customer: ${target.customerName || 'Customer'} (${phoneStr})${orderStr}. Future orders must be Paid Online.`;
+    }
+    if (codBlockNote) codBlockNote.value = '';
+    codBlockReasonPills.forEach((p, idx) => {
+      if (idx === 0) {
+        p.classList.add('active');
+        selectedCodBlockReason = p.getAttribute('data-reason') || 'Customer refused COD order at doorstep';
+      } else {
+        p.classList.remove('active');
+      }
+    });
+
+    modalCodBlockBackdrop.classList.add('open');
+    modalCodBlockBackdrop.style.display = 'flex';
+    backNav.pushStep('modal-cod-block', () => closeCodBlockModal());
+  }
+
+  function closeCodBlockModal() {
+    if (modalCodBlockBackdrop) {
+      modalCodBlockBackdrop.classList.remove('open');
+      modalCodBlockBackdrop.style.display = 'none';
+    }
+    activeCodBlockTarget = null;
+    if (typeof backNav.removeStep === 'function') {
+      backNav.removeStep('modal-cod-block');
+    } else if (typeof backNav.removeStepDirect === 'function') {
+      backNav.removeStepDirect('modal-cod-block');
+    }
+  }
+
+  if (btnModalReturnKitchen) {
+    btnModalReturnKitchen.addEventListener('click', () => {
+      const orderId = orderEditId ? orderEditId.value : null;
+      if (orderId) openReturnKitchenModal(orderId);
+    });
+  }
+
+  if (btnModalToggleCodBlock) {
+    btnModalToggleCodBlock.addEventListener('click', () => {
+      handleAdminCodBlockToggleButton(btnModalToggleCodBlock);
+    });
+  }
+
+  if (modalReturnKitchenClose) modalReturnKitchenClose.addEventListener('click', closeReturnKitchenModal);
+  if (btnDismissReturnKitchen) btnDismissReturnKitchen.addEventListener('click', closeReturnKitchenModal);
+  if (modalReturnKitchenBackdrop) {
+    modalReturnKitchenBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalReturnKitchenBackdrop) closeReturnKitchenModal();
+    });
+  }
+
+  if (modalCodBlockClose) modalCodBlockClose.addEventListener('click', closeCodBlockModal);
+  if (btnDismissCodBlock) btnDismissCodBlock.addEventListener('click', closeCodBlockModal);
+  if (modalCodBlockBackdrop) {
+    modalCodBlockBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalCodBlockBackdrop) closeCodBlockModal();
+    });
+  }
+
+  if (btnConfirmReturnKitchen) {
+    btnConfirmReturnKitchen.addEventListener('click', async () => {
+      if (isSubmittingReturnKitchen) return;
+      const orderId = activeReturnKitchenOrderId || (orderEditId ? orderEditId.value : null);
+      if (!orderId) return;
+
+      const norm = (v) => String(v || '').trim().replace(/^#/, '');
+      const order = (dataService.getOrderById ? dataService.getOrderById(orderId) : null)
+        || dataService.getOrders().find(o => o && norm(o.id) === norm(orderId));
+      const target = resolveOrderCustomerBlockTarget(order);
+
+      const note = returnKitchenNote ? returnKitchenNote.value.trim() : '';
+      const fullReason = note ? `${selectedReturnReason}: ${note}` : selectedReturnReason;
+      const shouldBlockCod = Boolean(returnKitchenBlockCodCheckbox && returnKitchenBlockCodCheckbox.checked && target.canBlock);
+
+      isSubmittingReturnKitchen = true;
+      const origHtml = btnConfirmReturnKitchen.innerHTML;
+      btnConfirmReturnKitchen.disabled = true;
+      btnConfirmReturnKitchen.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Returning...';
+
+      try {
+        const res = await dataService.staffReturnOrderToKitchen(orderId, {
+          reason: fullReason,
+          blockCod: shouldBlockCod,
+          blockCodReason: fullReason,
+          customerPhone: target.phone,
+          userId: target.userId,
+          customerName: target.customerName
+        });
+
+        if (isKitchenAlarmRinging) {
+          stopKitchenAlarm(true, { orderId });
+        }
+
+        closeReturnKitchenModal();
+        closeOrderManageModal();
+        renderOrders();
+        updateOrderBadges();
+
+        if (res.codBlocked) {
+          showToast(`↩️ Order ${orderId} marked Undelivered (₹0 cash) & COD blocked for customer.`, 'success');
+        } else if (res.codBlockError) {
+          showToast(`↩️ Order ${orderId} marked Undelivered, but COD block failed: ${res.codBlockError}`, 'warning');
+        } else {
+          showToast(`↩️ Order ${orderId} returned to kitchen & marked Undelivered.`, 'info');
+        }
+      } catch (err) {
+        showToast(`⚠️ Could not return order to kitchen: ${err?.message || 'Error'}`, 'error');
+      } finally {
+        isSubmittingReturnKitchen = false;
+        btnConfirmReturnKitchen.disabled = false;
+        btnConfirmReturnKitchen.innerHTML = origHtml;
+      }
+    });
+  }
+
+  if (btnConfirmCodBlock) {
+    btnConfirmCodBlock.addEventListener('click', async () => {
+      if (isSubmittingCodBlock || !activeCodBlockTarget) return;
+      const note = codBlockNote ? codBlockNote.value.trim() : '';
+      const fullReason = note ? `${selectedCodBlockReason}: ${note}` : selectedCodBlockReason;
+
+      isSubmittingCodBlock = true;
+      const origHtml = btnConfirmCodBlock.innerHTML;
+      btnConfirmCodBlock.disabled = true;
+      btnConfirmCodBlock.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Blocking...';
+
+      try {
+        await dataService.blockCustomerCod({
+          phone: activeCodBlockTarget.phone,
+          userId: activeCodBlockTarget.userId,
+          customerName: activeCodBlockTarget.customerName,
+          orderId: activeCodBlockTarget.orderId,
+          reason: fullReason
+        });
+
+        const label = activeCodBlockTarget.phone ? `+91 ${activeCodBlockTarget.phone}` : activeCodBlockTarget.customerName;
+        closeCodBlockModal();
+        renderOrders();
+        const openOrderId = orderEditId ? orderEditId.value : null;
+        if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && openOrderId) {
+          const openOrder = (dataService.getOrderById ? dataService.getOrderById(openOrderId) : null)
+            || dataService.getOrders().find(o => o && String(o.id || '').replace(/^#/, '') === String(openOrderId).replace(/^#/, ''));
+          if (openOrder) updateModalCodActionsUI(openOrder);
+        }
+        showToast(`🚫 Cash on Delivery blocked for ${label}.`, 'success');
+      } catch (err) {
+        showToast(`⚠️ Could not block COD: ${err?.message || 'Error'}`, 'error');
+      } finally {
+        isSubmittingCodBlock = false;
+        btnConfirmCodBlock.disabled = false;
+        btnConfirmCodBlock.innerHTML = origHtml;
+      }
+    });
+  }
+
+  function parseTimestampMs(val) {
+    if (!val) return Date.now();
+    if (typeof val === 'number') return isNaN(val) ? Date.now() : val;
+    const parsed = new Date(val).getTime();
+    return isNaN(parsed) ? Date.now() : parsed;
+  }
+
+  function formatTimeAgo(timestamp) {
+    if (!timestamp) return 'Just now';
+    const timeMs = parseTimestampMs(timestamp);
+    const seconds = Math.floor((Date.now() - timeMs) / 1000);
+    if (seconds < 60) return 'Just now';
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    return `${days}d ago`;
+  }
+
+  function setActiveOrderFilter(targetFilter) {
+    activeOrderFilter = targetFilter || 'accepted';
+    adminOrdersPage = 1;
+
+    // Highlight matching KPI card
+    document.querySelectorAll('.orders-kpi-grid .kpi-card[data-filter]').forEach(c => {
+      c.classList.toggle('active', c.getAttribute('data-filter') === activeOrderFilter);
+    });
+
+    // Highlight All Orders pill button if filter is 'all'
+    const btnAllOrders = document.getElementById('btn-filter-all-orders');
+    if (btnAllOrders) {
+      btnAllOrders.classList.toggle('active', activeOrderFilter === 'all');
+    }
+
+    // Keep tabs synced if present
+    if (ordersStatusTabs) {
+      ordersStatusTabs.querySelectorAll('.order-filter-tab').forEach(t => {
+        t.classList.toggle('active', t.getAttribute('data-filter') === activeOrderFilter);
+      });
+    }
+
+    renderOrders();
+  }
+
+  // Interactive KPI Cards: Tap any KPI card (Accepted, Preparing, Ready, Dispatched, Delivered, Cancelled)
+  document.querySelectorAll('.orders-kpi-grid .kpi-card[data-filter]').forEach(card => {
+    card.addEventListener('click', () => {
+      const targetFilter = card.getAttribute('data-filter');
+      if (targetFilter) {
+        setActiveOrderFilter(targetFilter);
+      }
+    });
+  });
+
+  // All Orders Pill Button
+  const btnAllOrders = document.getElementById('btn-filter-all-orders');
+  if (btnAllOrders) {
+    btnAllOrders.addEventListener('click', () => {
+      setActiveOrderFilter('all');
+    });
+  }
+
+  // Order Filters with Auto-Center Scroll (for backward compatibility if tabs are present)
+  if (ordersStatusTabs) {
+    ordersStatusTabs.querySelectorAll('.order-filter-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const target = tab.getAttribute('data-filter');
+        setActiveOrderFilter(target);
+      });
+    });
+
+    ordersStatusTabs.addEventListener('wheel', (e) => {
+      if (e.deltaY !== 0 && ordersStatusTabs.scrollWidth > ordersStatusTabs.clientWidth) {
+        e.preventDefault();
+        ordersStatusTabs.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+  }
+
+  const btnClearAdminOrderSearch = document.getElementById('btn-clear-admin-order-search');
+  if (orderSearchInput) {
+    const syncClearOrderSearchBtn = () => {
+      if (btnClearAdminOrderSearch) {
+        btnClearAdminOrderSearch.style.display = (orderSearchInput.value || '').length > 0 ? 'inline-flex' : 'none';
+      }
+    };
+    orderSearchInput.addEventListener('input', (e) => {
+      orderSearchQuery = (e.target.value || '').toLowerCase().trim();
+      adminOrdersPage = 1;
+      syncClearOrderSearchBtn();
+      renderOrders();
+    });
+    if (btnClearAdminOrderSearch) {
+      btnClearAdminOrderSearch.addEventListener('click', () => {
+        orderSearchInput.value = '';
+        orderSearchQuery = '';
+        adminOrdersPage = 1;
+        syncClearOrderSearchBtn();
+        renderOrders();
+        orderSearchInput.focus();
+      });
+    }
+  }
+
+  const refreshOrderButtons = document.querySelectorAll('#btn-refresh-orders, #btn-refresh-orders-pill, .btn-refresh-orders');
+  if (refreshOrderButtons.length > 0) {
+    refreshOrderButtons.forEach(btn => {
+      if (btn.id === 'btn-load-older-orders') return;
+      btn.addEventListener('click', async () => {
+        refreshOrderButtons.forEach(b => {
+          if (b.id !== 'btn-load-older-orders') b.classList.add('rotating');
+        });
+        try {
+          const orderSyncPromise = (dataService._hasLoadedFullOrderHistory && typeof dataService.loadOrderHistory === 'function')
+            ? dataService.loadOrderHistory(true)
+            : dataService.syncOrdersFromSupabase(true);
+          await Promise.allSettled([
+            orderSyncPromise,
+            dataService.syncCodBlocksFromSupabase ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([])
+          ]);
+        } catch {}
+        renderOrders();
+        updateOrderBadges();
+        refreshOrderButtons.forEach(b => b.classList.remove('rotating'));
+        showToast('🔄 Orders updated!', 'info');
+      });
+    });
+  }
+
+  const btnLoadOlderOrders = document.getElementById('btn-load-older-orders');
+  if (btnLoadOlderOrders) {
+    btnLoadOlderOrders.addEventListener('click', async () => {
+      if (typeof dataService.loadOrderHistory !== 'function') return;
+      btnLoadOlderOrders.disabled = true;
+      const origHtml = btnLoadOlderOrders.innerHTML;
+      btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
+      try {
+        await dataService.loadOrderHistory(true);
+        renderOrders();
+        updateOrderBadges();
+        btnLoadOlderOrders.innerHTML = '<i class="fa-solid fa-check"></i> History Loaded';
+        showToast(`📜 Loaded ${dataService.getOrders().length} orders (including older history)`, 'success');
+      } catch {
+        btnLoadOlderOrders.disabled = false;
+        btnLoadOlderOrders.innerHTML = origHtml;
+        showToast('Could not load older history right now.', 'error');
+      }
+    });
+  }
+
+  // ========================================================
+  // 4C. KITCHEN ORDER PERSISTENT BEEPING ALARM & STOP ENGINE
+  // ========================================================
+  let kitchenAlarmInterval = null;
+  let isKitchenAlarmRinging = false;
+  let ringingOrdersQueue = [];
+  const originalDocTitle = document.title || 'SMM Taj Imperia Admin Portal';
+
+  // Alarm Banner DOM Elements
+  const kitchenAlarmBanner = document.getElementById('kitchen-alarm-banner');
+  const alarmBannerOrderId = document.getElementById('alarm-banner-order-id');
+  const alarmBannerBagCode = document.getElementById('alarm-banner-bag-code');
+  const alarmOrdersCountBadge = document.getElementById('alarm-orders-count-badge');
+  const alarmBannerCustomer = document.getElementById('alarm-banner-customer');
+  const alarmBannerTotal = document.getElementById('alarm-banner-total');
+  const alarmBannerItems = document.getElementById('alarm-banner-items');
+
+  function formatAlarmBannerItems(order) {
+    if (order?.itemsSummary && String(order.itemsSummary).trim()) {
+      return String(order.itemsSummary).trim();
+    }
+    if (Array.isArray(order?.items) && order.items.length > 0) {
+      return order.items.map(it => `${parseInt(it.quantity, 10) || 1}x ${it.name || 'Item'}`).join(', ');
+    }
+    return 'Customer Meal Order';
+  }
+
+  function syncAlarmBannerFields(order) {
+    if (!order) return;
+    const rawBagCode = order.pickupCode || (order.id ? String(order.id).replace(/\D/g, '').slice(-4) : '');
+    const bagCode = String(rawBagCode).replace(/^#/, '').trim();
+    if (alarmBannerBagCode) {
+      alarmBannerBagCode.textContent = bagCode ? `· Bag #${bagCode}` : '';
+      alarmBannerBagCode.style.display = bagCode ? 'inline' : 'none';
+    }
+    if (alarmBannerCustomer) alarmBannerCustomer.textContent = order.customerName || 'Online Guest';
+    const rawTotal = order.total !== undefined && order.total !== null ? String(order.total).trim() : '';
+    const formattedTotal = !rawTotal ? '₹0' : (rawTotal.startsWith('₹') ? rawTotal : `₹${rawTotal}`);
+    if (alarmBannerTotal) alarmBannerTotal.textContent = formattedTotal;
+    if (alarmBannerItems) alarmBannerItems.textContent = formatAlarmBannerItems(order);
+    if (alarmOrdersCountBadge) {
+      if (ringingOrdersQueue.length > 1) {
+        alarmOrdersCountBadge.style.display = 'inline-block';
+        alarmOrdersCountBadge.textContent = `${ringingOrdersQueue.length} Orders`;
+      } else {
+        alarmOrdersCountBadge.style.display = 'none';
+      }
+    }
+  }
+  const btnStopAlarm = document.getElementById('btn-stop-alarm');
+  const btnViewAlarmOrder = document.getElementById('btn-view-alarm-order');
+  const btnAdminSoundTest = document.getElementById('btn-admin-sound-test');
+  const soundPillText = document.getElementById('sound-pill-text');
+  const soundPillIcon = document.getElementById('sound-pill-icon');
+  const btnAdminAlarmToggle = document.getElementById('btn-admin-alarm-toggle');
+  const alarmToggleIcon = document.getElementById('alarm-toggle-icon');
+  const alarmToggleLabel = document.getElementById('alarm-toggle-label');
+
+  function updateAlarmToggleUI() {
+    const mode = getKitchenAlarmSoundMode();
+    const alarmToggleDesc = document.getElementById('alarm-toggle-desc');
+    const alarmToggleIconWrap = document.getElementById('alarm-toggle-icon-wrap');
+    if (alarmToggleIcon) {
+      if (mode === KITCHEN_ALARM_MODES.R2_CUSTOM) {
+        alarmToggleIcon.className = 'fa-solid fa-music';
+        if (btnAdminAlarmToggle) {
+          btnAdminAlarmToggle.title = 'Current Kitchen Alarm: Funk Criminal (Custom R2 Track) - Click to revert to Classic Chime';
+        }
+        if (alarmToggleLabel) alarmToggleLabel.textContent = 'Alarm: Funk Criminal';
+        if (alarmToggleDesc) alarmToggleDesc.textContent = 'Custom R2 audio (Click for Classic)';
+        if (alarmToggleIconWrap) {
+          alarmToggleIconWrap.className = 'adi-icon adi-purple';
+        }
+      } else {
+        alarmToggleIcon.className = 'fa-solid fa-bell';
+        if (btnAdminAlarmToggle) {
+          btnAdminAlarmToggle.title = 'Current Kitchen Alarm: Classic Chime - Click to switch to Funk Criminal (R2)';
+        }
+        if (alarmToggleLabel) alarmToggleLabel.textContent = 'Alarm: Classic Chime';
+        if (alarmToggleDesc) alarmToggleDesc.textContent = 'Classic chime (Click for Funk Criminal)';
+        if (alarmToggleIconWrap) {
+          alarmToggleIconWrap.className = 'adi-icon adi-amber';
+        }
+      }
+    }
+  }
+  const initialSettings = dataService.getSettings();
+  if (initialSettings && initialSettings.kitchenAlarmMode) {
+    setKitchenAlarmSoundMode(initialSettings.kitchenAlarmMode);
+  }
+  updateAlarmToggleUI();
+  try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setKitchenAlarmMode === 'function') {
+      window.AndroidNative.setKitchenAlarmMode(getKitchenAlarmSoundMode());
+    }
+  } catch {}
+
+  // Direct Dispatch Mode UI & Controls
+  const btnAdminDirectDispatchToggle = document.getElementById('btn-admin-direct-dispatch-toggle');
+  const directDispatchToggleLabel = document.getElementById('direct-dispatch-toggle-label');
+  const directDispatchToggleDesc = document.getElementById('direct-dispatch-toggle-desc');
+  const directDispatchIconWrap = document.getElementById('direct-dispatch-icon-wrap');
+  const toggleDirectDispatch = document.getElementById('toggle-direct-dispatch');
+  const dispatchModeBadge = document.getElementById('dispatch-mode-badge');
+  const summaryDispatchMode = document.getElementById('summary-dispatch-mode');
+  const summaryDispatchAlarm = document.getElementById('summary-dispatch-alarm');
+  const dispatchToggleStatusIcon = document.getElementById('dispatch-toggle-status-icon');
+  const dispatchToggleStatusLabel = document.getElementById('dispatch-toggle-status-label');
+  const formDispatchWorkflow = document.getElementById('form-dispatch-workflow');
+
+  function updateDirectDispatchUI() {
+    const isDirect = dataService.isDirectDispatchOnPrep ? dataService.isDirectDispatchOnPrep() : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
+    if (directDispatchToggleLabel) {
+      directDispatchToggleLabel.textContent = isDirect ? 'Direct Dispatch: ON' : 'Direct Dispatch: OFF';
+    }
+    if (directDispatchToggleDesc) {
+      directDispatchToggleDesc.textContent = isDirect ? 'Prep click marks Ready & alarms riders' : '2-Step: Prep -> Ready (Standard)';
+    }
+    if (directDispatchIconWrap) {
+      directDispatchIconWrap.className = isDirect ? 'adi-icon adi-emerald' : 'adi-icon adi-amber';
+    }
+    if (btnAdminDirectDispatchToggle) {
+      btnAdminDirectDispatchToggle.title = isDirect
+        ? 'Direct Dispatch is ON (Prep marks Ready & alarms riders) - Click to switch to 2-step'
+        : 'Direct Dispatch is OFF (2-Step Cooking -> Ready) - Click to enable Direct Dispatch';
+    }
+    if (toggleDirectDispatch) {
+      toggleDirectDispatch.checked = isDirect;
+    }
+    if (dispatchModeBadge) {
+      dispatchModeBadge.textContent = isDirect ? 'Direct Dispatch Active' : 'Two-Step Active';
+      dispatchModeBadge.className = isDirect ? 'count-pill offer-status-pill' : 'count-pill offer-status-pill paused';
+    }
+    if (summaryDispatchMode) {
+      summaryDispatchMode.textContent = isDirect ? 'Direct Ready to Dispatch' : 'Two-Stage (Preparing first)';
+    }
+    if (summaryDispatchAlarm) {
+      summaryDispatchAlarm.textContent = isDirect ? 'Auto on Prep Click' : 'Manual on Pack & Ready';
+    }
+    if (dispatchToggleStatusIcon) {
+      dispatchToggleStatusIcon.textContent = isDirect ? '⚡' : '⏳';
+    }
+    if (dispatchToggleStatusLabel) {
+      dispatchToggleStatusLabel.textContent = isDirect ? 'Enabled (Skip Preparing Step)' : 'Disabled (Standard 2-Step)';
+      dispatchToggleStatusLabel.style.color = isDirect ? 'var(--color-success, #16a34a)' : 'var(--color-text-muted, #64748b)';
+    }
+  }
+
+  updateDirectDispatchUI();
+
+  function updateReturnStockDailyUI() {
+    const isEnabled = dataService.isReturnStockEveryDay
+      ? dataService.isReturnStockEveryDay()
+      : Boolean(dataService.getSettings()?.returnStockEveryDay === true);
+    if (adminDailyRestockBar) {
+      adminDailyRestockBar.classList.toggle('is-enabled', isEnabled);
+    }
+    if (btnAdminReturnStockDaily) {
+      btnAdminReturnStockDaily.classList.toggle('is-enabled', isEnabled);
+      btnAdminReturnStockDaily.setAttribute('aria-checked', isEnabled ? 'true' : 'false');
+      btnAdminReturnStockDaily.title = isEnabled
+        ? 'Return Stock Every Day is ON — Out-of-stock dishes return In Stock every day at 1:00 AM IST'
+        : 'Return Stock Every Day is OFF — Out-of-stock dishes stay off until manually marked In Stock';
+    }
+    if (adminReturnStockPill) {
+      adminReturnStockPill.textContent = isEnabled ? 'ON' : 'OFF';
+    }
+    if (adminReturnStockSub) {
+      adminReturnStockSub.textContent = isEnabled
+        ? 'ON — Any dish marked Out of Stock today automatically returns In Stock next day (1:00 AM IST)'
+        : 'OFF — Out-of-stock dishes stay off until you manually turn them back On';
+    }
+  }
+
+  updateReturnStockDailyUI();
+
+  // Delegated to notificationService with DynamicsCompressor and volume safeguards
+  function playKitchenChime() {
+    try {
+      playNotificationSound('kitchen_alarm');
+    } catch (err) {
+      console.warn('[KitchenAlarm] Chime error:', err);
+    }
+  }
+
+  // ========================================================
+  // PERSISTENT ALARM ACKNOWLEDGEMENT & DEDUPLICATION STORE
+  // ========================================================
+  const ACKNOWLEDGED_ALARMS_KEY = 'quickbite_acknowledged_alarms';
+
+  function getAcknowledgedAlarms() {
+    try {
+      const stored = JSON.parse(localStorage.getItem(ACKNOWLEDGED_ALARMS_KEY) || '[]');
+      const now = Date.now();
+      // Keep acknowledged records for 24 hours
+      const filtered = stored.filter(item => item && (now - Number(item.timestamp || 0) < 24 * 60 * 60 * 1000));
+      return new Map(filtered.map(item => [item.id, Number(item.timestamp || 0)]));
+    } catch {
+      return new Map();
+    }
+  }
+
+  function parseNativeAcknowledgedIds(rawInput) {
+    const collected = [];
+    const appendInput = (val) => {
+      if (!val) return;
+      if (Array.isArray(val)) {
+        val.forEach(item => {
+          if (item) collected.push(String(item).trim());
+        });
+      } else if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (!trimmed) return;
+        if (trimmed.startsWith('[')) {
+          try {
+            const parsed = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) {
+              parsed.forEach(item => {
+                if (item) collected.push(String(item).trim());
+              });
+            }
+          } catch {}
+        } else {
+          collected.push(trimmed);
+        }
+      }
+    };
+    appendInput(rawInput);
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.getAcknowledgedAlarmIds === 'function') {
+        appendInput(window.AndroidNative.getAcknowledgedAlarmIds());
+      }
+    } catch {}
+    return collected.filter(Boolean);
+  }
+
+  function markAlarmAcknowledged(orderIds, syncToNative = true) {
+    if (!orderIds) return;
+    const ids = Array.isArray(orderIds) ? orderIds : [orderIds];
+    const map = getAcknowledgedAlarms();
+    const now = Date.now();
+    ids.filter(Boolean).forEach(id => {
+      const clean = String(id).trim();
+      const bare = clean.replace(/^#/, '');
+      if (!bare) return;
+      map.set(clean, now);
+      map.set(bare, now);
+      map.set(`#${bare}`, now);
+      if (syncToNative) {
+        try {
+          if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.acknowledgeOrderAlarm === 'function') {
+            window.AndroidNative.acknowledgeOrderAlarm(clean);
+          }
+        } catch {}
+      }
+    });
+    try {
+      const list = Array.from(map.entries()).map(([id, timestamp]) => ({ id, timestamp }));
+      localStorage.setItem(ACKNOWLEDGED_ALARMS_KEY, JSON.stringify(list));
+    } catch {}
+  }
+
+  function syncNativeAcknowledgedKitchenAlarms(extraIds = null) {
+    const nativeIds = parseNativeAcknowledgedIds(extraIds);
+    if (nativeIds.length > 0) {
+      markAlarmAcknowledged(nativeIds, false);
+      const normSet = new Set(nativeIds.map(id => String(id).trim().replace(/^#/, '')));
+      ringingOrdersQueue = ringingOrdersQueue.filter(o => o && !normSet.has(String(o.id || '').trim().replace(/^#/, '')));
+    }
+    if (isKitchenAlarmRinging) {
+      let nativeStopped = false;
+      try {
+        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isAlarmRinging === 'function') {
+          nativeStopped = !window.AndroidNative.isAlarmRinging();
+        }
+      } catch {}
+      if (ringingOrdersQueue.length === 0 || nativeStopped) {
+        stopKitchenAlarm(false);
+      }
+    }
+    return nativeIds;
+  }
+
+  function isAlarmAcknowledged(orderId) {
+    if (!orderId) return false;
+    const clean = String(orderId).trim();
+    const bare = clean.replace(/^#/, '');
+    const map = getAcknowledgedAlarms();
+    if (map.has(clean) || map.has(bare) || map.has(`#${bare}`)) {
+      return true;
+    }
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isOrderAlarmAcknowledged === 'function') {
+        if (window.AndroidNative.isOrderAlarmAcknowledged(clean)) {
+          markAlarmAcknowledged([clean], false);
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  syncNativeAcknowledgedKitchenAlarms();
+
+  function startKitchenAlarm(order) {
+    if (soundTestTimeout) {
+      clearTimeout(soundTestTimeout);
+      soundTestTimeout = null;
+    }
+    if (!order || !order.id) return;
+    const cleanId = String(order.id).trim();
+
+    // CRITICAL: NEVER ring alarm for orders that are already cooking or delivered
+    if (order.status && order.status !== 'accepted' && order.status !== 'pending') {
+      return;
+    }
+    // CRITICAL: If alarm was already acknowledged/stopped on another device or locally, do not ring
+    if (isAlarmAcknowledged(cleanId) || order.alarmAcknowledged || order.alarmStoppedAt) {
+      return;
+    }
+    // CRITICAL: Reject stale orders (>15 mins old) from triggering loud sirens on reconnect/refresh
+    const orderAge = order.createdAt ? (Date.now() - parseTimestampMs(order.createdAt)) : 0;
+    if (orderAge > 15 * 60 * 1000) {
+      return;
+    }
+
+    const normIncomingId = String(order.id || '').trim().replace(/^#/, '');
+    if (!ringingOrdersQueue.some(o => o && String(o.id || '').trim().replace(/^#/, '') === normIncomingId)) {
+      ringingOrdersQueue.push(order);
+    }
+
+    isKitchenAlarmRinging = true;
+
+    // Update banner UI details (always display front of FIFO queue to match btnViewAlarmOrder)
+    const latestOrder = ringingOrdersQueue[0] || order || {};
+    if (alarmBannerOrderId) {
+      alarmBannerOrderId.dataset.orderId = latestOrder.id || '';
+      alarmBannerOrderId.textContent = latestOrder.id || '#TAJ-NEW';
+    }
+    syncAlarmBannerFields(latestOrder);
+
+    if (kitchenAlarmBanner) {
+      kitchenAlarmBanner.style.display = 'block';
+    }
+
+    document.body.classList.add('kitchen-alarm-ringing');
+
+    if (btnAdminSoundTest) {
+      btnAdminSoundTest.classList.add('sounding');
+    }
+    if (soundPillText) {
+      soundPillText.textContent = 'ALARM RINGING!';
+    }
+    if (soundPillIcon) {
+      soundPillIcon.className = 'fa-solid fa-bell fa-shake';
+    }
+
+    // Flash browser tab title via centralized notificationService
+    flashTabTitle(`🚨 NEW ORDER ${latestOrder.id || ''}!`);
+
+    // Setup global callback to kill chime interval when custom music starts
+    window._stopKitchenChimeFallback = () => {
+      if (kitchenAlarmInterval) {
+        clearInterval(kitchenAlarmInterval);
+        kitchenAlarmInterval = null;
+      }
+    };
+
+    const soundMode = getKitchenAlarmSoundMode();
+
+    // Trigger native Android background alarm loop if running inside Android APK
+    const hasAndroidNative = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+    let nativeAlarmActive = false;
+    if (hasAndroidNative && typeof window.AndroidNative.startAlarm === 'function') {
+      try {
+        window.AndroidNative.startAlarm();
+        nativeAlarmActive = typeof window.AndroidNative.isAlarmRinging === 'function'
+          ? Boolean(window.AndroidNative.isAlarmRinging())
+          : true;
+      } catch (e) {
+        console.warn('[Admin] Native startAlarm failed:', e);
+      }
+    }
+
+    // In native Android APK, OrderMonitorService handles the continuous native alarm loop
+    // (playing R.raw.kitchen_alarm Funk Criminal or Procedural POS Chime without web autoplay barriers).
+    // In standard Web/PWA browsers (or if native bridge failed to start ringing), run HTML5 Audio / WebAudio chime engine.
+    if (!hasAndroidNative) {
+      if (soundMode === KITCHEN_ALARM_MODES.CLASSIC_CHIME) {
+        stopKitchenAlarmAudio();
+        playKitchenChime();
+        if (kitchenAlarmInterval) clearInterval(kitchenAlarmInterval);
+        kitchenAlarmInterval = setInterval(() => {
+          if (isKitchenAlarmRinging) {
+            playKitchenChime();
+          } else {
+            clearInterval(kitchenAlarmInterval);
+            kitchenAlarmInterval = null;
+          }
+        }, 1600);
+      } else {
+        // In Custom R2 Music mode: ensure chime interval is completely dead
+        if (kitchenAlarmInterval) {
+          clearInterval(kitchenAlarmInterval);
+          kitchenAlarmInterval = null;
+        }
+
+        startKitchenAlarmAudio({
+          onFallback: () => {
+            // Only fall back to chime if custom music is paused/failed AND alarm is still ringing
+            const audio = getKitchenAlarmAudio();
+            if (isKitchenAlarmRinging && (!audio || audio.paused)) {
+              playKitchenChime();
+              if (kitchenAlarmInterval) clearInterval(kitchenAlarmInterval);
+              kitchenAlarmInterval = setInterval(() => {
+                if (isKitchenAlarmRinging) {
+                  playKitchenChime();
+                } else {
+                  clearInterval(kitchenAlarmInterval);
+                  kitchenAlarmInterval = null;
+                }
+              }, 1600);
+            }
+          }
+        });
+      }
+    } else if (!nativeAlarmActive) {
+      stopKitchenAlarmAudio();
+      playKitchenChime();
+      if (kitchenAlarmInterval) clearInterval(kitchenAlarmInterval);
+      kitchenAlarmInterval = setInterval(() => {
+        if (isKitchenAlarmRinging) {
+          playKitchenChime();
+        } else {
+          clearInterval(kitchenAlarmInterval);
+          kitchenAlarmInterval = null;
+        }
+      }, 1600);
+    }
+  }
+
+  function refreshActiveKitchenAlarmAudio() {
+    if (!isKitchenAlarmRinging) return;
+    const soundMode = getKitchenAlarmSoundMode();
+    const hasAndroidNative = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+
+    if (hasAndroidNative && typeof window.AndroidNative.startAlarm === 'function') {
+      try {
+        window.AndroidNative.startAlarm();
+      } catch (e) {
+        console.warn('[Admin] Native startAlarm refresh failed:', e);
+      }
+      return;
+    }
+
+    if (soundMode === KITCHEN_ALARM_MODES.CLASSIC_CHIME) {
+      stopKitchenAlarmAudio();
+      playKitchenChime();
+      if (kitchenAlarmInterval) clearInterval(kitchenAlarmInterval);
+      kitchenAlarmInterval = setInterval(() => {
+        if (isKitchenAlarmRinging) {
+          playKitchenChime();
+        } else {
+          clearInterval(kitchenAlarmInterval);
+          kitchenAlarmInterval = null;
+        }
+      }, 1600);
+    } else {
+      if (kitchenAlarmInterval) {
+        clearInterval(kitchenAlarmInterval);
+        kitchenAlarmInterval = null;
+      }
+      startKitchenAlarmAudio({
+        onFallback: () => {
+          const audio = getKitchenAlarmAudio();
+          if (isKitchenAlarmRinging && (!audio || audio.paused)) {
+            playKitchenChime();
+            if (kitchenAlarmInterval) clearInterval(kitchenAlarmInterval);
+            kitchenAlarmInterval = setInterval(() => {
+              if (isKitchenAlarmRinging) {
+                playKitchenChime();
+              } else {
+                clearInterval(kitchenAlarmInterval);
+                kitchenAlarmInterval = null;
+              }
+            }, 1600);
+          }
+        }
+      });
+    }
+  }
+
+  function stopKitchenAlarm(shouldBroadcast = true, extra = {}) {
+    // Individual order progression: Acknowledge only specific order(s) and keep ringing if others remain in queue
+    const partialIds = (extra && !extra.all)
+      ? (extra.orderId
+          ? [extra.orderId]
+          : (extra.partial && Array.isArray(extra.orderIds) && extra.orderIds.length > 0 ? extra.orderIds : null))
+      : null;
+
+    if (partialIds && partialIds.length > 0) {
+      const targetId = partialIds[0];
+      markAlarmAcknowledged(partialIds);
+      const normTargetId = String(targetId).replace(/^#/, '');
+      const normPartialSet = new Set(partialIds.map(id => String(id || '').trim().replace(/^#/, '')).filter(Boolean));
+      normPartialSet.add(normTargetId);
+      ringingOrdersQueue = ringingOrdersQueue.filter(o => o && !normPartialSet.has(String(o.id || '').trim().replace(/^#/, '')));
+
+      if (ringingOrdersQueue.length > 0) {
+        const nextOrder = ringingOrdersQueue[0];
+        if (alarmBannerOrderId) alarmBannerOrderId.textContent = nextOrder.id;
+        if (alarmBannerOrderId && nextOrder) alarmBannerOrderId.dataset.orderId = nextOrder.id;
+        syncAlarmBannerFields(nextOrder);
+        if (shouldBroadcast && typeof dataService !== 'undefined' && dataService.broadcastStopAlarm) {
+          try {
+            dataService.broadcastStopAlarm({
+              orderId: targetId,
+              orderIds: partialIds,
+              partial: true,
+              timestamp: Date.now(),
+              sourceDevice: 'admin_portal'
+            });
+          } catch {}
+        }
+        return; // Retain alarm loop active for remaining orders
+      }
+    }
+
+    const wasRinging = isKitchenAlarmRinging || ringingOrdersQueue.length > 0;
+    const orderIds = ringingOrdersQueue.map(o => o?.id).filter(Boolean);
+    if (extra && extra.orderId && !orderIds.includes(extra.orderId)) {
+      orderIds.push(extra.orderId);
+    }
+    if (extra && Array.isArray(extra.orderIds)) {
+      extra.orderIds.forEach(id => {
+        if (id && !orderIds.includes(id)) orderIds.push(id);
+      });
+    }
+    const nativeAckIds = parseNativeAcknowledgedIds(extra?.nativeOrderIds);
+    nativeAckIds.forEach(id => {
+      if (id && !orderIds.includes(id)) orderIds.push(id);
+    });
+    if (orderIds.length === 0) {
+      const allOrders = dataService.getOrders();
+      allOrders.filter(o => ((o.status || 'accepted') === 'accepted' || o.status === 'pending')).forEach(o => {
+        if (o && o.id && !orderIds.includes(o.id)) orderIds.push(o.id);
+      });
+    }
+
+    // Persist to acknowledged alarms set so no future reload or sync can replay
+    markAlarmAcknowledged(orderIds);
+
+    stopKitchenAlarmAudio();
+    isKitchenAlarmRinging = false;
+    if (kitchenAlarmInterval) {
+      clearInterval(kitchenAlarmInterval);
+      kitchenAlarmInterval = null;
+    }
+
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+        window.AndroidNative.stopAlarm();
+      }
+    } catch {}
+
+    stopFlashingTabTitle();
+    ringingOrdersQueue = [];
+
+    if (kitchenAlarmBanner) {
+      kitchenAlarmBanner.style.display = 'none';
+    }
+
+    document.body.classList.remove('kitchen-alarm-ringing');
+
+    if (btnAdminSoundTest) {
+      btnAdminSoundTest.classList.remove('sounding');
+    }
+    if (soundPillText) {
+      soundPillText.textContent = 'Test Kitchen Alarm';
+    }
+    if (soundPillIcon) {
+      soundPillIcon.className = 'fa-solid fa-volume-high';
+    }
+
+    if (shouldBroadcast) {
+      // Broadcast to all other devices & tabs over Supabase Realtime WebSocket and BroadcastChannel
+      try {
+        if (typeof dataService !== 'undefined' && dataService.broadcastStopAlarm) {
+          dataService.broadcastStopAlarm({
+            orderIds,
+            timestamp: Date.now(),
+            sourceDevice: 'admin_portal'
+          });
+        }
+      } catch (err) {
+        console.warn('[KitchenAlarm] Broadcast stop failed:', err);
+      }
+      showToast('🛑 Kitchen alarm stopped. Synced to all devices!', 'info');
+    } else {
+      if (wasRinging) {
+        showToast('🛑 Kitchen alarm silenced (acknowledged from another device).', 'info');
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__syncNativeAcknowledgedAlarms = function (nativeIds) {
+      syncNativeAcknowledgedKitchenAlarms(nativeIds);
+    };
+    window.__stopKitchenAlarmFromNative = function () {
+      syncNativeAcknowledgedKitchenAlarms(arguments[0]);
+      stopKitchenAlarm(true);
+    };
+  }
+
+  // Stop Alarm Button Event Listener
+  if (btnStopAlarm) {
+    btnStopAlarm.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stopKitchenAlarm(true);
+    });
+  }
+
+  // View Order Button Event Listener
+  if (btnViewAlarmOrder) {
+    btnViewAlarmOrder.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const displayedId = alarmBannerOrderId ? alarmBannerOrderId.textContent.trim() : null;
+      const rawBannerId = alarmBannerOrderId ? (alarmBannerOrderId.dataset.orderId || displayedId) : null;
+      const normDisplayedId = (rawBannerId || displayedId) ? String(rawBannerId || displayedId).trim().replace(/^#/, '') : null;
+      const targetOrder = (normDisplayedId && ringingOrdersQueue.find(o => o && String(o.id || '').trim().replace(/^#/, '') === normDisplayedId)) || ringingOrdersQueue[0] || ringingOrdersQueue[ringingOrdersQueue.length - 1];
+      const targetId = targetOrder?.id || rawBannerId || displayedId;
+      stopKitchenAlarm(true, { orderId: targetId });
+      switchView('view-orders');
+      if (targetId) {
+        setTimeout(() => {
+          openOrderManageModal(targetId);
+        }, 120);
+      }
+    });
+  }
+
+  // Keyboard shortcut: Pressing Escape or Spacebar anywhere in Admin stops active alarm
+  window.addEventListener('keydown', (e) => {
+    if (isKitchenAlarmRinging && (e.key === 'Escape' || e.code === 'Space')) {
+      const activeEl = document.activeElement;
+      const isInput = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT');
+      if (!isInput) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        stopKitchenAlarm(true);
+      }
+    }
+  }, true);
+
+  let soundTestTimeout = null;
+
+  // Header sound test button
+  if (btnAdminSoundTest) {
+    btnAdminSoundTest.addEventListener('click', async () => {
+      if (isKitchenAlarmRinging) {
+        stopKitchenAlarm(true);
+      } else {
+        const ctx = getAudioContext();
+        if (ctx && ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        if (getSystemNotificationPermission() === 'default') {
+          await requestSystemNotificationPermission();
+        } else if (getSystemNotificationPermission() === 'denied') {
+          showToast('🔕 Notification alerts are blocked! Enable notifications in app settings so kitchen alarms work reliably.', 'warning');
+          if (typeof window !== 'undefined' && window.AndroidNative) {
+            await requestSystemNotificationPermission();
+          }
+        }
+
+        const mode = getKitchenAlarmSoundMode();
+        const hasAndroidNative = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+
+        if (hasAndroidNative && typeof window.AndroidNative.startAlarm === 'function') {
+          if (soundTestTimeout) {
+            clearTimeout(soundTestTimeout);
+            soundTestTimeout = null;
+            if (typeof window.AndroidNative.stopAlarm === 'function') {
+              window.AndroidNative.stopAlarm();
+            }
+            showToast('⏹️ Audio test stopped.', 'info');
+            return;
+          }
+          window.AndroidNative.startAlarm();
+          const modeName = mode === KITCHEN_ALARM_MODES.R2_CUSTOM ? 'Funk Criminal' : 'Classic Chime';
+          showToast(`🎵 Testing native ${modeName} alarm (5s)... Tap bell again to stop.`, 'success');
+          soundTestTimeout = setTimeout(() => {
+            if (!isKitchenAlarmRinging && typeof window.AndroidNative.stopAlarm === 'function') {
+              window.AndroidNative.stopAlarm();
+            }
+            soundTestTimeout = null;
+          }, 5000);
+        } else if (mode === KITCHEN_ALARM_MODES.R2_CUSTOM) {
+          if (soundTestTimeout) {
+            clearTimeout(soundTestTimeout);
+            soundTestTimeout = null;
+            stopKitchenAlarmAudio();
+            showToast('⏹️ Audio test stopped.', 'info');
+            return;
+          }
+          if (kitchenAlarmInterval) {
+            clearInterval(kitchenAlarmInterval);
+            kitchenAlarmInterval = null;
+          }
+          await startKitchenAlarmAudio();
+          showToast('🎵 Testing Funk Criminal alarm (5s)... Tap bell again to stop.', 'success');
+          soundTestTimeout = setTimeout(() => {
+            if (!isKitchenAlarmRinging) {
+              stopKitchenAlarmAudio();
+            }
+            soundTestTimeout = null;
+          }, 5000);
+        } else {
+          stopKitchenAlarmAudio();
+          playNotificationSound('new_order');
+          showToast('🔊 Classic kitchen order chime tested! Volume & notifications active.', 'success');
+        }
+
+        sendSystemNotification({
+          title: '🍗 Kitchen Alert System Active',
+          body: 'SMM Taj Imperia Admin Portal is connected and ready for live orders.',
+          tag: 'admin-test-alert',
+          soundType: 'silent'
+        });
+      }
+    });
+  }
+
+  // Header alarm sound mode toggle (Custom R2 vs Classic Chime)
+  if (btnAdminAlarmToggle) {
+    btnAdminAlarmToggle.addEventListener('click', async () => {
+      if (soundTestTimeout) {
+        clearTimeout(soundTestTimeout);
+        soundTestTimeout = null;
+        stopKitchenAlarmAudio();
+        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+          window.AndroidNative.stopAlarm();
+        }
+      }
+      const newMode = toggleKitchenAlarmSoundMode();
+      updateAlarmToggleUI();
+      refreshActiveKitchenAlarmAudio();
+      if (newMode === KITCHEN_ALARM_MODES.R2_CUSTOM) {
+        showToast('🎵 Kitchen Alarm set to: Funk Criminal (Custom R2 Track)', 'success');
+      } else {
+        stopKitchenAlarmAudio();
+        showToast('🔔 Kitchen Alarm reverted to: Classic POS Chime', 'info');
+      }
+
+      const prevMode = (newMode === KITCHEN_ALARM_MODES.R2_CUSTOM) ? KITCHEN_ALARM_MODES.CLASSIC_CHIME : KITCHEN_ALARM_MODES.R2_CUSTOM;
+      const curSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.saveSettings({
+          ...curSettings,
+          kitchenAlarmMode: newMode
+        });
+        assertCloudSettingsSynced(res);
+      } catch (err) {
+        console.warn('[Admin] Failed to persist kitchenAlarmMode to cloud settings:', err);
+        const rollbackSettings = { ...curSettings, kitchenAlarmMode: curSettings.kitchenAlarmMode || prevMode };
+        dataService.settingsCache = rollbackSettings;
+        localStorage.setItem('quickbite_settings', JSON.stringify(rollbackSettings));
+        setKitchenAlarmSoundMode(curSettings.kitchenAlarmMode || prevMode);
+        updateAlarmToggleUI();
+        refreshActiveKitchenAlarmAudio();
+        showToast(`⚠️ Could not save alarm mode to cloud: ${err?.message || 'Check connection'}`, 'error');
+      }
+    });
+  }
+
+  // Direct Dispatch Mode Toggle Controller
+  let isSavingDirectDispatch = false;
+  async function toggleDirectDispatchMode(forcedVal = null) {
+    if (isSavingDirectDispatch) return;
+    const current = dataService.isDirectDispatchOnPrep ? dataService.isDirectDispatchOnPrep() : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
+    const newVal = (forcedVal !== null) ? Boolean(forcedVal) : !current;
+    if (forcedVal !== null && newVal === current) {
+      updateDirectDispatchUI();
+      return;
+    }
+
+    isSavingDirectDispatch = true;
+    const prevSettings = { ...(dataService.getSettings() || {}) };
+    const prevDirectFlag = dataService._directDispatchOnPrep;
+    const curSettings = { ...prevSettings, directDispatchOnPrep: newVal };
+    dataService.settingsCache = curSettings;
+    if (typeof dataService.setDirectDispatchOnPrep === 'function') {
+      dataService._directDispatchOnPrep = newVal;
+    }
+    localStorage.setItem('quickbite_settings', JSON.stringify(curSettings));
+
+    updateDirectDispatchUI();
+    renderOrders(); // Re-render order cards so button actions (Start Preparing vs Ready to Dispatch) update immediately
+
+    try {
+      const res = await dataService.saveSettings(curSettings);
+      assertCloudSettingsSynced(res);
+      if (newVal) {
+        showToast('⚡ Direct Dispatch Enabled: Prep click marks orders Ready & alarms riders immediately!', 'success');
+      } else {
+        showToast('⏳ Two-Step Mode Enabled: Orders will move to Preparing first before Ready.', 'info');
+      }
+    } catch (err) {
+      console.warn('[Admin] Failed to persist directDispatchOnPrep to cloud settings:', err);
+      dataService.settingsCache = prevSettings;
+      dataService._directDispatchOnPrep = prevDirectFlag !== undefined ? prevDirectFlag : Boolean(prevSettings.directDispatchOnPrep === true);
+      try {
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+      } catch (_) {}
+      updateDirectDispatchUI();
+      renderOrders();
+      showToast(`⚠️ Could not sync Direct Dispatch Mode to cloud: ${err?.message || 'Check connection'}`, 'error');
+    } finally {
+      isSavingDirectDispatch = false;
+    }
+  }
+
+  if (btnAdminDirectDispatchToggle) {
+    btnAdminDirectDispatchToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDirectDispatchMode();
+    });
+  }
+
+  // Daily Auto-Restock Toggle Controller
+  let isSavingReturnStockDaily = false;
+  async function toggleReturnStockEveryDay(forcedVal = null) {
+    if (isSavingReturnStockDaily) return;
+    const current = dataService.isReturnStockEveryDay
+      ? dataService.isReturnStockEveryDay()
+      : Boolean(dataService.getSettings()?.returnStockEveryDay === true);
+    const newVal = (forcedVal !== null) ? Boolean(forcedVal) : !current;
+    if (forcedVal !== null && newVal === current) {
+      updateReturnStockDailyUI();
+      return;
+    }
+
+    isSavingReturnStockDaily = true;
+    if (btnAdminReturnStockDaily) btnAdminReturnStockDaily.disabled = true;
+    const prevSettings = { ...(dataService.getSettings() || {}) };
+
+    try {
+      const savePromise = typeof dataService.setReturnStockEveryDay === 'function'
+        ? dataService.setReturnStockEveryDay(newVal)
+        : dataService.saveSettings({ ...prevSettings, returnStockEveryDay: newVal });
+
+      updateReturnStockDailyUI();
+      renderCategories();
+      if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
+      if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+
+      const res = await savePromise;
+      assertCloudSettingsSynced(res);
+      showToast(
+        newVal
+          ? '🔄 Return Stock Every Day ON: Out-of-stock items will automatically return In Stock tomorrow (1:00 AM IST).'
+          : '⏸️ Return Stock Every Day OFF: Out-of-stock items will stay off until turned back In Stock.',
+        newVal ? 'success' : 'info'
+      );
+    } catch (err) {
+      console.warn('[Admin] Failed to persist returnStockEveryDay to cloud settings:', err);
+      dataService.settingsCache = prevSettings;
+      try {
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+      } catch (_) {}
+      if (typeof dataService.refreshDishesEffectiveStock === 'function') {
+        dataService.refreshDishesEffectiveStock(prevSettings);
+      }
+      updateReturnStockDailyUI();
+      renderCategories();
+      if (typeof renderGlobalDishes === 'function') renderGlobalDishes();
+      if (typeof renderCategoryDishes === 'function') renderCategoryDishes();
+      showToast(`⚠️ Could not save Return Stock Every Day setting: ${err?.message || 'Check connection'}`, 'error');
+    } finally {
+      isSavingReturnStockDaily = false;
+      if (btnAdminReturnStockDaily) btnAdminReturnStockDaily.disabled = false;
+    }
+  }
+
+  if (btnAdminReturnStockDaily) {
+    btnAdminReturnStockDaily.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleReturnStockEveryDay();
+    });
+  }
+
+  if (toggleDirectDispatch) {
+    toggleDirectDispatch.addEventListener('change', () => {
+      toggleDirectDispatchMode(toggleDirectDispatch.checked);
+    });
+  }
+
+  if (formDispatchWorkflow) {
+    formDispatchWorkflow.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const isChecked = toggleDirectDispatch ? toggleDirectDispatch.checked : true;
+      toggleDirectDispatchMode(isChecked);
+      document.querySelector('.btn-close-hours-panel[data-target="hours-card-dispatch"]')?.click();
+    });
+  }
+
+  // Unlock audio on any user gesture across the admin portal (persists across gestures for iPad/tablet longevity)
+  const unlockAudioOnGesture = () => {
+    const ctx = getAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const audio = getKitchenAlarmAudio();
+    if (audio) {
+      if (isKitchenAlarmRinging && getKitchenAlarmSoundMode() === KITCHEN_ALARM_MODES.R2_CUSTOM) {
+        if (kitchenAlarmInterval) {
+          clearInterval(kitchenAlarmInterval);
+          kitchenAlarmInterval = null;
+        }
+        if (audio.paused) {
+          audio.play().catch(() => {});
+        }
+      }
+    }
+  };
+  window.addEventListener('pointerdown', unlockAudioOnGesture, { passive: true });
+  window.addEventListener('keydown', unlockAudioOnGesture, { passive: true });
+  window.addEventListener('touchstart', unlockAudioOnGesture, { passive: true });
+  window.addEventListener('touchend', unlockAudioOnGesture, { passive: true });
+  window.addEventListener('click', unlockAudioOnGesture, { passive: true });
+
+  // Known order IDs set initialized at startup (only pre-seed unacknowledged fresh orders if session is already active, or pre-seed non-ringable orders)
+  const knownOrderIds = new Set();
+  const existingOrders = dataService.getOrders();
+  if (Array.isArray(existingOrders)) {
+    const nowInit = Date.now();
+    existingOrders.forEach(o => {
+      if (!o || !o.id) return;
+      const isFreshUnack = ((o.status || 'accepted') === 'accepted' || o.status === 'pending') &&
+        !o.alarmAcknowledged &&
+        !o.alarmStoppedAt &&
+        !isAlarmAcknowledged(o.id) &&
+        (!o.createdAt || (nowInit - parseTimestampMs(o.createdAt) < 15 * 60 * 1000));
+      if (!isFreshUnack || isStaffSessionActive('admin') || isStaffSessionActive('owner')) {
+        knownOrderIds.add(o.id);
+      }
+    });
+  }
+
+  const recentAlertedOrderIds = new Map();
+
+  function handleIncomingOrderAlert(orderData) {
+    if (!orderData || !orderData.id) return;
+    const cleanId = String(orderData.id).trim();
+    const now = Date.now();
+
+    // 1. Only ring alarm and push notifications if admin or owner session is actively unlocked!
+    // Do NOT add fresh unacknowledged orders to knownOrderIds while locked so they ring upon PIN unlock.
+    // Native APK Exception: In the dedicated Kitchen Android APK (window.AndroidNative), allow alarm alerting
+    // even while locked so the counter tablet never sits in a foreground dead zone without alarming!
+    if (!isStaffSessionActive('admin') && !isStaffSessionActive('owner')) {
+      const isNativeApk = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+      if (!isNativeApk) {
+        renderOrders();
+        updateOrderBadges();
+        return;
+      }
+    }
+
+    knownOrderIds.add(orderData.id);
+    knownOrderIds.add(cleanId);
+
+    // 2. Deduplicate rapid duplicate events across storage, customEvent, and BroadcastChannel
+    const lastAlerted = recentAlertedOrderIds.get(cleanId) || 0;
+    if (now - lastAlerted < 5000) {
+      return;
+    }
+    recentAlertedOrderIds.set(cleanId, now);
+
+    // 3. Reject stale orders (>15 mins old) from ringing kitchen siren on reconnect/refresh
+    const orderAge = orderData.createdAt ? (now - parseTimestampMs(orderData.createdAt)) : 0;
+    if (orderAge > 15 * 60 * 1000) {
+      renderOrders();
+      updateOrderBadges();
+      return;
+    }
+
+    // 4. CRITICAL: NEVER ring alarm or notify as a new order if it was already cooking or delivered elsewhere!
+    if (orderData.status && orderData.status !== 'accepted' && orderData.status !== 'pending') {
+      return;
+    }
+
+    // 5. CRITICAL: If alarm was already acknowledged/stopped locally or remotely, do not ring!
+    if (isAlarmAcknowledged(cleanId) || orderData.alarmAcknowledged || orderData.alarmStoppedAt) {
+      renderOrders();
+      updateOrderBadges();
+      return;
+    }
+
+    // 5b. Silence Main Kitchen on outside-only orders (Outside Corner tablet handles its own siren)
+    if (!isMainKitchenOrderVisible(orderData)) {
+      renderOrders();
+      updateOrderBadges();
+      return;
+    }
+
+    startKitchenAlarm(orderData);
+
+    // Desktop Push Notification
+    const dispId = formatDisplayOrderId(orderData.id, orderData.pickupCode);
+    sendSystemNotification({
+      title: `🚨 SMM Taj Imperia Kitchen: New Order ${dispId}!`,
+      body: `${orderData.customerName || 'Customer'} • ${orderData.itemsSummary || 'Food order'} (Total: ${orderData.total || ''})`,
+      tag: `admin-order-${orderData.id}`,
+      soundType: getKitchenAlarmSoundMode() === KITCHEN_ALARM_MODES.R2_CUSTOM ? 'custom_r2' : 'kitchen_alarm',
+      data: { orderId: orderData.id, url: '/admin.html' },
+      onClick: () => {
+        switchView('view-orders');
+      }
+    });
+    flashTabTitle(`🚨 NEW ORDER ${dispId}!`);
+    showToast(`🔔 New incoming order ${dispId} received! (${orderData.customerName || 'Guest'} - ${orderData.total || ''})`, 'success');
+
+    renderOrders();
+    updateOrderBadges();
+  }
+
+  const ADMIN_ALERTED_STATUSES_KEY = 'quickbite_admin_alerted_statuses';
+
+  function getAdminAlertedMap() {
+    try {
+      const raw = localStorage.getItem(ADMIN_ALERTED_STATUSES_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function markAdminAlerted(orderId, status) {
+    if (!orderId || !status) return;
+    try {
+      const map = getAdminAlertedMap();
+      map[`${orderId}_${status}`] = Date.now();
+      const now = Date.now();
+      const entries = Object.entries(map).filter(([, ts]) => now - Number(ts || 0) < 7 * 24 * 60 * 60 * 1000);
+      localStorage.setItem(ADMIN_ALERTED_STATUSES_KEY, JSON.stringify(Object.fromEntries(entries.slice(-200))));
+    } catch {}
+  }
+
+  function hasAdminBeenAlerted(orderId, status) {
+    if (!orderId || !status) return false;
+    try {
+      const map = getAdminAlertedMap();
+      return Boolean(map[`${orderId}_${status}`]);
+    } catch {
+      return false;
+    }
+  }
+
+  // Pre-seed any existing completed orders as alerted on admin startup
+  try {
+    const initOrders = dataService.getOrders();
+    if (Array.isArray(initOrders)) {
+      initOrders.forEach(o => {
+        if (o && o.id && (o.status === 'delivered' || o.status === 'cancelled' || o.status === 'undelivered')) {
+          markAdminAlerted(o.id, o.status);
+        }
+      });
+    }
+  } catch {}
+
+  const recentAdminStatusSyncs = new Map();
+
+  function handleAdminOrderStatusSync(payload) {
+    if (!payload) return;
+
+    const orderId = payload.orderId || payload.order?.id;
+    const status = payload.status || payload.order?.status;
+    if (!orderId || !status) return;
+
+    const normOrderId = String(orderId).replace(/^#/, '');
+
+    // Deduplicate identical status transitions across channels within 3 seconds
+    const syncKey = `${normOrderId}:${status}`;
+    const now = Date.now();
+    const lastSync = recentAdminStatusSyncs.get(syncKey) || 0;
+    if (now - lastSync < 3000) {
+      return;
+    }
+    recentAdminStatusSyncs.set(syncKey, now);
+
+    const allOrders = dataService.getOrders();
+    const order = payload.order || allOrders.find(o => String(o.id || '').replace(/^#/, '') === normOrderId);
+    if (order && !isMainKitchenOrderVisible(order)) return;
+    const customer = order?.customerName || payload.customerName || 'Customer';
+
+    // If order was in the ringing queue but has now been moved to cooking or beyond, dismiss it
+    if (status !== 'accepted' && status !== 'pending') {
+      const ringIdx = ringingOrdersQueue.findIndex(o => o && String(o.id || '').replace(/^#/, '') === normOrderId);
+      if (ringIdx !== -1) {
+        ringingOrdersQueue.splice(ringIdx, 1);
+        if (ringingOrdersQueue.length === 0 && isKitchenAlarmRinging) {
+          stopKitchenAlarm(false);
+        } else if (ringingOrdersQueue.length > 0 && isKitchenAlarmRinging) {
+          const nextOrder = ringingOrdersQueue[0];
+          if (alarmBannerOrderId) alarmBannerOrderId.textContent = nextOrder.id;
+          if (alarmBannerOrderId && nextOrder) alarmBannerOrderId.dataset.orderId = nextOrder.id;
+          syncAlarmBannerFields(nextOrder);
+        }
+      }
+    }
+
+    // If order manage modal is open for this order, update modal live
+    if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && orderEditId && String(orderEditId.value || '').replace(/^#/, '') === normOrderId && order) {
+      updateModalStatusUI(order);
+    }
+
+    // Prevent alerting admin about actions admin themselves performed in this panel
+    if (payload.source === 'admin') {
+      renderOrders();
+      updateOrderBadges();
+      return;
+    }
+
+    // 1. Stale Order Age Guard: If order is older than 20 minutes and status is delivered or cancelled,
+    // NEVER alert it to the admin tab on reconnect, refresh, or tab restore!
+    const orderAgeMs = order?.createdAt ? (Date.now() - parseTimestampMs(order.createdAt)) : 0;
+    if ((status === 'delivered' || status === 'cancelled' || status === 'undelivered') && orderAgeMs > 20 * 60 * 1000) {
+      markAdminAlerted(orderId, status);
+      renderOrders();
+      updateOrderBadges();
+      return;
+    }
+
+    // 2. Status Transition Guard: If previous status matches current status, no new transition occurred
+    if (payload.prevStatus && payload.prevStatus === status) {
+      return;
+    }
+
+    // 3. Persistent Deduplication Guard: Check if admin was ALREADY alerted for this status
+    if (hasAdminBeenAlerted(orderId, status)) {
+      renderOrders();
+      updateOrderBadges();
+      return;
+    }
+
+    // Mark as alerted in persistent localStorage BEFORE triggering UI alert
+    markAdminAlerted(orderId, status);
+    const dispId = formatDisplayOrderId(orderId);
+
+    if (status === 'on_the_way') {
+      playNotificationSound('on_the_way');
+      showToast(`🛵 Rider Dispatched: Order ${dispId} is out for delivery! (${customer})`, 'info');
+      sendSystemNotification({
+        title: `🛵 Order ${dispId} Out for Delivery!`,
+        body: `Rider has picked up order for ${customer}. En route now.`,
+        tag: `admin-dispatched-${orderId}`
+      });
+      flashTabTitle(`🛵 DISPATCHED: ${dispId}`);
+    } else if (status === 'delivered') {
+      playNotificationSound('delivered');
+      showToast(`🎉 Order ${dispId} marked DELIVERED by Rider! (${customer})`, 'success');
+      sendSystemNotification({
+        title: `🎉 Order ${dispId} Delivered!`,
+        body: `Order for ${customer} has been delivered successfully.`,
+        tag: `admin-delivered-${orderId}`
+      });
+      flashTabTitle(`🎉 DELIVERED: ${dispId}`);
+    } else if (status === 'undelivered') {
+      playNotificationSound('cancelled');
+      const undelivReason = String(payload.order?.undeliveredReason || payload.order?.cancellationReason || payload.undeliveredReason || payload.cancellationReason || '').trim();
+      const shortCause = undelivReason.toLowerCase().includes('refused') ? 'Customer refused parcel' : 'Customer unreachable';
+      showToast(`⚠️ Order ${dispId} marked UNDELIVERED by Rider: ${shortCause}. Returning to kitchen.`, 'error');
+      sendSystemNotification({
+        title: `⚠️ Order ${dispId} Returning to Kitchen!`,
+        body: `${shortCause} at doorstep. Rider returning parcel to counter.`,
+        tag: `admin-undelivered-${orderId}`
+      });
+      flashTabTitle(`⚠️ UNDELIVERED: ${dispId}`);
+    } else if (status === 'cancelled') {
+      playNotificationSound('cancelled');
+      const actorLabel = payload.source === 'customer' || payload.actor === 'customer' ? 'Customer' : 'Staff';
+      showToast(`❌ Order ${orderId} was CANCELLED by ${actorLabel}! (${customer})`, 'error');
+      sendSystemNotification({
+        title: `❌ Order ${dispId} Cancelled!`,
+        body: `Order for ${customer} has been cancelled. Do not prepare.`,
+        tag: `admin-cancelled-${orderId}`
+      });
+      flashTabTitle(`❌ CANCELLED: ${dispId}`);
+    }
+
+    renderOrders();
+    updateOrderBadges();
+  }
+
+  function scanAndDetectNewOrders() {
+    const normalizeId = (id) => String(id || '').trim().replace(/^#/, '');
+    const latestList = dataService.getOrders();
+
+    // 1. Prune ringingOrdersQueue if any order moved past accepted/pending, was acknowledged, or was removed
+    if (ringingOrdersQueue.length > 0) {
+      let queueChanged = false;
+      for (let i = ringingOrdersQueue.length - 1; i >= 0; i--) {
+        const queued = ringingOrdersQueue[i];
+        const qNorm = normalizeId(queued?.id);
+        const liveOrd = latestList.find(o => o && normalizeId(o.id) === qNorm);
+        const liveStatus = liveOrd?.status || 'accepted';
+        if (
+          !liveOrd ||
+          (liveStatus !== 'accepted' && liveStatus !== 'pending') ||
+          liveOrd.alarmAcknowledged ||
+          liveOrd.alarmStoppedAt ||
+          isAlarmAcknowledged(liveOrd.id)
+        ) {
+          ringingOrdersQueue.splice(i, 1);
+          queueChanged = true;
+        }
+      }
+      if (ringingOrdersQueue.length === 0 && isKitchenAlarmRinging) {
+        stopKitchenAlarm(false);
+      } else if (queueChanged && ringingOrdersQueue.length > 0 && isKitchenAlarmRinging) {
+        const nextOrder = ringingOrdersQueue[0];
+        if (alarmBannerOrderId) alarmBannerOrderId.textContent = nextOrder.id;
+        if (alarmBannerOrderId && nextOrder) alarmBannerOrderId.dataset.orderId = nextOrder.id;
+        syncAlarmBannerFields(nextOrder);
+      }
+    }
+
+    const isNativeApk = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+    const sessionUnlocked = isStaffSessionActive('admin') || isStaffSessionActive('owner') || isNativeApk;
+    const newArrivals = latestList.filter(o => o && o.id && !knownOrderIds.has(o.id) && !knownOrderIds.has(String(o.id).trim()));
+    if (newArrivals.length > 0) {
+      const now = Date.now();
+      newArrivals.forEach(o => {
+        const isFreshActive = ((o.status || 'accepted') === 'accepted' || o.status === 'pending') &&
+          !o.alarmAcknowledged &&
+          !o.alarmStoppedAt &&
+          !isAlarmAcknowledged(o.id) &&
+          (!o.createdAt || (now - parseTimestampMs(o.createdAt) < 15 * 60 * 1000));
+        if (sessionUnlocked || !isFreshActive) {
+          knownOrderIds.add(o.id);
+          knownOrderIds.add(String(o.id).trim());
+        }
+      });
+
+      // Trigger kitchen alarm for newly arrived orders that are NOT yet acknowledged and < 15 mins old
+      const freshAcceptedList = newArrivals.filter(o =>
+        isMainKitchenOrderVisible(o) &&
+        ((o.status || 'accepted') === 'accepted' || o.status === 'pending') &&
+        !o.alarmAcknowledged &&
+        !o.alarmStoppedAt &&
+        !isAlarmAcknowledged(o.id) &&
+        (!o.createdAt || (now - parseTimestampMs(o.createdAt) < 15 * 60 * 1000))
+      );
+      if (freshAcceptedList.length > 0 && sessionUnlocked) {
+        freshAcceptedList.forEach(freshAccepted => {
+          const normId = String(freshAccepted.id).trim();
+          const lastAlert = recentAlertedOrderIds.get(normId) || 0;
+          if (sessionUnlocked && (now - lastAlert >= 5000)) {
+            recentAlertedOrderIds.set(normId, now);
+            startKitchenAlarm(freshAccepted);
+
+            const freshDispId = formatDisplayOrderId(freshAccepted.id, freshAccepted.pickupCode);
+            sendSystemNotification({
+              title: `🚨 SMM Taj Imperia Kitchen: New Order ${freshDispId}! `,
+              body: `${freshAccepted.customerName || 'Customer'} • ${freshAccepted.itemsSummary || 'Food order'} (Total: ${freshAccepted.total || ''})`,
+              tag: `admin-order-${freshAccepted.id}`,
+              soundType: getKitchenAlarmSoundMode() === KITCHEN_ALARM_MODES.R2_CUSTOM ? 'custom_r2' : 'kitchen_alarm'
+            });
+            flashTabTitle(`🚨 NEW ORDER ${freshDispId}!`);
+          }
+        });
+      }
+
+      renderOrders();
+      updateOrderBadges();
+    }
+  }
+
+  // Simulated Test Order Generator (Simulates customer order placement with full alarm)
+  async function generateTestOrder() {
+    const dishes = dataService.getDishes();
+    const availableDishes = dishes.filter(d => d.inStock !== false);
+    const list = availableDishes.length > 0 ? availableDishes : dishes;
+    const randomDish1 = list[Math.floor(Math.random() * list.length)] || { name: 'Signature Double Burger', price: 12.99 };
+    const randomDish2 = list[Math.floor(Math.random() * list.length)] || { name: 'Crispy Golden Fries', price: 5.99 };
+
+    const total = randomDish1.price + randomDish2.price;
+    const randomNum = Math.floor(1000 + Math.random() * 9000);
+    const newOrderId = `#TAJ-${randomNum}`;
+
+    const names = ['Liam Walker', 'Olivia Diaz', 'Noah Bennett', 'Emma Watson', 'James Anderson'];
+    const addresses = ['712 Hilltop St, Unit 4', '180 Ocean Ave', '95 Cedar Blvd', '302 Pine St, Apt 2B'];
+
+    const newOrder = {
+      id: newOrderId,
+      createdAt: Date.now(),
+      customerName: names[Math.floor(Math.random() * names.length)],
+      deliveryAddress: addresses[Math.floor(Math.random() * addresses.length)],
+      stepIndex: 0,
+      status: 'accepted',
+      statusLabel: 'Accepted',
+      eta: '25 - 35 Minutes',
+      isDemo: true,
+      bypassClosedCheck: true,
+      bypassGeofenceCheck: true,
+      itemsSummary: `1x ${randomDish1.name}, 1x ${randomDish2.name}`,
+      items: [
+        { name: randomDish1.name, quantity: 1, price: randomDish1.price },
+        { name: randomDish2.name, quantity: 1, price: randomDish2.price }
+      ],
+      total: `₹${Math.round(total)}`
+    };
+
+    knownOrderIds.add(newOrderId);
+    await dataService.addOrder(newOrder);
+    renderOrders();
+  }
+
+  if (btnCreateOrderDemo) btnCreateOrderDemo.addEventListener('click', generateTestOrder);
+  if (btnMockOrderHeader) btnMockOrderHeader.addEventListener('click', generateTestOrder);
+  if (btnEmptyMakeOrder) btnEmptyMakeOrder.addEventListener('click', generateTestOrder);
+
+  // Listen for storage events across tabs (Sync customer order placement with admin in real time)
+  window.addEventListener('storage', (e) => {
+    if (e.key === 'quickbite_alarm_stopped_sync' && e.newValue) {
+      try {
+        const payload = JSON.parse(e.newValue);
+        stopKitchenAlarm(false, payload);
+      } catch {
+        stopKitchenAlarm(false);
+      }
+    }
+    if (e.key === 'quickbite_latest_incoming_order' && e.newValue) {
+      try {
+        const orderData = JSON.parse(e.newValue);
+        handleIncomingOrderAlert(orderData);
+      } catch {}
+    }
+    if (e.key === 'quickbite_order_status_sync' && e.newValue) {
+      try {
+        const payload = JSON.parse(e.newValue);
+        handleAdminOrderStatusSync(payload);
+      } catch {}
+    }
+    if (e.key === 'quickbite_orders' || e.key === 'quickbite_orders_sync_ping') {
+      scanAndDetectNewOrders();
+      renderOrders();
+      updateOrderBadges();
+    }
+    if (e.key === 'quickbite_categories') {
+      renderCategories();
+    }
+    if (e.key === 'quickbite_dishes') {
+      renderDishes();
+    }
+    if (e.key === 'quickbite_settings' || e.key === 'quickbite_settings_sync') {
+      renderHoursAndRush();
+      renderOffers();
+      renderDeliveryOptions();
+      updateRushUI();
+      const st = dataService.getSettings();
+      if (st && st.kitchenAlarmMode) {
+        setKitchenAlarmSoundMode(st.kitchenAlarmMode);
+        updateAlarmToggleUI();
+        refreshActiveKitchenAlarmAudio();
+      }
+      updateDirectDispatchUI();
+      if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
+    }
+  });
+
+  // Custom event listener within same window
+  window.addEventListener('quickbite_data_changed', (e) => {
+    if (e.detail?.type === 'settings') {
+      const st = e.detail?.settings || dataService.getSettings();
+      if (st && st.kitchenAlarmMode) {
+        setKitchenAlarmSoundMode(st.kitchenAlarmMode);
+        updateAlarmToggleUI();
+        refreshActiveKitchenAlarmAudio();
+      }
+      updateDirectDispatchUI();
+      if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
+    }
+    if (e.detail?.type === 'kitchen_alarm') {
+      if (e.detail?.action === 'stop_alarm') {
+        stopKitchenAlarm(false, e.detail);
+      }
+    }
+    if (e.detail?.type === 'orders') {
+      if (e.detail?.action === 'new_order' && e.detail.order) {
+        handleIncomingOrderAlert(e.detail.order);
+      } else if (e.detail?.action === 'status_updated') {
+        handleAdminOrderStatusSync(e.detail);
+      } else {
+        scanAndDetectNewOrders();
+      }
+      renderOrders();
+      updateOrderBadges();
+    }
+    if (e.detail?.type === 'riders' || e.detail?.type === 'cash_settled' || e.detail?.type === 'rider_session' || e.detail?.type === 'rider_duty_updated') {
+      renderOrders();
+      renderAdminRidersFleet();
+    }
+    if (e.detail?.type === 'categories') renderCategories();
+    if (e.detail?.type === 'dishes') renderDishes();
+    if (e.detail?.type === 'corners' || e.detail?.type === 'corner_pricing') {
+      if (typeof populateCornerSelects === 'function') populateCornerSelects();
+      if (typeof renderCorners === 'function') renderCorners();
+    }
+    if (e.detail?.type === 'cod_blocks') {
+      renderOrders();
+      const openOrderId = orderEditId ? orderEditId.value : null;
+      if (modalOrderBackdrop && modalOrderBackdrop.classList.contains('open') && openOrderId) {
+        const norm = (v) => String(v || '').trim().replace(/^#/, '');
+        const openOrder = (dataService.getOrderById ? dataService.getOrderById(openOrderId) : null)
+          || dataService.getOrders().find(o => o && norm(o.id) === norm(openOrderId));
+        if (openOrder) updateModalCodActionsUI(openOrder);
+      }
+    }
+    if (e.detail?.type === 'settings') {
+      renderHoursAndRush();
+      renderOffers();
+      renderDeliveryOptions();
+      updateRushUI();
+    }
+    updateOrderBadges();
+  });
+
+// Cross-tab sync handled via DataService quickbite_data_changed event listener and storage triggers
+
+  // ========================================================
+  // 5. TOAST NOTIFICATION ENGINE (Clean FoodBliz Bottom Toast)
+  // ========================================================
+  const recentKitchenToasts = new Map();
+
+  function showToast(message, type = 'info', opts = {}) {
+    const rawMsg = String(message || '').trim();
+    if (!rawMsg) return null;
+
+    const now = Date.now();
+    const dedupeKey = `${type}:${rawMsg}`;
+    if (now - (recentKitchenToasts.get(dedupeKey) || 0) < 1500) {
+      return null;
+    }
+    recentKitchenToasts.set(dedupeKey, now);
+    setTimeout(() => recentKitchenToasts.delete(dedupeKey), 3000);
+
+    const container = opts.container || toastContainer || document.getElementById('toast-container');
+    if (!container) return null;
+
+    container.querySelectorAll('.kitchen-toast').forEach((existing) => existing.remove());
+
+    const toast = document.createElement('div');
+    toast.className = `kitchen-toast kitchen-toast-${type}`;
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'kitchen-toast-msg';
+    msgSpan.textContent = rawMsg;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'kitchen-toast-close';
+    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.textContent = '×';
+
+    toast.appendChild(msgSpan);
+    toast.appendChild(closeBtn);
+    container.appendChild(toast);
+
+    let dismissed = false;
+    let timer = null;
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimeout(timer);
+      toast.classList.remove('is-visible');
+      setTimeout(() => {
+        if (toast.parentNode) toast.remove();
+      }, 220);
+    };
+
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
+    });
+
+    requestAnimationFrame(() => {
+      toast.classList.add('is-visible');
+    });
+
+    const duration = typeof opts === 'number' ? opts : (opts?.duration || 3200);
+    timer = setTimeout(dismiss, duration);
+    toast.addEventListener('mouseenter', () => clearTimeout(timer));
+    toast.addEventListener('mouseleave', () => {
+      if (dismissed) return;
+      clearTimeout(timer);
+      timer = setTimeout(dismiss, 1600);
+    });
+
+    return toast;
+  }
+  window.showToast = showToast;
+
+  // ========================================================
+  // 6. STORE TIMINGS & KITCHEN RUSH CONTROL
+  // ========================================================
+  const adminStoreStatusPill = document.getElementById('admin-store-status-pill');
+  const headerStatusDot = document.getElementById('header-status-dot');
+  const headerStatusText = document.getElementById('header-status-text');
+  const adminLiveRushChip = document.getElementById('admin-live-rush-chip');
+  const rushStatusDot = document.getElementById('rush-status-dot');
+  const rushStatusChipText = document.getElementById('rush-status-chip-text');
+  const rushModeBadge = document.getElementById('rush-mode-badge');
+
+  // Rush Active Box elements
+  const rushActiveStateBox = document.getElementById('rush-active-state-box');
+  const rushActiveReason = document.getElementById('rush-active-reason');
+  const rushTimerMin = document.getElementById('rush-timer-min');
+  const rushTimerSec = document.getElementById('rush-timer-sec');
+  const btnExtendRush10 = document.getElementById('btn-extend-rush-10');
+  const btnResumeOrders = document.getElementById('btn-resume-orders');
+
+  // Rush Setter Box elements
+  const rushSetterBox = document.getElementById('rush-setter-box');
+  const rushSliderVal = document.getElementById('rush-slider-val');
+  const btnPauseTargetMins = document.getElementById('btn-pause-target-mins');
+  const rushRangeSlider = document.getElementById('rush-range-slider');
+  const rushPresetBtns = document.querySelectorAll('.rush-preset-btn');
+  const rushReasonInput = document.getElementById('rush-reason-input');
+  const btnTriggerRush = document.getElementById('btn-trigger-rush');
+
+  // Operating Hours Form
+  const formStoreHours = document.getElementById('form-store-hours');
+  const formKitchenPrep = document.getElementById('form-kitchen-prep');
+  const inputPrepMinMins = document.getElementById('input-prep-min-mins');
+  const inputPrepMaxMins = document.getElementById('input-prep-max-mins');
+  const kitchenPrepLivePreview = document.getElementById('kitchen-prep-live-preview');
+  const prepTimePresets = document.querySelectorAll('.btn-prep-preset');
+  const inputOpenTime = document.getElementById('input-open-time');
+  const inputCloseTime = document.getElementById('input-close-time');
+  const inputRestaurantPhone = document.getElementById('input-restaurant-phone');
+  const inputStatusNotice = document.getElementById('input-status-notice');
+  const inputStoreOpen = document.getElementById('input-store-open');
+  const inputStoreClosedReason = document.getElementById('input-store-closed-reason');
+  const groupStoreClosedReason = document.getElementById('group-store-closed-reason');
+  const storeOpenStatusIcon = document.getElementById('store-open-status-icon');
+  const storeOpenStatusLabel = document.getElementById('store-open-status-label');
+
+  // Auto-sync customer status notice text with Opening & Closing times
+  function syncStatusNoticeWithTimes() {
+    if (!inputStatusNotice) return;
+    const currentVal = inputStatusNotice.value.trim();
+    if (!currentVal || /^Open Now(\s*[:–-].*)?$/i.test(currentVal)) {
+      const oT = inputOpenTime?.value?.trim() || '11:00 AM';
+      const cT = inputCloseTime?.value?.trim() || '11:00 PM';
+      inputStatusNotice.value = `Open Now: ${oT} – ${cT} • Delivery & Pickup`;
+    }
+  }
+  inputOpenTime?.addEventListener('input', () => {
+    syncStatusNoticeWithTimes();
+    if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+  });
+  inputCloseTime?.addEventListener('input', () => {
+    syncStatusNoticeWithTimes();
+    if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+  });
+  inputRestaurantPhone?.addEventListener('input', () => {
+    if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+  });
+  inputStoreOpen?.addEventListener('change', () => {
+    if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+  });
+
+  // Operating Hours Preset Click Handlers
+  document.querySelectorAll('.btn-time-quick-open').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const t = btn.getAttribute('data-time');
+      if (inputOpenTime && t) {
+        inputOpenTime.value = t;
+        inputOpenTime.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+  });
+
+  document.querySelectorAll('.btn-time-quick-close').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const t = btn.getAttribute('data-time');
+      if (inputCloseTime && t) {
+        inputCloseTime.value = t;
+        inputCloseTime.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+  });
+
+  function updateStoreOpenToggleUI(isOpen) {
+    if (storeOpenStatusIcon) storeOpenStatusIcon.textContent = isOpen ? '🟢' : '🌙';
+    if (storeOpenStatusLabel) {
+      storeOpenStatusLabel.textContent = isOpen ? 'Store Open (Accepting Orders)' : 'Store Closed (Orders Blocked)';
+      storeOpenStatusLabel.style.color = isOpen ? 'var(--color-success, #16a34a)' : '#ef4444';
+    }
+    if (groupStoreClosedReason) {
+      groupStoreClosedReason.style.display = isOpen ? 'none' : 'block';
+    }
+    if (typeof syncHoursSummaryChips === 'function') {
+      syncHoursSummaryChips();
+    }
+  }
+
+  if (inputStoreOpen) {
+    inputStoreOpen.addEventListener('change', () => {
+      updateStoreOpenToggleUI(inputStoreOpen.checked);
+    });
+  }
+
+  function syncKitchenPrepPreview(settingsOverride = null) {
+    const rawSettings = settingsOverride || dataService.getSettings();
+    const minRaw = inputPrepMinMins && inputPrepMinMins.value !== '' ? Number(inputPrepMinMins.value) : rawSettings.kitchenPrepMinMins;
+    const maxRaw = inputPrepMaxMins && inputPrepMaxMins.value !== '' ? Number(inputPrepMaxMins.value) : rawSettings.kitchenPrepMaxMins;
+    const prep = getKitchenPrepTimeRange({ kitchenPrepMinMins: minRaw, kitchenPrepMaxMins: maxRaw });
+
+    prepTimePresets.forEach(btn => {
+      const pMin = Number(btn.getAttribute('data-min'));
+      const pMax = Number(btn.getAttribute('data-max'));
+      btn.classList.toggle('active', pMin === prep.minMins && pMax === prep.maxMins);
+    });
+
+    if (kitchenPrepLivePreview) {
+      const sampleEta = computeEstimatedDeliveryEta({ durationMins: 6 }, {
+        kitchenPrepMinMins: prep.minMins,
+        kitchenPrepMaxMins: prep.maxMins
+      });
+      kitchenPrepLivePreview.textContent = `${prep.shortLabel} prep + ~6 mins ride = ${sampleEta.shortLabel} total ETA`;
+    }
+
+    const summaryPrepRange = document.getElementById('summary-prep-range');
+    const summaryPrepEta = document.getElementById('summary-prep-eta');
+    const prepTimeBadge = document.getElementById('prep-time-status-badge');
+    const capLabel = (prep.minMins === 0 && prep.maxMins === 0)
+      ? '⚡ Instant'
+      : (prep.minMins === prep.maxMins ? `${prep.minMins} Mins` : `${prep.minMins}–${prep.maxMins} Mins`);
+    if (summaryPrepRange) summaryPrepRange.textContent = capLabel;
+    if (summaryPrepEta) summaryPrepEta.textContent = `${capLabel} + Rider Travel`;
+    if (prepTimeBadge) prepTimeBadge.textContent = capLabel;
+    return prep;
+  }
+
+  prepTimePresets.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pMin = Number(btn.getAttribute('data-min'));
+      const pMax = Number(btn.getAttribute('data-max'));
+      if (inputPrepMinMins && Number.isFinite(pMin) && pMin >= 0) inputPrepMinMins.value = String(pMin);
+      if (inputPrepMaxMins && Number.isFinite(pMax) && pMax >= 0) inputPrepMaxMins.value = String(Math.max(pMin, pMax));
+      syncKitchenPrepPreview();
+      if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+    });
+  });
+
+  [inputPrepMinMins, inputPrepMaxMins].forEach(el => {
+    el?.addEventListener('input', () => {
+      syncKitchenPrepPreview();
+      if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+    });
+  });
+
+  if (formKitchenPrep) {
+    formKitchenPrep.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const saveBtn = document.getElementById('btn-save-kitchen-prep');
+      if (saveBtn?.disabled) return;
+
+      const rawMinStr = inputPrepMinMins?.value;
+      const rawMaxStr = inputPrepMaxMins?.value;
+      const parsedMin = (rawMinStr !== undefined && rawMinStr !== null && String(rawMinStr).trim() !== '') ? Number(rawMinStr) : NaN;
+      const parsedMax = (rawMaxStr !== undefined && rawMaxStr !== null && String(rawMaxStr).trim() !== '') ? Number(rawMaxStr) : NaN;
+      const minMins = (Number.isFinite(parsedMin) && parsedMin >= 0) ? Math.min(180, Math.round(parsedMin)) : 15;
+      const maxMins = (Number.isFinite(parsedMax) && parsedMax >= 0) ? Math.min(240, Math.max(minMins, Math.round(parsedMax))) : (minMins === 0 ? 0 : Math.max(minMins, 20));
+      if (inputPrepMinMins) inputPrepMinMins.value = String(minMins);
+      if (inputPrepMaxMins) inputPrepMaxMins.value = String(maxMins);
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      const updated = {
+        ...prevSettings,
+        kitchenPrepMinMins: minMins,
+        kitchenPrepMaxMins: maxMins
+      };
+
+      const originalBtnHtml = saveBtn ? saveBtn.innerHTML : '';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      try {
+        const res = await dataService.saveSettings(updated);
+        assertCloudSettingsSynced(res);
+        syncKitchenPrepPreview(updated);
+        if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+        document.querySelector('.btn-close-hours-panel[data-target="hours-card-prep"]')?.click();
+        const toastLabel = (minMins === 0 && maxMins === 0) ? '⚡ Instant (0 mins)' : (minMins === maxMins ? `${minMins} mins` : `${minMins}–${maxMins} mins`);
+        showToast(`⏱️ Kitchen preparing time set to ${toastLabel}!`, 'success');
+        if (saveBtn) {
+          saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> Saved!';
+          setTimeout(() => {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = originalBtnHtml;
+          }, 1500);
+        }
+      } catch (err) {
+        console.warn('[Admin] Failed to save kitchen prep time:', err);
+        dataService.settingsCache = prevSettings;
+        try { localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings)); } catch (_) {}
+        syncKitchenPrepPreview(prevSettings);
+        if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+        showToast(`⚠️ Failed to save preparing time: ${err?.message || 'Check connection'}`, 'error');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = originalBtnHtml;
+        }
+      }
+    });
+  }
+
+  // ========================================================
+  // 5. PROMOTIONAL OFFERS & COUPONS MANAGEMENT
+  // ========================================================
+  const formStoreOffer = document.getElementById('form-store-offer');
+  const inputOfferActive = document.getElementById('input-offer-active');
+  const btnTypePercent = document.getElementById('btn-type-percent');
+  const btnTypeFlat = document.getElementById('btn-type-flat');
+  const inputOfferType = document.getElementById('input-offer-type');
+  const labelDiscountVal = document.getElementById('label-discount-val');
+  const inputOfferCode = document.getElementById('input-offer-code');
+  const inputOfferDiscount = document.getElementById('input-offer-discount');
+  const discountPresetsContainer = document.getElementById('discount-presets-container');
+  const presetDiscountLabel = document.getElementById('preset-discount-label');
+  const inputOfferMinOrder = document.getElementById('input-offer-min-order');
+  const minOrderPresetsContainer = document.getElementById('min-order-presets-container');
+  const inputOfferTitle = document.getElementById('input-offer-title');
+  const inputOfferSubtext = document.getElementById('input-offer-subtext');
+  const inputOfferFreeDelivery = document.getElementById('input-offer-free-delivery');
+  const offerStatusBadge = document.getElementById('offer-status-badge');
+  const previewOfferStatus = document.getElementById('preview-offer-status');
+  const previewOfferTitle = document.getElementById('preview-offer-title');
+  const previewOfferDesc = document.getElementById('preview-offer-desc');
+  const previewOfferCode = document.getElementById('preview-offer-code');
+  const previewBadgeCodeDisplay = document.getElementById('preview-badge-code-display');
+  const previewBadgeDiscountDisplay = document.getElementById('preview-badge-discount-display');
+  const previewMinOrderPill = document.getElementById('preview-min-order-pill');
+  const previewCouponFreePill = document.getElementById('preview-coupon-free-pill') || document.getElementById('preview-free-deliv-pill');
+  const btnSaveOffer = document.getElementById('btn-save-offer');
+
+  // Unlocked Deals (Threshold Pricing) Elements
+  const formUnlockedDeals = document.getElementById('form-unlocked-deals');
+  const inputUnlockedDealsActive = document.getElementById('input-unlocked-deals-active');
+  const inputUnlockedDealsMin = document.getElementById('input-unlocked-deals-min');
+  const inputUnlockedDealsPct = document.getElementById('input-unlocked-deals-pct');
+  const inputUnlockedDealsTitle = document.getElementById('input-unlocked-deals-title');
+  const inputUnlockedDealsSubtext = document.getElementById('input-unlocked-deals-subtext');
+  const unlockedDealsStatusBadge = document.getElementById('unlocked-deals-status-badge');
+  const previewUnlockedStatus = document.getElementById('preview-unlocked-status');
+  const previewUnlockedTitle = document.getElementById('preview-unlocked-title');
+  const previewUnlockedCalc = document.getElementById('preview-unlocked-calc');
+  const previewUnlockedMinPill = document.getElementById('preview-unlocked-min-pill');
+  const previewUnlockedPctPill = document.getElementById('preview-unlocked-pct-pill');
+  const previewUnlockedBadgeDisplay = document.getElementById('preview-unlocked-badge-display');
+  const btnSaveUnlockedDeals = document.getElementById('btn-save-unlocked-deals');
+
+  // ========================================================
+  // 6. DELIVERY OPTIONS & RADIUS MANAGEMENT
+  // ========================================================
+  const formStoreDelivery = document.getElementById('form-store-delivery');
+  const inputFreeDeliveryEnabled = document.getElementById('input-free-delivery-enabled');
+  const inputFreeDeliveryThreshold = document.getElementById('input-free-delivery-threshold');
+  const thresholdPresetsContainer = document.getElementById('threshold-presets-container');
+  const inputMinOrderValue = document.getElementById('input-min-order-value');
+  const movPresetsContainer = document.getElementById('mov-presets-container');
+  const inputDeliveryFeeStandard = document.getElementById('input-delivery-fee-standard');
+  const inputMaxActiveOrders = document.getElementById('input-max-active-orders');
+  const maxOrdersPresetsContainer = document.getElementById('max-orders-presets-container');
+  const deliveryStatusBadge = document.getElementById('delivery-status-badge');
+  const adminDeliveryStatusChip = document.getElementById('admin-delivery-status-chip');
+  const deliveryStatusDot = document.getElementById('delivery-status-dot');
+  const deliveryStatusChipText = document.getElementById('delivery-status-chip-text');
+  const previewDeliveryStatus = document.getElementById('preview-delivery-status');
+  const previewDeliveryTitle = document.getElementById('preview-delivery-title');
+  const previewDeliveryBar = document.getElementById('preview-delivery-bar');
+  const previewDeliveryDesc = document.getElementById('preview-delivery-desc');
+  const previewDeliveryThreshDisplay = document.getElementById('preview-delivery-thresh-display');
+  const btnSaveDelivery = document.getElementById('btn-save-delivery');
+
+  // Delivery Radius Slider Elements
+  const deliveryRadiusSlider = document.getElementById('delivery-radius-slider');
+  const radiusSliderVal = document.getElementById('radius-slider-val');
+  const radiusInfoKm = document.getElementById('radius-info-km');
+  const radiusPresetBtns = document.querySelectorAll('.radius-preset-btn');
+  const btnSaveRadius = document.getElementById('btn-save-radius');
+
+  const PERCENT_PRESETS = [10, 15, 20, 25, 30, 50];
+  const FLAT_PRESETS = [50, 100, 150, 200, 250, 300];
+
+  function renderDiscountPresets(type, activeVal) {
+    if (!discountPresetsContainer) return;
+    const presets = type === 'flat' ? FLAT_PRESETS : PERCENT_PRESETS;
+    discountPresetsContainer.innerHTML = presets.map(val => {
+      const label = type === 'flat' ? `₹${val} OFF` : `${val}% OFF`;
+      const isActive = Number(activeVal) === val;
+      return `<button type="button" class="offer-preset-btn ${isActive ? 'active' : ''}" data-val="${val}">${label}</button>`;
+    }).join('');
+
+    discountPresetsContainer.querySelectorAll('.offer-preset-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = Number(btn.getAttribute('data-val'));
+        if (inputOfferDiscount) inputOfferDiscount.value = val;
+        discountPresetsContainer.querySelectorAll('.offer-preset-btn').forEach(b => b.classList.toggle('active', b === btn));
+        
+        if (inputOfferTitle && /Get .* OFF/i.test(inputOfferTitle.value)) {
+          const typeStr = type === 'flat' ? `₹${val} OFF` : `${val}% OFF`;
+          inputOfferTitle.value = `Craving SMM Taj Imperia? Get ${typeStr} Today!`;
+        }
+        updateOfferPreview();
+      });
+    });
+  }
+
+  function setDiscountType(type, { preserveValue = false } = {}) {
+    if (inputOfferType) inputOfferType.value = type;
+    if (btnTypePercent) btnTypePercent.classList.toggle('active', type === 'percent');
+    if (btnTypeFlat) btnTypeFlat.classList.toggle('active', type === 'flat');
+
+    if (labelDiscountVal) {
+      labelDiscountVal.innerHTML = type === 'flat'
+        ? `<i class="fa-solid fa-money-bill-wave"></i> Flat Discount Amount (₹)`
+        : `<i class="fa-solid fa-percent"></i> Discount Percentage (%)`;
+    }
+
+    if (presetDiscountLabel) {
+      presetDiscountLabel.textContent = type === 'flat'
+        ? 'Quick Flat Presets:'
+        : 'Quick Percentage Presets:';
+    }
+
+    const currentVal = Number(inputOfferDiscount?.value) || (type === 'flat' ? 100 : 20);
+    let nextVal = currentVal;
+    if (!preserveValue && type === 'flat' && currentVal < 30) {
+      nextVal = 100;
+      if (inputOfferDiscount) inputOfferDiscount.value = 100;
+    } else if (type === 'percent' && currentVal > 100) {
+      nextVal = 20;
+      if (inputOfferDiscount) inputOfferDiscount.value = 20;
+    }
+
+    renderDiscountPresets(type, nextVal);
+    updateOfferPreview();
+
+  }
+
+  function updateOfferPreview() {
+    const isActive = inputOfferActive ? inputOfferActive.checked : true;
+    const code = (inputOfferCode?.value || 'TAJ15').trim().toUpperCase() || 'TAJ15';
+    const type = inputOfferType?.value === 'flat' ? 'flat' : 'percent';
+    const rawVal = Number(inputOfferDiscount?.value || (type === 'flat' ? 100 : 20));
+    const discountVal = type === 'flat' ? Math.max(1, rawVal) : Math.max(1, Math.min(100, rawVal));
+    const minOrder = Math.max(0, Number(inputOfferMinOrder?.value || 0));
+    const freeDelivWithCoupon = inputOfferFreeDelivery ? inputOfferFreeDelivery.checked : true;
+    const rawTitle = inputOfferTitle?.value?.trim() || 'Craving SMM Taj Imperia? Special Discount Today!';
+    const title = rawTitle;
+
+    const discountTagText = type === 'flat' ? `₹${discountVal} OFF` : `${discountVal}% OFF`;
+
+    if (offerStatusBadge) {
+      offerStatusBadge.textContent = isActive ? 'Active' : 'No Offer (Coming Soon)';
+      offerStatusBadge.classList.toggle('paused', !isActive);
+    }
+    if (previewOfferStatus) {
+      previewOfferStatus.textContent = isActive ? 'Active on Storefront' : 'Currently No Offer • Coming Soon';
+      previewOfferStatus.classList.toggle('paused', !isActive);
+    }
+    if (previewOfferTitle) previewOfferTitle.textContent = isActive ? title : 'Currently No Offers • Coming Soon';
+    if (previewOfferDesc) {
+      if (isActive) {
+        let desc = `Use coupon code <strong class="preview-code-tag">${escapeHtml(code)}</strong> for <strong>${escapeHtml(discountTagText)}</strong>`;
+        if (minOrder > 0) {
+          desc += ` on orders above ₹${minOrder}`;
+        }
+        if (freeDelivWithCoupon) {
+          desc += ` + Free Priority Delivery!`;
+        } else {
+          desc += `!`;
+        }
+        previewOfferDesc.innerHTML = desc;
+      } else {
+        previewOfferDesc.innerHTML = 'Currently no active promotional offer. Exciting discounts and deals are coming soon!';
+      }
+    }
+    if (previewBadgeCodeDisplay) previewBadgeCodeDisplay.textContent = code;
+    if (previewBadgeDiscountDisplay) previewBadgeDiscountDisplay.textContent = discountTagText;
+
+    if (previewMinOrderPill) {
+      if (minOrder > 0) {
+        previewMinOrderPill.style.display = 'inline-flex';
+        previewMinOrderPill.innerHTML = `<i class="fa-solid fa-cart-shopping"></i> Min Order: ₹${minOrder}`;
+      } else {
+        previewMinOrderPill.style.display = 'none';
+      }
+    }
+
+    const couponPill = document.getElementById('preview-coupon-free-pill') || document.getElementById('preview-free-deliv-pill');
+    if (couponPill) {
+      couponPill.style.display = freeDelivWithCoupon ? 'inline-flex' : 'none';
+    }
+
+    // Sync collapsed summary chips on card header
+    const summaryPromoCode = document.getElementById('summary-promo-code');
+    const summaryPromoDiscount = document.getElementById('summary-promo-discount');
+    const summaryPromoMinChip = document.getElementById('summary-promo-min-chip');
+    const summaryPromoDeliveryChip = document.getElementById('summary-promo-delivery-chip');
+    if (summaryPromoCode) summaryPromoCode.textContent = code;
+    if (summaryPromoDiscount) summaryPromoDiscount.textContent = discountTagText;
+    if (summaryPromoMinChip) {
+      if (minOrder > 0) {
+        summaryPromoMinChip.style.display = 'inline-flex';
+        summaryPromoMinChip.innerHTML = `<i class="fa-solid fa-cart-shopping"></i> Above ₹${minOrder}`;
+      } else {
+        summaryPromoMinChip.style.display = 'none';
+      }
+    }
+    if (summaryPromoDeliveryChip) {
+      summaryPromoDeliveryChip.style.display = freeDelivWithCoupon ? 'inline-flex' : 'none';
+    }
+
+    const adminOfferStatusChip = document.getElementById('admin-offer-status-chip');
+    const offerStatusDot = document.getElementById('offer-status-dot');
+    const offerStatusChipText = document.getElementById('offer-status-chip-text');
+    if (adminOfferStatusChip) adminOfferStatusChip.classList.toggle('paused', !isActive);
+    if (offerStatusDot) offerStatusDot.classList.toggle('paused', !isActive);
+    if (offerStatusChipText) offerStatusChipText.textContent = isActive ? 'Offer Active' : 'No Offer (Coming Soon)';
+  }
+
+  function updateDeliveryPreview() {
+    const isFreeEnabled = inputFreeDeliveryEnabled ? inputFreeDeliveryEnabled.checked : true;
+    const thresh = Math.max(0, Number(inputFreeDeliveryThreshold?.value !== '' ? inputFreeDeliveryThreshold.value : 250));
+    const stdFee = Math.max(0, Number(inputDeliveryFeeStandard?.value !== '' ? inputDeliveryFeeStandard.value : 40));
+    const movVal = Math.max(0, Number(inputMinOrderValue?.value || 0));
+
+    if (deliveryStatusBadge) {
+      deliveryStatusBadge.textContent = isFreeEnabled ? 'Active' : 'Disabled';
+      deliveryStatusBadge.classList.toggle('paused', !isFreeEnabled);
+    }
+    if (adminDeliveryStatusChip) adminDeliveryStatusChip.classList.toggle('paused', !isFreeEnabled);
+    if (deliveryStatusDot) deliveryStatusDot.classList.toggle('paused', !isFreeEnabled);
+    if (deliveryStatusChipText) {
+      let chipMsg = isFreeEnabled ? (thresh === 0 ? 'Free Delivery (All Orders)' : `Free Delivery (Above ₹${thresh})`) : `Flat ₹${Math.round(stdFee)}`;
+      if (movVal > 0) chipMsg += ` • Min Order ₹${movVal}`;
+      deliveryStatusChipText.textContent = chipMsg;
+    }
+
+    if (previewDeliveryStatus) {
+      previewDeliveryStatus.textContent = isFreeEnabled ? 'Live in Customer Basket' : 'Standard Delivery Only';
+      previewDeliveryStatus.classList.toggle('paused', !isFreeEnabled);
+    }
+    if (previewDeliveryThreshDisplay) {
+      previewDeliveryThreshDisplay.textContent = thresh;
+    }
+    if (previewDeliveryTitle) {
+      if (isFreeEnabled && thresh > 0) {
+        const sampleRemaining = Math.max(0, Math.round(thresh * 0.4));
+        previewDeliveryTitle.innerHTML = `Add <strong>₹${sampleRemaining}</strong> more for <strong>FREE Priority Delivery</strong>!`;
+      } else if (isFreeEnabled && thresh === 0) {
+        previewDeliveryTitle.innerHTML = '🎉 <strong>100% FREE Priority Delivery</strong> on ALL Orders!';
+      } else {
+        previewDeliveryTitle.textContent = `Standard Delivery Fee: ₹${Math.round(stdFee)}`;
+      }
+    }
+    if (previewDeliveryBar) {
+      previewDeliveryBar.style.width = isFreeEnabled ? '100%' : '0%';
+      previewDeliveryBar.style.background = isFreeEnabled ? (thresh === 0 ? '#10B981' : 'var(--brand-primary)') : '#9CA3AF';
+    }
+    if (previewDeliveryDesc) {
+      let desc = '';
+      if (isFreeEnabled && thresh > 0) {
+        desc = `Orders above <strong style="color: var(--admin-accent);">${thresh}</strong> qualify for 100% Free Doorstep Delivery. Below that: ₹${Math.round(stdFee)}.`;
+      } else if (isFreeEnabled && thresh === 0) {
+        desc = '100% Free Doorstep Delivery applied automatically to all customer orders.';
+      } else {
+        desc = `All orders charged standard delivery fee of <strong>₹${Math.round(stdFee)}</strong>.`;
+      }
+      if (movVal > 0) {
+        desc += ` <span style="display:block; margin-top:4px; color:var(--admin-accent); font-weight:600;">🛒 Checkout Minimum Order: ₹${movVal}</span>`;
+      }
+      previewDeliveryDesc.innerHTML = desc;
+    }
+
+    if (typeof syncDeliverySummaryChips === 'function') {
+      syncDeliverySummaryChips();
+    }
+  }
+
+  function updateUnlockedDealsPreview() {
+    const isEnabled = inputUnlockedDealsActive ? inputUnlockedDealsActive.checked : false;
+    const rawMin = Number(inputUnlockedDealsMin?.value);
+    const minOrder = Number.isFinite(rawMin) && rawMin >= 10 ? Math.round(rawMin) : 199;
+    const rawPct = Number(inputUnlockedDealsPct?.value);
+    const discountPct = Number.isFinite(rawPct) && rawPct >= 1 ? Math.min(50, Math.round(rawPct)) : 15;
+    const title = inputUnlockedDealsTitle?.value?.trim() || 'Wholesale Club Deals';
+
+    if (unlockedDealsStatusBadge) {
+      unlockedDealsStatusBadge.textContent = isEnabled ? 'Active' : 'Disabled';
+      unlockedDealsStatusBadge.classList.toggle('paused', !isEnabled);
+    }
+    if (previewUnlockedStatus) {
+      previewUnlockedStatus.textContent = isEnabled ? 'Enabled on Storefront' : 'Currently Disabled (Hidden)';
+      previewUnlockedStatus.classList.toggle('paused', !isEnabled);
+    }
+    if (previewUnlockedTitle) previewUnlockedTitle.textContent = title;
+    if (previewUnlockedBadgeDisplay) previewUnlockedBadgeDisplay.textContent = `${discountPct}% OFF`;
+
+    // Sync collapsed summary chips on card header
+    const summaryUnlockedMin = document.getElementById('summary-unlocked-min');
+    const summaryUnlockedDiscount = document.getElementById('summary-unlocked-discount');
+    if (summaryUnlockedMin) summaryUnlockedMin.textContent = `₹${minOrder}`;
+    if (summaryUnlockedDiscount) summaryUnlockedDiscount.textContent = `${discountPct}% OFF`;
+    if (previewUnlockedMinPill) {
+      previewUnlockedMinPill.innerHTML = `<i class="fa-solid fa-lock-open"></i> Unlocks at ₹${minOrder}+`;
+    }
+    if (previewUnlockedPctPill) {
+      previewUnlockedPctPill.innerHTML = `<i class="fa-solid fa-tags"></i> ${discountPct}% Automatic Discount`;
+    }
+    if (previewUnlockedCalc) {
+      const sampleOriginal = 200;
+      const sampleDiscounted = Math.round(sampleOriginal * (1 - discountPct / 100));
+      if (isEnabled) {
+        previewUnlockedCalc.innerHTML = `Sample: Dish of <strong>₹${sampleOriginal}</strong> ➔ Drops to <strong style="color: #10b981;">₹${sampleDiscounted}</strong> (${discountPct}% OFF) when cart hits ₹${minOrder}!`;
+      } else {
+        previewUnlockedCalc.innerHTML = `<span style="color:#9CA3AF;">Deals are disabled. Dishes will show regular prices without threshold discounts.</span>`;
+      }
+    }
+  }
+
+  let rushTickerInterval = null;
+
+  function updateRushUI() {
+    const settings = dataService.getSettings();
+    const isClosed = settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
+    const isPaused = !isClosed && settings.isRushPaused && settings.pauseUntil && Date.now() < settings.pauseUntil;
+
+    if (isClosed) {
+      if (rushActiveStateBox) rushActiveStateBox.style.display = 'none';
+      if (rushSetterBox) rushSetterBox.style.display = 'block';
+
+      // Header status pill
+      const openTime = settings.openTime || '11:00 AM';
+      const isManualClosed = settings.storeOpen === false;
+      if (headerStatusDot) {
+        headerStatusDot.style.background = isManualClosed ? '#EF4444' : '#F59E0B';
+        headerStatusDot.style.boxShadow = isManualClosed ? '0 0 0 3px rgba(239, 68, 68, 0.35)' : '0 0 0 3px rgba(245, 158, 11, 0.35)';
+      }
+      if (headerStatusText) {
+        headerStatusText.textContent = isManualClosed ? '🌙 Store Closed for Night' : `🕒 Scheduled Closed (Opens ${openTime})`;
+      }
+      if (adminStoreStatusPill) {
+        adminStoreStatusPill.style.display = 'inline-flex';
+        adminStoreStatusPill.style.background = isManualClosed ? '#FEF2F2' : '#FEF3C7';
+        adminStoreStatusPill.style.borderColor = isManualClosed ? '#FECACA' : '#FDE68A';
+        adminStoreStatusPill.style.color = isManualClosed ? '#991B1B' : '#92400E';
+      }
+
+      // View chips
+      if (rushStatusDot) rushStatusDot.style.background = isManualClosed ? '#EF4444' : '#F59E0B';
+      if (rushStatusChipText) {
+        rushStatusChipText.textContent = isManualClosed ? 'Store Closed (Night)' : `Scheduled Closed (Opens ${openTime})`;
+      }
+      if (adminLiveRushChip) {
+        adminLiveRushChip.classList.remove('paused');
+      }
+      if (rushModeBadge) {
+        rushModeBadge.textContent = isManualClosed ? '🌙 Store Closed' : `🕒 Opens ${openTime}`;
+        rushModeBadge.className = 'count-pill rush-mode-pill';
+        rushModeBadge.style.background = isManualClosed ? '#EF4444' : '#F59E0B';
+        rushModeBadge.style.color = '#FFFFFF';
+      }
+
+      // Badges
+      if (topRushBadge) topRushBadge.style.display = 'none';
+      if (capsuleRushBadge) capsuleRushBadge.style.display = 'none';
+      if (typeof syncHoursSummaryChips === 'function') {
+        syncHoursSummaryChips();
+      }
+      return;
+    }
+
+    if (isPaused) {
+      const remainingMs = Math.max(0, settings.pauseUntil - Date.now());
+      const totalSecs = Math.floor(remainingMs / 1000);
+      const mins = Math.floor(totalSecs / 60);
+      const secs = totalSecs % 60;
+
+      if (rushActiveStateBox) rushActiveStateBox.style.display = 'block';
+      if (rushSetterBox) rushSetterBox.style.display = 'none';
+
+      if (rushTimerMin) rushTimerMin.textContent = String(mins).padStart(2, '0');
+      if (rushTimerSec) rushTimerSec.textContent = String(secs).padStart(2, '0');
+      if (rushActiveReason) rushActiveReason.textContent = settings.pauseReason || 'High kitchen rush — orders temporarily paused';
+
+      // Header status pill
+      if (headerStatusDot) {
+        headerStatusDot.style.background = '#F59E0B';
+        headerStatusDot.style.boxShadow = '0 0 0 3px rgba(245, 158, 11, 0.35)';
+      }
+      if (headerStatusText) headerStatusText.textContent = `⚡ Rush (${mins}m ${secs}s)`;
+      if (adminStoreStatusPill) {
+        adminStoreStatusPill.style.display = 'inline-flex';
+        adminStoreStatusPill.style.background = '#FFFBEB';
+        adminStoreStatusPill.style.borderColor = '#FDE68A';
+        adminStoreStatusPill.style.color = '#B45309';
+      }
+
+      // View chips
+      if (rushStatusDot) rushStatusDot.style.background = '#F59E0B';
+      if (rushStatusChipText) rushStatusChipText.textContent = `Paused (${mins}m left)`;
+      if (adminLiveRushChip) {
+        adminLiveRushChip.classList.add('paused');
+      }
+      if (rushModeBadge) {
+        rushModeBadge.style.background = '';
+        rushModeBadge.style.color = '';
+        rushModeBadge.style.borderColor = '';
+        rushModeBadge.textContent = '⏸️ Rush Paused';
+        rushModeBadge.className = 'count-pill rush-mode-pill paused';
+      }
+
+      // Badges
+      if (topRushBadge) topRushBadge.style.display = 'inline-block';
+      if (capsuleRushBadge) capsuleRushBadge.style.display = 'inline-block';
+    } else {
+      if (rushActiveStateBox) rushActiveStateBox.style.display = 'none';
+      if (rushSetterBox) rushSetterBox.style.display = 'block';
+
+      // Header status pill
+      if (headerStatusDot) {
+        headerStatusDot.style.background = 'var(--admin-success)';
+        headerStatusDot.style.boxShadow = '0 0 0 3px rgba(16, 185, 129, 0.25)';
+      }
+      if (headerStatusText) headerStatusText.textContent = 'Live Kitchen Online';
+      if (adminStoreStatusPill) {
+        adminStoreStatusPill.style.display = 'inline-flex';
+        adminStoreStatusPill.style.background = '#ECFDF5';
+        adminStoreStatusPill.style.borderColor = '#A7F3D0';
+        adminStoreStatusPill.style.color = '#065F46';
+      }
+
+      // View chips
+      if (rushStatusDot) rushStatusDot.style.background = 'var(--admin-success)';
+      if (rushStatusChipText) rushStatusChipText.textContent = 'Kitchen Online';
+      if (adminLiveRushChip) {
+        adminLiveRushChip.classList.remove('paused');
+      }
+      if (rushModeBadge) {
+        rushModeBadge.style.background = '';
+        rushModeBadge.style.color = '';
+        rushModeBadge.style.borderColor = '';
+        rushModeBadge.textContent = '🟢 Taking Orders';
+        rushModeBadge.className = 'count-pill rush-mode-pill';
+      }
+
+      // Badges
+      if (topRushBadge) topRushBadge.style.display = 'none';
+      if (capsuleRushBadge) capsuleRushBadge.style.display = 'none';
+    }
+
+    if (typeof syncHoursSummaryChips === 'function') {
+      syncHoursSummaryChips();
+    }
+  }
+
+  function startRushTicker() {
+    if (rushTickerInterval) clearInterval(rushTickerInterval);
+    updateRushUI();
+    rushTickerInterval = setInterval(() => {
+      updateRushUI();
+    }, 1000);
+  }
+
+  function renderHoursAndRush() {
+    const settings = dataService.getSettings();
+
+    // Populate store open status
+    const isStoreCurrentlyOpen = settings.storeOpen !== false;
+    if (inputStoreOpen) inputStoreOpen.checked = isStoreCurrentlyOpen;
+    if (inputStoreClosedReason) {
+      inputStoreClosedReason.value = settings.storeClosedReason || '';
+    }
+    updateStoreOpenToggleUI(isStoreCurrentlyOpen);
+
+    // Populate operating hours form
+    if (inputOpenTime && document.activeElement !== inputOpenTime) inputOpenTime.value = settings.openTime || '11:00 AM';
+    if (inputCloseTime && document.activeElement !== inputCloseTime) inputCloseTime.value = settings.closeTime || '11:00 PM';
+    if (inputRestaurantPhone && document.activeElement !== inputRestaurantPhone) {
+      inputRestaurantPhone.value = settings.restaurantPhone || settings.helpline || '+91 78297 42661';
+    }
+    if (inputStatusNotice && document.activeElement !== inputStatusNotice) {
+      const openT = settings.openTime || '11:00 AM';
+      const closeT = settings.closeTime || '11:00 PM';
+      const rawNotice = (settings.statusNotice || '').trim();
+      if (!rawNotice || /^Open Now(\s*[:–-].*)?$/i.test(rawNotice)) {
+        inputStatusNotice.value = `Open Now: ${openT} – ${closeT} • Delivery & Pickup`;
+      } else {
+        inputStatusNotice.value = rawNotice;
+      }
+    }
+
+    // Populate slider
+    const currentMins = settings.pauseMinutes || 20;
+    if (rushRangeSlider) rushRangeSlider.value = currentMins;
+    if (rushSliderVal) rushSliderVal.textContent = currentMins;
+    if (btnPauseTargetMins) btnPauseTargetMins.textContent = currentMins;
+
+    rushPresetBtns.forEach(btn => {
+      const mins = Number(btn.getAttribute('data-mins'));
+      btn.classList.toggle('active', mins === currentMins);
+    });
+
+    startRushTicker();
+    updateDirectDispatchUI();
+    if (typeof updateReturnStockDailyUI === 'function') updateReturnStockDailyUI();
+    const prepRange = getKitchenPrepTimeRange(settings);
+    if (inputPrepMinMins && document.activeElement !== inputPrepMinMins) {
+      inputPrepMinMins.value = String(prepRange.minMins);
+    }
+    if (inputPrepMaxMins && document.activeElement !== inputPrepMaxMins) {
+      inputPrepMaxMins.value = String(prepRange.maxMins);
+    }
+    if (typeof syncKitchenPrepPreview === 'function') {
+      syncKitchenPrepPreview(settings);
+    }
+    if (typeof syncHoursSummaryChips === 'function') {
+      syncHoursSummaryChips();
+    }
+  }
+
+  function renderOffers() {
+    const settings = dataService.getSettings();
+
+    // Populate promotional offer
+    if (inputOfferActive && document.activeElement !== inputOfferActive) inputOfferActive.checked = settings.offerActive !== false;
+    if (inputOfferCode && document.activeElement !== inputOfferCode) inputOfferCode.value = (settings.offerCode || 'TAJ15').toUpperCase();
+    const offerType = settings.offerDiscountType === 'flat' ? 'flat' : 'percent';
+    const currentDiscount = offerType === 'flat' ? (settings.offerDiscountAmount || 100) : (settings.offerDiscountPercent || 20);
+    if (inputOfferDiscount && document.activeElement !== inputOfferDiscount) inputOfferDiscount.value = currentDiscount;
+    if (inputOfferMinOrder && document.activeElement !== inputOfferMinOrder) inputOfferMinOrder.value = settings.offerMinOrder !== undefined ? settings.offerMinOrder : 300;
+    if (inputOfferTitle && document.activeElement !== inputOfferTitle) inputOfferTitle.value = (settings.offerTitle || 'Craving SMM Taj Imperia? Get 20% OFF Today!').replace(/SMM Taj|SMM/gi, 'Savera');
+    if (inputOfferSubtext && document.activeElement !== inputOfferSubtext) inputOfferSubtext.value = settings.offerSubtext || 'Use coupon code at checkout for special discount.';
+    if (inputOfferFreeDelivery && document.activeElement !== inputOfferFreeDelivery) inputOfferFreeDelivery.checked = settings.offerFreeDelivery !== false;
+
+    setDiscountType(offerType, { preserveValue: true });
+
+    // Min order presets active state
+    minOrderPresetsContainer?.querySelectorAll('.min-order-preset-btn').forEach(btn => {
+      const min = Number(btn.getAttribute('data-min'));
+      btn.classList.toggle('active', min === Number(inputOfferMinOrder?.value));
+    });
+
+    updateOfferPreview();
+
+    // Populate unlocked deals
+    if (inputUnlockedDealsActive && document.activeElement !== inputUnlockedDealsActive) inputUnlockedDealsActive.checked = Boolean(settings.unlockedDealsEnabled);
+    if (inputUnlockedDealsMin && document.activeElement !== inputUnlockedDealsMin) inputUnlockedDealsMin.value = settings.unlockedDealsMinOrder || 299;
+    if (inputUnlockedDealsPct && document.activeElement !== inputUnlockedDealsPct) inputUnlockedDealsPct.value = settings.unlockedDealsDiscountPct || 15;
+    if (inputUnlockedDealsTitle && document.activeElement !== inputUnlockedDealsTitle) inputUnlockedDealsTitle.value = settings.unlockedDealsTitle || 'Wholesale Club Deals';
+    if (inputUnlockedDealsSubtext && document.activeElement !== inputUnlockedDealsSubtext) inputUnlockedDealsSubtext.value = settings.unlockedDealsSubtext || 'Shop for ₹299 to unlock special menu prices!';
+
+    document.querySelectorAll('#unlocked-min-presets .unlocked-min-btn').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-val')) === Number(inputUnlockedDealsMin?.value));
+    });
+    document.querySelectorAll('#unlocked-pct-presets .unlocked-pct-btn').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-val')) === Number(inputUnlockedDealsPct?.value));
+    });
+
+    updateUnlockedDealsPreview();
+  }
+
+  function renderDeliveryOptions() {
+    const settings = dataService.getSettings();
+
+    // Populate free delivery settings
+    if (inputFreeDeliveryEnabled) inputFreeDeliveryEnabled.checked = settings.freeDeliveryEnabled !== false;
+    if (inputFreeDeliveryThreshold) inputFreeDeliveryThreshold.value = settings.freeDeliveryThreshold !== undefined ? settings.freeDeliveryThreshold : 250;
+    if (inputDeliveryFeeStandard) inputDeliveryFeeStandard.value = settings.deliveryFeeStandard !== undefined ? settings.deliveryFeeStandard : 40;
+
+    const wrap = document.getElementById('free-delivery-threshold-wrap');
+    if (wrap && inputFreeDeliveryEnabled) {
+      wrap.style.opacity = inputFreeDeliveryEnabled.checked ? '1' : '0.4';
+    }
+
+    // Threshold presets active state
+    thresholdPresetsContainer?.querySelectorAll('.threshold-preset-btn').forEach(btn => {
+      const th = Number(btn.getAttribute('data-thresh'));
+      btn.classList.toggle('active', th === Number(inputFreeDeliveryThreshold?.value));
+    });
+
+    // Populate Minimum Order Value (MOV) to Checkout
+    if (inputMinOrderValue) {
+      const movVal = Number(settings.minOrderValue !== undefined ? settings.minOrderValue : (settings.minOrder ?? 0));
+      inputMinOrderValue.value = movVal;
+      movPresetsContainer?.querySelectorAll('.mov-preset-btn').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.getAttribute('data-mov')) === movVal);
+      });
+    }
+
+    // Populate delivery radius slider
+    const currentRadius = settings.deliveryRadiusKm || 7;
+    if (deliveryRadiusSlider) deliveryRadiusSlider.value = currentRadius;
+    if (radiusSliderVal) radiusSliderVal.textContent = currentRadius;
+    if (radiusInfoKm) radiusInfoKm.textContent = `${currentRadius} km`;
+
+    radiusPresetBtns.forEach(btn => {
+      const km = Number(btn.getAttribute('data-km'));
+      btn.classList.toggle('active', km === currentRadius);
+    });
+
+    // Populate Max Active Orders Per Customer
+    if (inputMaxActiveOrders) inputMaxActiveOrders.value = settings.maxActiveOrdersPerCustomer !== undefined ? settings.maxActiveOrdersPerCustomer : 2;
+
+    updateDeliveryPreview();
+    renderAdminRidersFleet();
+    if (typeof syncDeliverySummaryChips === 'function') {
+      syncDeliverySummaryChips();
+    }
+  }
+
+  // Range slider change
+  if (rushRangeSlider) {
+    rushRangeSlider.addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      if (rushSliderVal) rushSliderVal.textContent = val;
+      if (btnPauseTargetMins) btnPauseTargetMins.textContent = val;
+
+      rushPresetBtns.forEach(btn => {
+        const mins = Number(btn.getAttribute('data-mins'));
+        btn.classList.toggle('active', mins === val);
+      });
+      if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+    });
+  }
+
+  // Preset button clicks
+  rushPresetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.getAttribute('data-mins'));
+      if (rushRangeSlider) rushRangeSlider.value = mins;
+      if (rushSliderVal) rushSliderVal.textContent = mins;
+      if (btnPauseTargetMins) btnPauseTargetMins.textContent = mins;
+
+      rushPresetBtns.forEach(b => b.classList.toggle('active', b === btn));
+      if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+    });
+  });
+
+  rushReasonInput?.addEventListener('input', () => {
+    if (typeof syncHoursSummaryChips === 'function') syncHoursSummaryChips();
+  });
+
+  function assertCloudSettingsSynced(res) {
+    if (res && (res._localOnly || res._syncedToCloud === false)) {
+      throw new Error('Could not sync settings to cloud. Please check your connection or re-login.');
+    }
+  }
+
+  // Trigger rush pause
+  if (btnTriggerRush) {
+    btnTriggerRush.addEventListener('click', async () => {
+      const mins = Number(rushRangeSlider?.value || 20);
+      const reason = rushReasonInput?.value?.trim() || 'High kitchen rush — orders temporarily paused';
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+
+      try {
+        const res = await dataService.setRushPause(mins, reason);
+        assertCloudSettingsSynced(res);
+        updateRushUI();
+        showToast(`⚡ Orders paused for ${mins} minutes! Homepage customer notice is now live.`, 'warning');
+      } catch (err) {
+        console.error('[Admin] setRushPause error:', err);
+        dataService.settingsCache = prevSettings;
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        updateRushUI();
+        showToast(`⚠️ Rush pause error: ${err?.message || 'Failed to sync to cloud'}`, 'error');
+      }
+    });
+  }
+
+  // Extend rush by 10 mins
+  if (btnExtendRush10) {
+    btnExtendRush10.addEventListener('click', async () => {
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.extendRushPause(10);
+        assertCloudSettingsSynced(res);
+        updateRushUI();
+        showToast('➕ Rush extended by 10 minutes!', 'info');
+      } catch (err) {
+        console.error('[Admin] extendRushPause error:', err);
+        dataService.settingsCache = prevSettings;
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        updateRushUI();
+        showToast(`⚠️ Rush extend error: ${err?.message || 'Failed to sync to cloud'}`, 'error');
+      }
+    });
+  }
+
+  // Resume orders now
+  if (btnResumeOrders) {
+    btnResumeOrders.addEventListener('click', async () => {
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.resumeOrders();
+        assertCloudSettingsSynced(res);
+        updateRushUI();
+        showToast('🟢 Kitchen reopened! Customers can now place orders on the homepage.', 'success');
+      } catch (err) {
+        console.error('[Admin] resumeOrders error:', err);
+        dataService.settingsCache = prevSettings;
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        updateRushUI();
+        showToast(`⚠️ Resume orders error: ${err?.message || 'Failed to sync to cloud'}`, 'error');
+      }
+    });
+  }
+
+  function formatStorePhoneNumber(raw) {
+    if (!raw) return '';
+    const digits = String(raw).replace(/\D/g, '');
+    if (digits.length === 10) {
+      return `+91 ${digits.slice(0, 5)} ${digits.slice(5)}`;
+    }
+    if (digits.length === 11 && digits.startsWith('0')) {
+      return `+91 ${digits.slice(1, 6)} ${digits.slice(6)}`;
+    }
+    if (digits.length === 12 && digits.startsWith('91')) {
+      return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+    }
+    return String(raw).trim();
+  }
+
+  // Save store hours form
+  if (formStoreHours) {
+    formStoreHours.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const current = dataService.getSettings();
+
+      function normalizeTimeStr(val, defaultVal) {
+        if (!val) return defaultVal;
+        const str = String(val).trim();
+        const m = str.match(/^(\d{1,2}):?(\d{2})?\s*(am|pm)?$/i);
+        if (!m) return defaultVal;
+        let h = parseInt(m[1], 10);
+        let mins = m[2] ? parseInt(m[2], 10) : 0;
+        if (isNaN(h) || isNaN(mins) || mins < 0 || mins > 59) return defaultVal;
+        let period = m[3] ? m[3].toUpperCase() : null;
+        if (period) {
+          if (h < 1 || h > 12) return defaultVal;
+        } else {
+          if (h < 0 || h > 23) return defaultVal;
+          if (h >= 12) {
+            period = 'PM';
+            if (h > 12) h -= 12;
+          } else {
+            period = 'AM';
+            if (h === 0) h = 12;
+          }
+        }
+        return `${h}:${String(mins).padStart(2, '0')} ${period}`;
+      }
+
+      const openT = normalizeTimeStr(inputOpenTime?.value?.trim(), '11:00 AM');
+      const closeT = normalizeTimeStr(inputCloseTime?.value?.trim(), '11:00 PM');
+      if (inputOpenTime) inputOpenTime.value = openT;
+      if (inputCloseTime) inputCloseTime.value = closeT;
+      const rawPhone = inputRestaurantPhone?.value?.trim() || current.restaurantPhone || current.helpline || '+91 78297 42661';
+      const restPhone = formatStorePhoneNumber(rawPhone);
+      if (inputRestaurantPhone) inputRestaurantPhone.value = restPhone;
+
+      const rawNotice = inputStatusNotice?.value?.trim() || '';
+      const noticeT = (!rawNotice || /^Open Now(\s*[:–-].*)?$/i.test(rawNotice))
+        ? `Open Now: ${openT} – ${closeT} • Delivery & Pickup`
+        : rawNotice;
+      const radiusKm = Number(current.deliveryRadiusKm || 7);
+      const storeIsOpen = inputStoreOpen ? inputStoreOpen.checked : (current.storeOpen !== false);
+      const storeReason = inputStoreClosedReason?.value?.trim() || '';
+
+      const updated = {
+        ...current,
+        storeOpen: storeIsOpen,
+        storeClosedReason: storeReason,
+        openTime: openT,
+        closeTime: closeT,
+        restaurantPhone: restPhone,
+        helpline: restPhone,
+        statusNotice: noticeT,
+        deliveryRadiusKm: radiusKm
+      };
+
+      const saveBtn = document.getElementById('btn-save-hours');
+      if (saveBtn?.disabled) return;
+      const originalBtnHtml = saveBtn ? saveBtn.innerHTML : '';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      try {
+        const res = await dataService.saveSettings(updated);
+        assertCloudSettingsSynced(res);
+        if (typeof syncHoursSummaryChips === 'function') {
+          syncHoursSummaryChips();
+        }
+        // Auto-close operating timings panel on save
+        document.querySelector('.btn-close-hours-panel[data-target="hours-card-schedule"]')?.click();
+        showToast('💾 Store operating timings, notice & helpline updated!', 'success');
+        if (saveBtn) {
+          saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> Saved!';
+          setTimeout(() => {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = originalBtnHtml;
+          }, 1500);
+        }
+      } catch (err) {
+        console.error('[Admin] Error saving store settings:', err);
+        dataService.settingsCache = current;
+        localStorage.setItem('quickbite_settings', JSON.stringify(current));
+        if (typeof syncHoursSummaryChips === 'function') {
+          syncHoursSummaryChips();
+        }
+        showToast(`⚠️ Settings error: ${err?.message || 'Failed to persist to cloud'}`, 'error');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = originalBtnHtml;
+        }
+      }
+    });
+  }
+
+  // Delivery Radius Slider Change Listener
+  if (deliveryRadiusSlider) {
+    deliveryRadiusSlider.addEventListener('input', (e) => {
+      const val = Number(e.target.value);
+      if (radiusSliderVal) radiusSliderVal.textContent = val;
+      if (radiusInfoKm) radiusInfoKm.textContent = `${val} km`;
+
+      radiusPresetBtns.forEach(btn => {
+        const km = Number(btn.getAttribute('data-km'));
+        btn.classList.toggle('active', km === val);
+      });
+      if (typeof syncDeliverySummaryChips === 'function') {
+        syncDeliverySummaryChips();
+      }
+    });
+  }
+
+  // Delivery Radius Preset Buttons
+  radiusPresetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const km = Number(btn.getAttribute('data-km'));
+      if (deliveryRadiusSlider) deliveryRadiusSlider.value = km;
+      if (radiusSliderVal) radiusSliderVal.textContent = km;
+      if (radiusInfoKm) radiusInfoKm.textContent = `${km} km`;
+
+      radiusPresetBtns.forEach(b => b.classList.toggle('active', b === btn));
+      if (typeof syncDeliverySummaryChips === 'function') {
+        syncDeliverySummaryChips();
+      }
+    });
+  });
+
+  // Save Delivery Radius Button
+  if (btnSaveRadius) {
+    btnSaveRadius.addEventListener('click', async () => {
+      const km = Number(deliveryRadiusSlider?.value || 7);
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.setDeliveryRadius(km);
+        assertCloudSettingsSynced(res);
+        if (typeof syncDeliverySummaryChips === 'function') {
+          syncDeliverySummaryChips();
+        }
+        // Auto-close delivery radius panel on save
+        document.querySelector('.btn-close-delivery-panel[data-target="delivery-card-radius"]')?.click();
+        showToast(`🛵 Maximum delivery radius saved: Delivering within ${km} km!`, 'success');
+      } catch (err) {
+        console.error('[Admin] setDeliveryRadius error:', err);
+        dataService.settingsCache = prevSettings;
+        localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings));
+        if (typeof syncDeliverySummaryChips === 'function') {
+          syncDeliverySummaryChips();
+        }
+        showToast(`⚠️ Delivery radius error: ${err?.message || 'Failed to sync to cloud'}`, 'error');
+      }
+    });
+  }
+
+  // Discount Type tab clicks
+  if (btnTypePercent) {
+    btnTypePercent.addEventListener('click', () => setDiscountType('percent'));
+  }
+  if (btnTypeFlat) {
+    btnTypeFlat.addEventListener('click', () => setDiscountType('flat'));
+  }
+
+  // Min Order preset button clicks
+  minOrderPresetsContainer?.querySelectorAll('.min-order-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const min = Number(btn.getAttribute('data-min'));
+      if (inputOfferMinOrder) inputOfferMinOrder.value = min;
+      minOrderPresetsContainer.querySelectorAll('.min-order-preset-btn').forEach(b => b.classList.toggle('active', b === btn));
+      updateOfferPreview();
+    });
+  });
+
+  // Free delivery threshold preset button clicks
+  thresholdPresetsContainer?.querySelectorAll('.threshold-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const th = Number(btn.getAttribute('data-thresh'));
+      if (inputFreeDeliveryThreshold) inputFreeDeliveryThreshold.value = th;
+      thresholdPresetsContainer.querySelectorAll('.threshold-preset-btn').forEach(b => b.classList.toggle('active', b === btn));
+      updateDeliveryPreview();
+    });
+  });
+
+  // Minimum Order Value (MOV) preset button clicks
+  movPresetsContainer?.querySelectorAll('.mov-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mov = Number(btn.getAttribute('data-mov'));
+      if (inputMinOrderValue) inputMinOrderValue.value = mov;
+      movPresetsContainer.querySelectorAll('.mov-preset-btn').forEach(b => b.classList.toggle('active', b === btn));
+      updateDeliveryPreview();
+    });
+  });
+
+  // Toggle Free Delivery Threshold content opacity
+  if (inputFreeDeliveryEnabled) {
+    inputFreeDeliveryEnabled.addEventListener('change', () => {
+      const wrap = document.getElementById('free-delivery-threshold-wrap');
+      if (wrap) wrap.style.opacity = inputFreeDeliveryEnabled.checked ? '1' : '0.4';
+      updateDeliveryPreview();
+    });
+  }
+
+  // Real-time input updates for offer preview
+  [inputOfferActive, inputOfferCode, inputOfferDiscount, inputOfferMinOrder, inputOfferTitle, inputOfferSubtext, inputOfferFreeDelivery].forEach(input => {
+    if (input) {
+      input.addEventListener('input', () => {
+        if (input === inputOfferCode && inputOfferCode.value) {
+          inputOfferCode.value = inputOfferCode.value.toUpperCase();
+        }
+        if (input === inputOfferDiscount) {
+          const val = Number(inputOfferDiscount.value);
+          discountPresetsContainer?.querySelectorAll('.offer-preset-btn').forEach(b => b.classList.toggle('active', Number(b.getAttribute('data-val')) === val));
+        }
+        if (input === inputOfferMinOrder) {
+          const val = Number(inputOfferMinOrder.value);
+          minOrderPresetsContainer?.querySelectorAll('.min-order-preset-btn').forEach(b => b.classList.toggle('active', Number(b.getAttribute('data-min')) === val));
+        }
+        updateOfferPreview();
+      });
+      input.addEventListener('change', updateOfferPreview);
+    }
+  });
+
+  // Real-time input updates for delivery preview
+  [inputFreeDeliveryEnabled, inputFreeDeliveryThreshold, inputMinOrderValue, inputDeliveryFeeStandard, inputMaxActiveOrders].forEach(input => {
+    if (input) {
+      input.addEventListener('input', () => {
+        if (input === inputFreeDeliveryThreshold) {
+          const val = Number(inputFreeDeliveryThreshold.value);
+          thresholdPresetsContainer?.querySelectorAll('.threshold-preset-btn').forEach(b => b.classList.toggle('active', Number(b.getAttribute('data-thresh')) === val));
+        }
+        if (input === inputMinOrderValue) {
+          const val = Number(inputMinOrderValue.value);
+          movPresetsContainer?.querySelectorAll('.mov-preset-btn').forEach(b => b.classList.toggle('active', Number(b.getAttribute('data-mov')) === val));
+        }
+        if (input === inputMaxActiveOrders) {
+          const val = Number(inputMaxActiveOrders.value);
+          maxOrdersPresetsContainer?.querySelectorAll('.max-orders-preset-btn').forEach(b => b.classList.toggle('active', Number(b.getAttribute('data-limit')) === val));
+        }
+        updateDeliveryPreview();
+      });
+      input.addEventListener('change', updateDeliveryPreview);
+    }
+  });
+
+  // Save promotional offer form
+  if (formStoreOffer) {
+    formStoreOffer.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const active = inputOfferActive ? inputOfferActive.checked : true;
+      const code = (inputOfferCode?.value || 'TAJ15').trim().toUpperCase() || 'TAJ15';
+      const type = inputOfferType?.value === 'flat' ? 'flat' : 'percent';
+      const rawDiscount = Number(inputOfferDiscount?.value || (type === 'flat' ? 100 : 20));
+      const discount = type === 'flat' ? Math.max(1, Math.min(10000, rawDiscount)) : Math.max(1, Math.min(100, rawDiscount));
+      const minOrder = Math.max(0, Number(inputOfferMinOrder?.value || 0));
+      const title = inputOfferTitle?.value?.trim() || 'Craving SMM Taj Imperia? Get Special Discount Today!';
+      const subtext = inputOfferSubtext?.value?.trim() || 'Use coupon code at checkout for special discount.';
+      const freeDelivWithCoupon = inputOfferFreeDelivery ? inputOfferFreeDelivery.checked : true;
+
+      const saveBtn = document.getElementById('btn-save-offer');
+      const origHtml = saveBtn ? saveBtn.innerHTML : '';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.setOffer({
+          offerActive: active,
+          offerCode: code,
+          offerDiscountType: type,
+          offerDiscountPercent: type === 'percent' ? discount : 20,
+          offerDiscountAmount: type === 'flat' ? discount : 100,
+          offerMinOrder: minOrder,
+          offerTitle: title,
+          offerSubtext: subtext,
+          offerFreeDelivery: freeDelivWithCoupon
+        });
+        assertCloudSettingsSynced(res);
+
+        updateOfferPreview();
+        const discLabel = type === 'flat' ? `₹${discount} OFF` : `${discount}% OFF`;
+        const minMsg = minOrder > 0 ? ` on orders above ₹${minOrder}` : '';
+        // Auto-close promo offer panel on save
+        document.querySelector('.btn-close-offer-panel[data-target="offer-card-promo"]')?.click();
+        showToast(`🎉 Settings saved! Coupon ${code} (${discLabel}${minMsg}) is now active.`, 'success');
+        if (saveBtn) {
+          saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> Saved!';
+          setTimeout(() => {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = origHtml;
+          }, 1500);
+        }
+      } catch (err) {
+        console.error('[Admin] Error saving offer settings:', err);
+        dataService.settingsCache = prevSettings;
+        try { localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings)); } catch (_) {}
+        updateOfferPreview();
+        showToast(`⚠️ Could not sync settings to cloud: ${err?.message || 'Check connection'}`, 'error');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = origHtml;
+        }
+      }
+    });
+  }
+
+  if (btnSaveOffer && formStoreOffer) {
+    btnSaveOffer.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (typeof formStoreOffer.requestSubmit === 'function') {
+        formStoreOffer.requestSubmit();
+      } else {
+        formStoreOffer.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+    });
+  }
+
+  // Save unlocked deals form
+  if (formUnlockedDeals) {
+    formUnlockedDeals.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const isEnabled = inputUnlockedDealsActive ? inputUnlockedDealsActive.checked : false;
+      const rawMin = Number(inputUnlockedDealsMin?.value);
+      const minOrder = Number.isFinite(rawMin) && rawMin >= 10 ? Math.round(rawMin) : 199;
+      const rawPct = Number(inputUnlockedDealsPct?.value);
+      const discountPct = Number.isFinite(rawPct) && rawPct >= 1 ? Math.min(50, Math.round(rawPct)) : 15;
+      const title = inputUnlockedDealsTitle?.value?.trim() || 'Wholesale Club Deals';
+      const subtext = inputUnlockedDealsSubtext?.value?.trim() || `Shop for ₹${minOrder} to unlock special menu prices!`;
+
+      const saveBtn = document.getElementById('btn-save-unlocked-deals');
+      const origHtml = saveBtn ? saveBtn.innerHTML : '';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.setUnlockedDeals({
+          unlockedDealsEnabled: isEnabled,
+          unlockedDealsMinOrder: minOrder,
+          unlockedDealsDiscountPct: discountPct,
+          unlockedDealsTitle: title,
+          unlockedDealsSubtext: subtext
+        });
+        assertCloudSettingsSynced(res);
+
+        updateUnlockedDealsPreview();
+        const statusMsg = isEnabled ? `Active (${discountPct}% OFF above ₹${minOrder})` : 'Disabled';
+        // Auto-close unlocked deals panel on save
+        document.querySelector('.btn-close-offer-panel[data-target="offer-card-unlocked"]')?.click();
+        showToast(`🎉 Unlocked Deals saved! Status: ${statusMsg}`, 'success');
+        if (saveBtn) {
+          saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> Saved!';
+          setTimeout(() => {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = origHtml;
+          }, 1500);
+        }
+      } catch (err) {
+        console.error('[Admin] Error saving unlocked deals settings:', err);
+        dataService.settingsCache = prevSettings;
+        try { localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings)); } catch (_) {}
+        updateUnlockedDealsPreview();
+        showToast(`⚠️ Could not sync deals settings to cloud: ${err?.message || 'Check connection'}`, 'error');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = origHtml;
+        }
+      }
+    });
+
+    [inputUnlockedDealsActive, inputUnlockedDealsMin, inputUnlockedDealsPct, inputUnlockedDealsTitle, inputUnlockedDealsSubtext].forEach(input => {
+      if (input) {
+        input.addEventListener('input', updateUnlockedDealsPreview);
+        input.addEventListener('change', updateUnlockedDealsPreview);
+      }
+    });
+
+    document.querySelectorAll('#unlocked-min-presets .unlocked-min-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = Number(btn.getAttribute('data-val'));
+        if (inputUnlockedDealsMin) inputUnlockedDealsMin.value = val;
+        document.querySelectorAll('#unlocked-min-presets .unlocked-min-btn').forEach(b => b.classList.toggle('active', b === btn));
+        if (inputUnlockedDealsSubtext) {
+          const cur = inputUnlockedDealsSubtext.value || '';
+          if (!cur || /^Shop for ₹\d+ to unlock special menu prices!$/i.test(cur)) {
+            inputUnlockedDealsSubtext.value = `Shop for ₹${val} to unlock special menu prices!`;
+          }
+        }
+        updateUnlockedDealsPreview();
+      });
+    });
+
+    document.querySelectorAll('#unlocked-pct-presets .unlocked-pct-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = Number(btn.getAttribute('data-val'));
+        if (inputUnlockedDealsPct) inputUnlockedDealsPct.value = val;
+        document.querySelectorAll('#unlocked-pct-presets .unlocked-pct-btn').forEach(b => b.classList.toggle('active', b === btn));
+        updateUnlockedDealsPreview();
+      });
+    });
+  }
+
+  if (btnSaveUnlockedDeals && formUnlockedDeals) {
+    btnSaveUnlockedDeals.addEventListener('click', (e) => {
+      e.preventDefault();
+      formUnlockedDeals.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    });
+  }
+
+  // ========================================================
+  // 5B. COLLAPSIBLE ACCORDION FOR OFFERS SETTINGS HUB
+  // ========================================================
+  function initOffersAccordion() {
+    const promoCard = document.getElementById('offer-card-promo');
+    const unlockedCard = document.getElementById('offer-card-unlocked');
+    const btnPromo = document.getElementById('btn-toggle-promo-offer');
+    const btnUnlocked = document.getElementById('btn-toggle-unlocked-deals');
+    const bodyPromo = document.getElementById('offer-body-promo');
+    const bodyUnlocked = document.getElementById('offer-body-unlocked');
+    const headerPromo = document.getElementById('offer-header-promo');
+    const headerUnlocked = document.getElementById('offer-header-unlocked');
+
+    function toggleOfferCard(card, body, btn, forceOpen = null) {
+      if (!card || !body || !btn) return;
+      const isOpen = card.classList.contains('is-open');
+      const shouldOpen = forceOpen !== null ? forceOpen : !isOpen;
+
+      if (shouldOpen) {
+        // When opening one card, collapse the other to save viewport space and avoid scrolling
+        if (card === promoCard) {
+          toggleOfferCard(unlockedCard, bodyUnlocked, btnUnlocked, false);
+        } else if (card === unlockedCard) {
+          toggleOfferCard(promoCard, bodyPromo, btnPromo, false);
+        }
+      }
+
+      card.classList.toggle('is-open', shouldOpen);
+      btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      const header = card.querySelector('.offer-collapsible-header');
+      if (header) {
+        header.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      }
+      const textSpan = btn.querySelector('.toggle-btn-text');
+      if (textSpan) {
+        textSpan.textContent = shouldOpen ? 'Close Settings' : 'Edit Settings';
+      }
+      body.style.display = shouldOpen ? 'block' : 'none';
+    }
+
+    if (btnPromo) {
+      btnPromo.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleOfferCard(promoCard, bodyPromo, btnPromo);
+      });
+    }
+    if (headerPromo) {
+      headerPromo.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, a, label')) return;
+        toggleOfferCard(promoCard, bodyPromo, btnPromo);
+      });
+      headerPromo.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target.closest('button, input, select, a, label')) return;
+          e.preventDefault();
+          toggleOfferCard(promoCard, bodyPromo, btnPromo);
+        }
+      });
+    }
+
+    if (btnUnlocked) {
+      btnUnlocked.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleOfferCard(unlockedCard, bodyUnlocked, btnUnlocked);
+      });
+    }
+    if (headerUnlocked) {
+      headerUnlocked.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, a, label')) return;
+        toggleOfferCard(unlockedCard, bodyUnlocked, btnUnlocked);
+      });
+      headerUnlocked.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target.closest('button, input, select, a, label')) return;
+          e.preventDefault();
+          toggleOfferCard(unlockedCard, bodyUnlocked, btnUnlocked);
+        }
+      });
+    }
+
+    // Close buttons inside expanded forms
+    document.querySelectorAll('.btn-close-offer-panel').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const targetId = btn.getAttribute('data-target');
+        if (targetId === 'offer-card-promo') {
+          toggleOfferCard(promoCard, bodyPromo, btnPromo, false);
+        } else if (targetId === 'offer-card-unlocked') {
+          toggleOfferCard(unlockedCard, bodyUnlocked, btnUnlocked, false);
+        }
+      });
+    });
+
+    // Initialize both cards collapsed by default so view is compact and fits without scrolling
+    toggleOfferCard(promoCard, bodyPromo, btnPromo, false);
+    toggleOfferCard(unlockedCard, bodyUnlocked, btnUnlocked, false);
+  }
+
+  initOffersAccordion();
+
+  // ========================================================
+  // 5C. SUMMARY CHIPS SYNCHRONIZERS FOR HOURS & DELIVERY
+  // ========================================================
+  function syncHoursSummaryChips() {
+    const settings = dataService.getSettings();
+    const isClosed = settings.storeOpen === false || (typeof dataService.isStoreOpen === 'function' && !dataService.isStoreOpen());
+    const isPaused = !isClosed && settings.isRushPaused && settings.pauseUntil && Date.now() < settings.pauseUntil;
+
+    // 1. Kitchen Rush Snooze chips
+    const summaryRushStatus = document.getElementById('summary-rush-status');
+    const summaryRushMins = document.getElementById('summary-rush-mins');
+    const summaryRushReason = document.getElementById('summary-rush-reason');
+
+    if (summaryRushStatus) {
+      if (isClosed) {
+        summaryRushStatus.textContent = 'Store Closed';
+      } else if (isPaused) {
+        const remainingMs = Math.max(0, settings.pauseUntil - Date.now());
+        const mins = Math.ceil(remainingMs / 60000);
+        summaryRushStatus.textContent = `Paused (${mins}m left)`;
+      } else {
+        summaryRushStatus.textContent = 'Kitchen Online';
+      }
+    }
+
+    if (summaryRushMins) {
+      const minsVal = Number(rushRangeSlider?.value || settings.pauseMinutes || 20);
+      summaryRushMins.textContent = `${minsVal} Mins`;
+    }
+
+    if (summaryRushReason) {
+      const reasonText = (rushReasonInput?.value || settings.pauseReason || 'High kitchen rush').trim();
+      summaryRushReason.textContent = reasonText.length > 30 ? reasonText.slice(0, 27) + '...' : reasonText;
+    }
+
+    // 2. Daily Operating Timings & Helpline chips
+    const summaryScheduleStatus = document.getElementById('summary-schedule-status');
+    const summaryScheduleHours = document.getElementById('summary-schedule-hours');
+    const summarySchedulePhone = document.getElementById('summary-schedule-phone');
+    const scheduleStatusBadge = document.getElementById('schedule-status-badge');
+
+    const masterToggleOn = inputStoreOpen ? inputStoreOpen.checked : (settings.storeOpen !== false);
+    const clockOpen = typeof dataService.isStoreOpen === 'function' ? dataService.isStoreOpen() : masterToggleOn;
+    const storeIsOpen = masterToggleOn && clockOpen;
+    const openTime = inputOpenTime?.value?.trim() || settings.openTime || '11:00 AM';
+    const closeTime = inputCloseTime?.value?.trim() || settings.closeTime || '11:00 PM';
+    const rawPhone = inputRestaurantPhone?.value?.trim() || settings.restaurantPhone || settings.helpline || '+91 78297 42661';
+    const phoneFormatted = formatStorePhoneNumber(rawPhone);
+
+    if (summaryScheduleStatus) {
+      if (!masterToggleOn) {
+        summaryScheduleStatus.textContent = 'Store Closed';
+        summaryScheduleStatus.style.color = '#ef4444';
+      } else if (!clockOpen) {
+        summaryScheduleStatus.textContent = `Scheduled Closed (Opens ${openTime})`;
+        summaryScheduleStatus.style.color = '#f59e0b';
+      } else {
+        summaryScheduleStatus.textContent = 'Store Open';
+        summaryScheduleStatus.style.color = 'var(--color-success, #16a34a)';
+      }
+    }
+
+    if (summaryScheduleHours) {
+      summaryScheduleHours.textContent = `${openTime} – ${closeTime}`;
+    }
+
+    if (summarySchedulePhone) {
+      summarySchedulePhone.textContent = phoneFormatted;
+    }
+
+    if (scheduleStatusBadge) {
+      if (!masterToggleOn) {
+        scheduleStatusBadge.textContent = 'Closed';
+        scheduleStatusBadge.style.background = '#FEE2E2';
+        scheduleStatusBadge.style.color = '#991B1B';
+      } else if (!clockOpen) {
+        scheduleStatusBadge.textContent = `Opens ${openTime}`;
+        scheduleStatusBadge.style.background = '#FEF3C7';
+        scheduleStatusBadge.style.color = '#92400E';
+      } else {
+        scheduleStatusBadge.textContent = 'Open';
+        scheduleStatusBadge.style.background = '#D1FAE5';
+        scheduleStatusBadge.style.color = '#065F46';
+      }
+    }
+
+    // 3. Kitchen Dispatch Mode chips
+    if (typeof updateDirectDispatchUI === 'function') {
+      updateDirectDispatchUI();
+    }
+
+    // 4. Kitchen Preparing Time chips
+    if (typeof syncKitchenPrepPreview === 'function') {
+      syncKitchenPrepPreview(settings);
+    }
+  }
+
+  function syncDeliverySummaryChips() {
+    const settings = dataService.getSettings();
+
+    // 1. Delivery Options & Minimum Order Requirements chips
+    const summaryFree = document.getElementById('summary-delivery-free');
+    const summaryFee = document.getElementById('summary-delivery-fee');
+    const summaryMov = document.getElementById('summary-delivery-mov');
+    const summaryMaxOrders = document.getElementById('summary-delivery-max-orders');
+    const deliveryStatusBadge = document.getElementById('delivery-status-badge');
+
+    const freeEnabled = inputFreeDeliveryEnabled ? inputFreeDeliveryEnabled.checked : (settings.freeDeliveryEnabled !== false);
+    const freeThreshold = inputFreeDeliveryThreshold && inputFreeDeliveryThreshold.value !== '' ? Math.max(0, Number(inputFreeDeliveryThreshold.value)) : (settings.freeDeliveryThreshold !== undefined ? settings.freeDeliveryThreshold : 250);
+    const stdFee = inputDeliveryFeeStandard && inputDeliveryFeeStandard.value !== '' ? Math.max(0, Number(inputDeliveryFeeStandard.value)) : (settings.deliveryFeeStandard !== undefined ? settings.deliveryFeeStandard : 40);
+    const mov = inputMinOrderValue && inputMinOrderValue.value !== '' ? Math.max(0, Number(inputMinOrderValue.value)) : (settings.minOrderValue !== undefined ? settings.minOrderValue : (settings.minOrder ?? 0));
+    const maxActive = inputMaxActiveOrders ? Number(inputMaxActiveOrders.value || 2) : (settings.maxActiveOrdersPerCustomer !== undefined ? settings.maxActiveOrdersPerCustomer : 2);
+
+    if (summaryFree) {
+      if (!freeEnabled) {
+        summaryFree.textContent = 'Disabled';
+      } else if (freeThreshold === 0) {
+        summaryFree.textContent = 'Free for All (₹0)';
+      } else {
+        summaryFree.textContent = `₹${freeThreshold}`;
+      }
+    }
+    if (summaryFee) {
+      summaryFee.textContent = `₹${stdFee}`;
+    }
+    if (summaryMov) {
+      summaryMov.textContent = mov > 0 ? `₹${mov}` : '₹0 (No Limit)';
+    }
+    if (summaryMaxOrders) {
+      summaryMaxOrders.textContent = `${maxActive} Active`;
+    }
+    if (deliveryStatusBadge) {
+      deliveryStatusBadge.textContent = freeEnabled ? 'Active' : 'Disabled';
+      if (freeEnabled) {
+        deliveryStatusBadge.style.background = '#D1FAE5';
+        deliveryStatusBadge.style.color = '#065F46';
+        deliveryStatusBadge.classList.remove('paused');
+      } else {
+        deliveryStatusBadge.style.background = '#F3F4F6';
+        deliveryStatusBadge.style.color = '#6B7280';
+        deliveryStatusBadge.classList.add('paused');
+      }
+    }
+
+    // 2. Delivery Radius chip
+    const currentRadius = Number(deliveryRadiusSlider?.value || settings.deliveryRadiusKm || 7);
+    const summaryRadius = document.getElementById('summary-delivery-radius');
+    const deliveryRadiusBadge = document.getElementById('delivery-radius-badge');
+    if (summaryRadius) {
+      summaryRadius.textContent = `${currentRadius} km`;
+    }
+    if (deliveryRadiusBadge) {
+      deliveryRadiusBadge.textContent = `${currentRadius} KM Limit`;
+    }
+
+    // 3. Delivery Fleet chip
+    const riders = (typeof dataService.getRiders === 'function' ? dataService.getRiders() : []) || [];
+    const activeRoster = riders.filter(r => r && String(r.status || 'online').toLowerCase() !== 'inactive');
+    const onDutyCount = activeRoster.filter(r => String(r.status || 'online').toLowerCase() !== 'offline').length;
+    const summaryFleetActive = document.getElementById('summary-fleet-active');
+    const fleetBadge = document.getElementById('admin-riders-count-badge');
+    if (summaryFleetActive) {
+      summaryFleetActive.textContent = activeRoster.length > 0 ? `${onDutyCount}/${activeRoster.length} On Duty` : '0 Riders';
+    }
+    if (fleetBadge) {
+      fleetBadge.textContent = activeRoster.length > 0 ? `${onDutyCount}/${activeRoster.length} On Duty` : '0 Riders';
+    }
+  }
+
+  // ========================================================
+  // 5D. COLLAPSIBLE ACCORDION FOR STORE HOURS & RUSH
+  // ========================================================
+  function initHoursAccordion() {
+    const hoursCards = [
+      {
+        id: 'hours-card-rush',
+        card: document.getElementById('hours-card-rush'),
+        btn: document.getElementById('btn-toggle-rush'),
+        body: document.getElementById('hours-body-rush'),
+        header: document.getElementById('hours-header-rush')
+      },
+      {
+        id: 'hours-card-schedule',
+        card: document.getElementById('hours-card-schedule'),
+        btn: document.getElementById('btn-toggle-schedule'),
+        body: document.getElementById('hours-body-schedule'),
+        header: document.getElementById('hours-header-schedule')
+      },
+      {
+        id: 'hours-card-dispatch',
+        card: document.getElementById('hours-card-dispatch'),
+        btn: document.getElementById('btn-toggle-dispatch'),
+        body: document.getElementById('hours-body-dispatch'),
+        header: document.getElementById('hours-header-dispatch')
+      },
+      {
+        id: 'hours-card-prep',
+        card: document.getElementById('hours-card-prep'),
+        btn: document.getElementById('btn-toggle-prep'),
+        body: document.getElementById('hours-body-prep'),
+        header: document.getElementById('hours-header-prep')
+      }
+    ];
+
+    function toggleHoursCard(card, body, btn, forceOpen = null, header = null) {
+      if (!card || !body || !btn) return;
+      const isOpen = card.classList.contains('is-open');
+      const shouldOpen = forceOpen !== null ? forceOpen : !isOpen;
+
+      if (shouldOpen) {
+        // When opening one card, collapse the other cards to save viewport space
+        hoursCards.forEach(item => {
+          if (item.card && item.card !== card) {
+            toggleHoursCard(item.card, item.body, item.btn, false, item.header);
+          }
+        });
+      }
+
+      card.classList.toggle('is-open', shouldOpen);
+      btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      if (header) {
+        header.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      }
+      const textSpan = btn.querySelector('.toggle-btn-text');
+      if (textSpan) {
+        textSpan.textContent = shouldOpen ? 'Close Settings' : 'Edit Settings';
+      }
+      body.style.display = shouldOpen ? 'block' : 'none';
+    }
+
+    hoursCards.forEach(item => {
+      if (item.btn) {
+        item.btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          toggleHoursCard(item.card, item.body, item.btn, null, item.header);
+        });
+      }
+      if (item.header) {
+        item.header.addEventListener('click', (e) => {
+          if (e.target.closest('button, input, select, a, label')) return;
+          toggleHoursCard(item.card, item.body, item.btn, null, item.header);
+        });
+        item.header.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            if (e.target.closest('button, input, select, a, label')) return;
+            e.preventDefault();
+            toggleHoursCard(item.card, item.body, item.btn, null, item.header);
+          }
+        });
+      }
+    });
+
+    // Close buttons inside expanded panels
+    document.querySelectorAll('.btn-close-hours-panel').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const targetId = btn.getAttribute('data-target');
+        const target = hoursCards.find(item => item.id === targetId);
+        if (target) {
+          toggleHoursCard(target.card, target.body, target.btn, false, target.header);
+        }
+      });
+    });
+
+    // Initialize cards collapsed by default so view is compact and fits without scrolling
+    hoursCards.forEach(item => {
+      toggleHoursCard(item.card, item.body, item.btn, false, item.header);
+    });
+  }
+
+  // ========================================================
+  // 5E. COLLAPSIBLE ACCORDION FOR DELIVERY OPTIONS HUB
+  // ========================================================
+  function initDeliveryAccordion() {
+    const optionsCard = document.getElementById('delivery-card-options');
+    const radiusCard = document.getElementById('delivery-card-radius');
+    const fleetCard = document.getElementById('delivery-card-fleet');
+
+    const btnOptions = document.getElementById('btn-toggle-delivery-options');
+    const btnRadius = document.getElementById('btn-toggle-delivery-radius');
+    const btnFleet = document.getElementById('btn-toggle-delivery-fleet');
+
+    const bodyOptions = document.getElementById('delivery-body-options');
+    const bodyRadius = document.getElementById('delivery-body-radius');
+    const bodyFleet = document.getElementById('delivery-body-fleet');
+
+    const headerOptions = document.getElementById('delivery-header-options');
+    const headerRadius = document.getElementById('delivery-header-radius');
+    const headerFleet = document.getElementById('delivery-header-fleet');
+
+    function toggleDeliveryCard(card, body, btn, forceOpen = null) {
+      if (!card || !body || !btn) return;
+      const isOpen = card.classList.contains('is-open');
+      const shouldOpen = forceOpen !== null ? forceOpen : !isOpen;
+
+      if (shouldOpen) {
+        // Mutual exclusion: when opening one card, collapse the others to save viewport space
+        if (card === optionsCard) {
+          toggleDeliveryCard(radiusCard, bodyRadius, btnRadius, false);
+          toggleDeliveryCard(fleetCard, bodyFleet, btnFleet, false);
+        } else if (card === radiusCard) {
+          toggleDeliveryCard(optionsCard, bodyOptions, btnOptions, false);
+          toggleDeliveryCard(fleetCard, bodyFleet, btnFleet, false);
+        } else if (card === fleetCard) {
+          toggleDeliveryCard(optionsCard, bodyOptions, btnOptions, false);
+          toggleDeliveryCard(radiusCard, bodyRadius, btnRadius, false);
+        }
+      }
+
+      card.classList.toggle('is-open', shouldOpen);
+      btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      const header = card.querySelector('.offer-collapsible-header');
+      if (header) {
+        header.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      }
+      const textSpan = btn.querySelector('.toggle-btn-text');
+      if (textSpan) {
+        if (card === fleetCard) {
+          textSpan.textContent = shouldOpen ? 'Close Fleet' : 'View Fleet';
+        } else {
+          textSpan.textContent = shouldOpen ? 'Close Settings' : 'Edit Settings';
+        }
+      }
+      body.style.display = shouldOpen ? 'block' : 'none';
+      if (card === fleetCard && shouldOpen && typeof dataService.syncRidersFromSupabase === 'function') {
+        dataService.syncRidersFromSupabase(true).catch(() => {});
+      }
+    }
+
+    if (btnOptions) {
+      btnOptions.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleDeliveryCard(optionsCard, bodyOptions, btnOptions);
+      });
+    }
+    if (headerOptions) {
+      headerOptions.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, a, label')) return;
+        toggleDeliveryCard(optionsCard, bodyOptions, btnOptions);
+      });
+      headerOptions.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target.closest('button, input, select, a, label')) return;
+          e.preventDefault();
+          toggleDeliveryCard(optionsCard, bodyOptions, btnOptions);
+        }
+      });
+    }
+
+    if (btnRadius) {
+      btnRadius.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleDeliveryCard(radiusCard, bodyRadius, btnRadius);
+      });
+    }
+    if (headerRadius) {
+      headerRadius.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, a, label')) return;
+        toggleDeliveryCard(radiusCard, bodyRadius, btnRadius);
+      });
+      headerRadius.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target.closest('button, input, select, a, label')) return;
+          e.preventDefault();
+          toggleDeliveryCard(radiusCard, bodyRadius, btnRadius);
+        }
+      });
+    }
+
+    if (btnFleet) {
+      btnFleet.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleDeliveryCard(fleetCard, bodyFleet, btnFleet);
+      });
+    }
+    if (headerFleet) {
+      headerFleet.addEventListener('click', (e) => {
+        if (e.target.closest('button, input, select, a, label')) return;
+        toggleDeliveryCard(fleetCard, bodyFleet, btnFleet);
+      });
+      headerFleet.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (e.target.closest('button, input, select, a, label')) return;
+          e.preventDefault();
+          toggleDeliveryCard(fleetCard, bodyFleet, btnFleet);
+        }
+      });
+    }
+
+    // Close buttons inside expanded panels
+    document.querySelectorAll('.btn-close-delivery-panel').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const targetId = btn.getAttribute('data-target');
+        if (targetId === 'delivery-card-options') {
+          toggleDeliveryCard(optionsCard, bodyOptions, btnOptions, false);
+        } else if (targetId === 'delivery-card-radius') {
+          toggleDeliveryCard(radiusCard, bodyRadius, btnRadius, false);
+        } else if (targetId === 'delivery-card-fleet') {
+          toggleDeliveryCard(fleetCard, bodyFleet, btnFleet, false);
+        }
+      });
+    });
+
+    // Initialize all 3 cards collapsed by default
+    toggleDeliveryCard(optionsCard, bodyOptions, btnOptions, false);
+    toggleDeliveryCard(radiusCard, bodyRadius, btnRadius, false);
+    toggleDeliveryCard(fleetCard, bodyFleet, btnFleet, false);
+  }
+
+  // Initialize Hours & Delivery Accordions and initial chip values
+  initHoursAccordion();
+  initDeliveryAccordion();
+  syncHoursSummaryChips();
+  syncDeliverySummaryChips();
+
+
+  // Save delivery options form
+  if (formStoreDelivery) {
+    formStoreDelivery.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const freeDelivEnabled = inputFreeDeliveryEnabled ? inputFreeDeliveryEnabled.checked : true;
+      const freeDelivThreshold = Math.max(0, Number(inputFreeDeliveryThreshold?.value !== '' ? inputFreeDeliveryThreshold.value : 250));
+      const minOrderVal = Math.max(0, Number(inputMinOrderValue?.value !== '' ? inputMinOrderValue.value : 0));
+      const stdFee = Math.max(0, Number(inputDeliveryFeeStandard?.value !== '' ? inputDeliveryFeeStandard.value : 40));
+      const radiusKm = Number(deliveryRadiusSlider?.value || 7);
+      const maxActive = Math.max(1, Number(inputMaxActiveOrders?.value || 2));
+
+      const saveBtn = document.getElementById('btn-save-delivery');
+      const origHtml = saveBtn ? saveBtn.innerHTML : '';
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+      }
+
+      const prevSettings = { ...(dataService.getSettings() || {}) };
+      try {
+        const res = await dataService.setDeliverySettings({
+          freeDeliveryEnabled: freeDelivEnabled,
+          freeDeliveryThreshold: freeDelivThreshold,
+          minOrderValue: minOrderVal,
+          deliveryFeeStandard: stdFee,
+          deliveryRadiusKm: radiusKm,
+          maxActiveOrdersPerCustomer: maxActive
+        });
+        assertCloudSettingsSynced(res);
+
+        updateDeliveryPreview();
+        if (typeof syncDeliverySummaryChips === 'function') {
+          syncDeliverySummaryChips();
+        }
+        const freeMsg = freeDelivEnabled
+          ? (freeDelivThreshold === 0 ? 'Free delivery on ALL orders is active!' : `Free delivery on orders above ₹${freeDelivThreshold} is active!`)
+          : `Flat delivery fee of ₹${Math.round(stdFee)} is active!`;
+        const movMsg = minOrderVal > 0 ? ` Minimum order: ₹${minOrderVal}.` : ' No minimum order limit.';
+        // Auto-close delivery options panel on save
+        document.querySelector('.btn-close-delivery-panel[data-target="delivery-card-options"]')?.click();
+        showToast(`🚚 Delivery settings saved!${movMsg} Max active orders: ${maxActive} at a time. ${freeMsg}`, 'success');
+        if (saveBtn) {
+          saveBtn.innerHTML = '<i class="fa-solid fa-check"></i> Saved!';
+          setTimeout(() => {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = origHtml;
+          }, 1500);
+        }
+      } catch (err) {
+        console.error('[Admin] Error saving delivery settings:', err);
+        dataService.settingsCache = prevSettings;
+        try { localStorage.setItem('quickbite_settings', JSON.stringify(prevSettings)); } catch (_) {}
+        updateDeliveryPreview();
+        if (typeof syncDeliverySummaryChips === 'function') syncDeliverySummaryChips();
+        showToast(`⚠️ Could not sync delivery settings to cloud: ${err?.message || 'Check connection'}`, 'error');
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = origHtml;
+        }
+      }
+    });
+  }
+
+  if (btnSaveDelivery && formStoreDelivery) {
+    btnSaveDelivery.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (typeof formStoreDelivery.requestSubmit === 'function') {
+        formStoreDelivery.requestSubmit();
+      } else {
+        formStoreDelivery.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+    });
+  }
+
+  // ========================================================
+  // DELIVERY BOY FLEET DIRECTORY CONTROLLER (Read-Only)
+  // Fleet onboarding and PIN management are securely isolated in Owner Portal
+  // ========================================================
+  const adminRidersGrid = document.getElementById('admin-riders-grid');
+  const adminRidersCountBadge = document.getElementById('admin-riders-count-badge');
+
+  function renderAdminRidersFleet() {
+    if (!adminRidersGrid) return;
+    const riders = dataService.getRiders();
+    const activeRoster = (riders || []).filter(r => r && String(r.status || 'online').toLowerCase() !== 'inactive');
+    const onDutyCount = activeRoster.filter(r => String(r.status || 'online').toLowerCase() !== 'offline').length;
+
+    if (adminRidersCountBadge) {
+      adminRidersCountBadge.textContent = activeRoster.length > 0 ? `${onDutyCount}/${activeRoster.length} On Duty` : '0 Riders';
+    }
+    if (typeof syncDeliverySummaryChips === 'function') {
+      syncDeliverySummaryChips();
+    }
+
+    if (!riders || riders.length === 0) {
+      adminRidersGrid.innerHTML = `
+        <div style="grid-column: 1 / -1; padding: 30px; text-align: center; background: rgba(255,255,255,0.03); border: 1px dashed var(--admin-border); border-radius: 12px; color: var(--admin-text-muted);">
+          <i class="fa-solid fa-motorcycle" style="font-size: 2rem; margin-bottom: 8px; opacity: 0.5;"></i>
+          <p style="margin: 0; font-weight: 700;">No delivery boys registered yet.</p>
+          <p style="margin: 4px 0 0 0; font-size: 0.85rem;">Delivery boys and their secret login PINs are onboarded and managed securely in the Owner Portal.</p>
+        </div>
+      `;
+      return;
+    }
+
+    adminRidersGrid.innerHTML = riders.map(r => {
+      const riderId = escapeHtml(r.id || r.phone || '');
+      const name = escapeHtml(r.name || 'Delivery Partner');
+      const rawPhone = (r.phone || '').trim();
+      const phoneDigits = rawPhone.replace(/\D/g, '');
+      const hasRealPhone = phoneDigits.length >= 10;
+      const dialerPhone = hasRealPhone ? phoneDigits.slice(-10) : '';
+      const formattedPhone = hasRealPhone ? `+91 ${dialerPhone.slice(0, 5)} ${dialerPhone.slice(5)}` : escapeHtml(rawPhone);
+      const callLink = hasRealPhone ? `tel:+91${dialerPhone}` : '#';
+      const waLink = hasRealPhone ? `https://wa.me/91${dialerPhone}?text=${encodeURIComponent(`Hello ${r.name || 'Rider'}, regarding SMM Taj Imperia food delivery.`)}` : '#';
+
+      const vehicle = escapeHtml(r.vehicle || '🏍️ Bike');
+      const rawAvatar = r.avatar || ((vehicle.includes('🛵') || vehicle.toLowerCase().includes('scooter')) ? '🛵' : ((vehicle.includes('🚗') || vehicle.toLowerCase().includes('car')) ? '🚗' : ((vehicle.includes('🚲') || vehicle.toLowerCase().includes('bicycle')) ? '🚲' : ((vehicle.includes('⚡') || vehicle.toLowerCase().includes('electric') || vehicle.toLowerCase().includes('ev')) ? '⚡' : '🏍️'))));
+      const avatar = escapeHtml(rawAvatar);
+      const rawStatus = String(r.status || 'online').trim().toLowerCase();
+      const dutyClass = rawStatus === 'inactive' ? 'inactive' : (rawStatus === 'offline' ? 'offline' : 'online');
+      const dutyLabel = rawStatus === 'inactive' ? 'Deactivated' : (rawStatus === 'offline' ? 'Off Duty • On Break' : 'On Duty • Online');
+
+      return `
+        <div class="admin-rider-card" data-rider-id="${riderId}">
+          <div class="admin-rider-card-top">
+            <div class="admin-rider-identity">
+              <div class="admin-rider-avatar-wrap">
+                <span>${avatar}</span>
+              </div>
+              <div class="admin-rider-meta">
+                <h3 class="admin-rider-name" title="${name}">${name}</h3>
+                <div class="admin-rider-vehicle-pill" title="${vehicle}">
+                  <span>${vehicle}</span>
+                </div>
+              </div>
+            </div>
+            <div class="admin-rider-pin-badge" title="Secret login PIN is protected and managed in the Owner Portal">
+              <small><i class="fa-solid fa-shield-halved"></i> PIN</small>
+              <span class="pin-masked-dots">••••</span>
+            </div>
+          </div>
+
+          <div class="admin-rider-phone-row">
+            ${hasRealPhone ? `
+              <a href="${callLink}" class="admin-rider-phone-link" title="Call ${name}">
+                <i class="fa-solid fa-phone"></i> ${formattedPhone}
+              </a>
+            ` : `
+              <span class="admin-rider-no-phone">
+                <i class="fa-solid fa-phone-slash"></i> No phone added
+              </span>
+            `}
+          </div>
+
+          <div class="admin-rider-card-footer">
+            <span class="admin-rider-status-tag ${dutyClass}">
+              <span class="status-dot"></span>
+              <span>${dutyLabel}</span>
+            </span>
+            <div class="admin-rider-actions">
+              ${hasRealPhone ? `
+                <a href="${waLink}" target="_blank" rel="noopener noreferrer" class="btn-rider-wa" title="WhatsApp ${name}">
+                  <i class="fa-brands fa-whatsapp"></i>
+                </a>
+                <a href="${callLink}" class="btn-rider-call" title="Call ${name}">
+                  <i class="fa-solid fa-phone"></i> Call
+                </a>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // Subscribe to rider fleet changes across tabs/portals
+  dataService.subscribeToChanges('riders', () => {
+    renderAdminRidersFleet();
+  });
+  dataService.subscribeToChanges('rider_duty_updated', () => {
+    renderAdminRidersFleet();
+  });
+
+  // ========================================================
+  // 7. FOOD CORNERS & INSIDE COUNTERS CONTROLLER + GPS MAP PICKER
+  // ========================================================
+  const cornersOverviewPanel = document.getElementById('corners-overview-panel');
+  const cornerMenuPanel = document.getElementById('corner-menu-panel');
+  const btnBackToCorners = document.getElementById('btn-back-to-corners');
+  const cornerMenuAvatar = document.getElementById('corner-menu-avatar');
+  const cornerMenuTitle = document.getElementById('corner-menu-title');
+  const cornerMenuTypeBadge = document.getElementById('corner-menu-type-badge');
+  const cornerMenuDishCount = document.getElementById('corner-menu-dish-count');
+  const cornerMenuHint = document.getElementById('corner-menu-hint');
+  const btnCornerAddCat = document.getElementById('btn-corner-add-cat');
+  const btnCornerAddCombo = document.getElementById('btn-corner-add-combo');
+  const btnCornerAddDish = document.getElementById('btn-corner-add-dish');
+  const btnCornerEmptyAddDish = document.getElementById('btn-corner-empty-add-dish');
+  const cornerMenuCatCount = document.getElementById('corner-menu-cat-count');
+  const cornerMenuCategoriesList = document.getElementById('corner-menu-categories-list');
+  const cornerDishSearchInput = document.getElementById('corner-dish-search-input');
+  const btnClearCornerDishSearch = document.getElementById('btn-clear-corner-dish-search');
+  const cornerDishesGrid = document.getElementById('corner-dishes-grid');
+  const cornerDishesEmptyState = document.getElementById('corner-dishes-empty-state');
+  const cornerDishesEmptyTitle = document.getElementById('corner-dishes-empty-title');
+  const cornerDishesEmptyDesc = document.getElementById('corner-dishes-empty-desc');
+  const adminCornersGrid = document.getElementById('admin-corners-grid');
+  const cornersCountBadge = document.getElementById('corners-count-badge');
+  const cornersEmptyState = document.getElementById('corners-empty-state');
+  const btnOpenAddCorner = document.getElementById('btn-open-add-corner');
+  const btnEmptyAddCorner = document.getElementById('btn-empty-add-corner');
+  const adminMultiCornerMode = document.getElementById('admin-multi-corner-mode');
+  const btnSaveMultiCornerMode = document.getElementById('btn-save-multi-corner-mode');
+
+  const modalCornerBackdrop = document.getElementById('modal-corner-backdrop');
+  const modalCornerClose = document.getElementById('modal-corner-close');
+  const btnCancelCorner = document.getElementById('btn-cancel-corner');
+  const formCorner = document.getElementById('form-corner');
+  const btnSaveCorner = document.getElementById('btn-save-corner');
+  const cornerEditId = document.getElementById('corner-edit-id');
+  const cornerModalTitle = document.getElementById('corner-modal-title');
+  const cornerModalIcon = document.getElementById('corner-modal-icon');
+  const cornerTypeOutsideRadio = document.getElementById('corner-type-outside');
+  const cornerTypePersonalRadio = document.getElementById('corner-type-personal');
+  const cornerNameInput = document.getElementById('corner-name-input');
+  const cornerEmojiInput = document.getElementById('corner-emoji-input');
+  const cornerImageInput = document.getElementById('corner-image-input');
+  const cornerSortOrderInput = document.getElementById('corner-sort-order-input');
+  const cornerKitchenEnabledToggle = document.getElementById('corner-kitchen-enabled-toggle');
+  const cornerPrepMinInput = document.getElementById('corner-prep-min-input');
+  const cornerPrepMaxInput = document.getElementById('corner-prep-max-input');
+  const cornerPrepPresetBtns = document.querySelectorAll('.btn-corner-prep-preset');
+  cornerPrepPresetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const pMin = btn.getAttribute('data-min') ?? '';
+      const pMax = btn.getAttribute('data-max') ?? '';
+      if (cornerPrepMinInput) cornerPrepMinInput.value = pMin;
+      if (cornerPrepMaxInput) cornerPrepMaxInput.value = pMax;
+    });
+  });
+  const cornerPersonalSection = document.getElementById('corner-personal-section');
+  const cornerOutsideSection = document.getElementById('corner-outside-section');
+  const cornerPersonalOffersToggle = document.getElementById('corner-personal-offers-toggle');
+  const cornerPinInput = document.getElementById('corner-pin-input');
+  const cornerSoftwareFeeInput = document.getElementById('corner-software-fee-input');
+  const cornerLatInput = document.getElementById('corner-lat-input');
+  const cornerLngInput = document.getElementById('corner-lng-input');
+  const cornerAddressInput = document.getElementById('corner-address-input');
+  const cornerDistanceBadge = document.getElementById('corner-distance-badge');
+  const cornerMapSearchInput = document.getElementById('corner-map-search-input');
+  const btnCornerMapSearch = document.getElementById('btn-corner-map-search');
+  const btnCornerMapAnchor = document.getElementById('btn-corner-map-anchor');
+  const cornerMapSearchResults = document.getElementById('corner-map-search-results');
+  const cornerHandoverMode = document.getElementById('corner-handover-mode');
+  const cornerDeliveryMode = document.getElementById('corner-delivery-mode');
+  const cornerFixedFeeGroup = document.getElementById('corner-fixed-fee-group');
+  const cornerDeliveryFeeInput = document.getElementById('corner-delivery-fee-input');
+  const cornerPromoAllowed = document.getElementById('corner-promo-allowed');
+  const cornerPromoCode = document.getElementById('corner-promo-code');
+  const cornerCouponBearer = document.getElementById('corner-coupon-bearer');
+  const cornerPromoMaxPct = document.getElementById('corner-promo-max-pct');
+  const cornerPromoMaxAmt = document.getElementById('corner-promo-max-amt');
+  const cornerDynamicEnabled = document.getElementById('corner-dynamic-enabled');
+  const cornerDynamicMin = document.getElementById('corner-dynamic-min');
+  const cornerDynamicPct = document.getElementById('corner-dynamic-pct');
+  const cornerImagePreview = document.getElementById('corner-image-preview');
+  const cornerFileUpload = document.getElementById('corner-file-upload');
+  const cornerUploadStatus = document.getElementById('corner-upload-status');
+  const btnClearCornerImg = document.getElementById('btn-clear-corner-img');
+  const btnCornerDetectGps = document.getElementById('btn-corner-detect-gps');
+  const btnCornerDetectGpsText = document.getElementById('btn-corner-detect-gps-text');
+  const btnCornerLayerStreet = document.getElementById('btn-corner-layer-street');
+  const btnCornerLayerSat = document.getElementById('btn-corner-layer-sat');
+  const cornerMapLiveAddrPreview = document.getElementById('corner-map-live-address-preview');
+  const mainCornerImgPreview = document.getElementById('admin-main-corner-img-preview');
+  const mainCornerFileUpload = document.getElementById('admin-main-corner-file-upload');
+  const mainCornerUploadStatus = document.getElementById('admin-main-corner-upload-status');
+  const btnResetMainCornerImg = document.getElementById('btn-reset-main-corner-img');
+
+  let cornerLeafletMap = null;
+  let cornerLeafletMarker = null;
+  let saveraAnchorMarker = null;
+  let cornerStreetLayer = null;
+  let cornerSatLayer = null;
+  let cornerLayerType = 'street';
+  let cornerMapSearchTimer = null;
+  let cornerUserEditedAddr = false;
+  let isSavingCorner = false;
+  let isUploadingCornerPhoto = false;
+  let pendingCornerUploadedR2Key = '';
+
+  function updateCornerModalImagePreview(rawUrl) {
+    if (!cornerImagePreview) return;
+    const clean = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(rawUrl, '/images/taj-logo.png')
+      : (rawUrl || '/images/taj-logo.png');
+    cornerImagePreview.src = clean || '/images/taj-logo.png';
+  }
+
+  function updateCornerDistanceReadout(lat, lng) {
+    if (!cornerDistanceBadge) return;
+    const pLat = Number(lat);
+    const pLng = Number(lng);
+    if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) {
+      cornerDistanceBadge.textContent = '📍 Tap map to set pin';
+      return;
+    }
+    const km = computeRoadDistanceKm(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, pLat, pLng);
+    if (km === null) {
+      cornerDistanceBadge.textContent = '📍 Custom GPS Pin';
+      return;
+    }
+    const meters = Math.round(km * 1000);
+    cornerDistanceBadge.textContent = meters < 1000
+      ? `📍 ${meters} m from SMM Taj Main`
+      : `📍 ${km.toFixed(2)} km from SMM Taj Main`;
+  }
+
+  let cornerReverseGeocodeSeq = 0;
+  let cornerSearchSeq = 0;
+
+  async function reverseGeocodeCornerCoords(lat, lng, autoFillInput = true) {
+    const reqSeq = ++cornerReverseGeocodeSeq;
+    if (cornerMapLiveAddrPreview) {
+      cornerMapLiveAddrPreview.textContent = 'Detecting landmark & street address...';
+    }
+    let resolvedAddr = '';
+    try {
+      const olaRes = await fetch(`/api/ola-maps?action=reverse&lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
+      if (reqSeq !== cornerReverseGeocodeSeq) return;
+      if (olaRes.ok) {
+        const olaData = await olaRes.json().catch(() => null);
+        const first = olaData?.results?.[0];
+        if (first?.formatted_address) {
+          resolvedAddr = String(first.formatted_address).trim();
+        }
+      }
+    } catch {}
+    if (reqSeq !== cornerReverseGeocodeSeq) return;
+    if (!resolvedAddr) {
+      try {
+        const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&zoom=18&addressdetails=1`);
+        if (reqSeq !== cornerReverseGeocodeSeq) return;
+        if (nomRes.ok) {
+          const nomData = await nomRes.json().catch(() => null);
+          if (nomData?.display_name) {
+            resolvedAddr = String(nomData.display_name).split(',').slice(0, 4).join(',').trim();
+          }
+        }
+      } catch {}
+    }
+    if (reqSeq !== cornerReverseGeocodeSeq) return;
+    const fallbackLabel = `Pinned Location (${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)})`;
+    const finalText = resolvedAddr || fallbackLabel;
+    if (cornerMapLiveAddrPreview) {
+      cornerMapLiveAddrPreview.textContent = finalText;
+    }
+    if (autoFillInput && !cornerUserEditedAddr && cornerAddressInput && resolvedAddr) {
+      cornerAddressInput.value = resolvedAddr.slice(0, 195);
+    }
+  }
+
+  function setCornerPinCoords(lat, lng, recenter = false, shouldReverse = true) {
+    const cleanLat = Number(Number(lat).toFixed(7));
+    const cleanLng = Number(Number(lng).toFixed(7));
+    if (cornerLatInput) cornerLatInput.value = cleanLat;
+    if (cornerLngInput) cornerLngInput.value = cleanLng;
+    updateCornerDistanceReadout(cleanLat, cleanLng);
+    if (cornerLeafletMarker) {
+      cornerLeafletMarker.setLatLng([cleanLat, cleanLng]);
+    }
+    if (cornerLeafletMap && recenter) {
+      cornerLeafletMap.setView([cleanLat, cleanLng], 18);
+    }
+    if (shouldReverse) {
+      reverseGeocodeCornerCoords(cleanLat, cleanLng, true);
+    }
+  }
+
+  function initCornerMapPicker(lat = RESTAURANT_COORDINATES.lat, lng = RESTAURANT_COORDINATES.lng) {
+    const mapContainer = document.getElementById('corner-leaflet-map');
+    if (!mapContainer) return;
+    const initLat = Number.isFinite(Number(lat)) ? Number(lat) : RESTAURANT_COORDINATES.lat;
+    const initLng = Number.isFinite(Number(lng)) ? Number(lng) : RESTAURANT_COORDINATES.lng;
+
+    if (!cornerLeafletMap) {
+      try {
+        cornerLeafletMap = L.map(mapContainer, {
+          center: [initLat, initLng],
+          zoom: 18,
+          zoomControl: true,
+          attributionControl: false
+        });
+
+        // Exact Customer Portal Google Maps Street & Google Satellite Hybrid layers
+        cornerStreetLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+          subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+          maxZoom: 20,
+          maxNativeZoom: 19,
+          keepBuffer: 4
+        });
+        cornerSatLayer = L.tileLayer('https://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}&hl=en&gl=IN', {
+          subdomains: ['mt0', 'mt1', 'mt2', 'mt3'],
+          maxZoom: 20,
+          maxNativeZoom: 19,
+          keepBuffer: 4
+        });
+        cornerStreetLayer.addTo(cornerLeafletMap);
+
+        const anchorIcon = L.divIcon({
+          className: 'custom-savera-anchor-pin',
+          html: '<div style="background:#191817;color:#FDE68A;padding:3px 7px;border-radius:9999px;font-size:11px;font-weight:800;border:2px solid #FFF;box-shadow:0 3px 10px rgba(0,0,0,0.35);white-space:nowrap;">SMM Taj Main</div>',
+          iconSize: [86, 24],
+          iconAnchor: [43, 12]
+        });
+        saveraAnchorMarker = L.marker([RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng], {
+          icon: anchorIcon,
+          interactive: false
+        }).addTo(cornerLeafletMap);
+
+        const cornerPinIcon = L.divIcon({
+          className: 'custom-corner-drag-pin',
+          html: '<div style="position:relative;display:flex;flex-direction:column;align-items:center;"><div style="width:32px;height:32px;background:#FF5A26;border:3px solid #FFF;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 4px 12px rgba(255,90,38,0.45);display:flex;align-items:center;justify-content:center;"><div style="width:10px;height:10px;background:#FFF;border-radius:50%;transform:rotate(45deg);"></div></div></div>',
+          iconSize: [34, 40],
+          iconAnchor: [17, 36]
+        });
+        cornerLeafletMarker = L.marker([initLat, initLng], {
+          draggable: true,
+          icon: cornerPinIcon
+        }).addTo(cornerLeafletMap);
+
+        cornerLeafletMarker.on('dragend', () => {
+          cornerUserEditedAddr = false;
+          const pos = cornerLeafletMarker.getLatLng();
+          setCornerPinCoords(pos.lat, pos.lng, false, true);
+        });
+        cornerLeafletMap.on('click', (ev) => {
+          cornerUserEditedAddr = false;
+          setCornerPinCoords(ev.latlng.lat, ev.latlng.lng, false, true);
+        });
+        cornerLeafletMap.on('dragend', () => {
+          if (cornerLeafletMap && cornerLeafletMarker) {
+            cornerUserEditedAddr = false;
+            const c = cornerLeafletMap.getCenter();
+            setCornerPinCoords(c.lat, c.lng, false, true);
+          }
+        });
+      } catch (err) {
+        console.warn('[CornerMap] Leaflet init warning:', err?.message || err);
+        cornerLeafletMap = null;
+      }
+    }
+
+    setTimeout(() => {
+      try { cornerLeafletMap?.invalidateSize(); } catch {}
+    }, 220);
+    setCornerPinCoords(initLat, initLng, true, !cornerAddressInput?.value?.trim());
+  }
+
+  if (btnCornerLayerStreet && btnCornerLayerSat) {
+    btnCornerLayerStreet.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (cornerLayerType === 'street' || !cornerLeafletMap) return;
+      cornerLayerType = 'street';
+      btnCornerLayerStreet.classList.add('active');
+      btnCornerLayerSat.classList.remove('active');
+      if (cornerSatLayer && cornerLeafletMap.hasLayer(cornerSatLayer)) cornerLeafletMap.removeLayer(cornerSatLayer);
+      if (cornerStreetLayer) cornerStreetLayer.addTo(cornerLeafletMap);
+    });
+    btnCornerLayerSat.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (cornerLayerType === 'satellite' || !cornerLeafletMap) return;
+      cornerLayerType = 'satellite';
+      btnCornerLayerSat.classList.add('active');
+      btnCornerLayerStreet.classList.remove('active');
+      if (cornerStreetLayer && cornerLeafletMap.hasLayer(cornerStreetLayer)) cornerLeafletMap.removeLayer(cornerStreetLayer);
+      if (cornerSatLayer) cornerSatLayer.addTo(cornerLeafletMap);
+    });
+  }
+
+  if (btnCornerDetectGps) {
+    btnCornerDetectGps.addEventListener('click', () => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        showToast('GPS location is not available on this device.', 'warning');
+        return;
+      }
+      if (btnCornerDetectGpsText) btnCornerDetectGpsText.textContent = 'Detecting...';
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          cornerUserEditedAddr = false;
+          setCornerPinCoords(pos.coords.latitude, pos.coords.longitude, true, true);
+          if (btnCornerDetectGpsText) btnCornerDetectGpsText.textContent = 'Current location';
+          showToast('📍 Corner GPS pinned to your current location!', 'success');
+        },
+        () => {
+          if (btnCornerDetectGpsText) btnCornerDetectGpsText.textContent = 'Current location';
+          showToast('Could not acquire GPS fix. Drag the orange pin manually.', 'warning');
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    });
+  }
+
+  if (cornerAddressInput) {
+    cornerAddressInput.addEventListener('input', () => {
+      cornerUserEditedAddr = true;
+    });
+  }
+
+  if (cornerImageInput) {
+    cornerImageInput.addEventListener('input', () => {
+      updateCornerModalImagePreview(cornerImageInput.value.trim());
+    });
+  }
+
+  if (btnClearCornerImg) {
+    btnClearCornerImg.addEventListener('click', () => {
+      if (cornerImageInput) cornerImageInput.value = '';
+      updateCornerModalImagePreview('');
+    });
+  }
+
+  if (cornerFileUpload) {
+    cornerFileUpload.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      isUploadingCornerPhoto = true;
+      if (btnSaveCorner) btnSaveCorner.disabled = true;
+      if (cornerUploadStatus) {
+        cornerUploadStatus.style.display = 'inline-flex';
+        cornerUploadStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Processing & compressing photo...';
+      }
+      const prevPreviewVal = cornerImageInput ? cornerImageInput.value.trim() : '';
+      try {
+        let dataUrl = await compressImageFile(file, 640, 0.72, { circularIcon: true });
+        if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
+        if (!dataUrl || !modalCornerBackdrop?.classList.contains('open')) return;
+        updateCornerModalImagePreview(dataUrl);
+        if (cornerUploadStatus) {
+          cornerUploadStatus.innerHTML = '<i class="fa-solid fa-cloud-arrow-up fa-bounce"></i> Uploading to Cloudflare R2...';
+        }
+        const safeFileName = `corner_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const r2Res = await cloudflareR2Service.uploadImage(dataUrl, safeFileName, 'corners');
+        if (!modalCornerBackdrop?.classList.contains('open')) {
+          if (r2Res?.key && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(r2Res.key).catch(() => {});
+          }
+          return;
+        }
+        if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+          if (pendingCornerUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(pendingCornerUploadedR2Key).catch(() => {});
+          }
+          pendingCornerUploadedR2Key = r2Res.key || '';
+          const finalImg = r2Res.key
+            ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}`
+            : r2Res.url;
+          if (cornerImageInput) cornerImageInput.value = finalImg;
+          updateCornerModalImagePreview(finalImg);
+          showToast('✓ Corner photo uploaded to R2! Click Save Corner to publish.', 'success');
+        } else {
+          updateCornerModalImagePreview(prevPreviewVal);
+          showToast('⚠️ R2 upload failed. Please retry or check R2 configuration.', 'error');
+        }
+      } catch (err) {
+        updateCornerModalImagePreview(prevPreviewVal);
+        console.warn('[CornerUpload] error:', err);
+        showToast('⚠️ Failed to upload corner image.', 'error');
+      } finally {
+        if (cornerUploadStatus) cornerUploadStatus.style.display = 'none';
+        isUploadingCornerPhoto = false;
+        if (btnSaveCorner) btnSaveCorner.disabled = false;
+        if (cornerFileUpload) cornerFileUpload.value = '';
+      }
+    });
+  }
+
+  if (mainCornerFileUpload) {
+    mainCornerFileUpload.addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      if (mainCornerUploadStatus) {
+        mainCornerUploadStatus.style.display = 'inline-flex';
+        mainCornerUploadStatus.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Uploading SMM Taj Main image to R2...';
+      }
+      try {
+        let dataUrl = await compressImageFile(file, 640, 0.72, { circularIcon: true });
+        if (!dataUrl) dataUrl = await readFileAsDataUrl(file);
+        if (!dataUrl) return;
+        const safeName = `main_corner_${file.name.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+        const r2Res = await cloudflareR2Service.uploadImage(dataUrl, safeName, 'corners');
+        if (r2Res && r2Res.success && (r2Res.key || r2Res.url)) {
+          const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
+          const finalImg = r2Res.key ? `/api/r2-image?key=${encodeURIComponent(r2Res.key)}` : r2Res.url;
+          const fullSettings = { ...(dataService.getSettings() || {}), mainCornerImage: finalImg };
+          const saveRes = await dataService.saveSettings(fullSettings);
+          assertCloudSettingsSynced(saveRes);
+          if (mainCornerImgPreview) mainCornerImgPreview.src = finalImg;
+          if (prevMainImg && prevMainImg !== finalImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+            cloudflareR2Service.deleteImage(prevMainImg).catch(() => {});
+          }
+          showToast('✓ SMM Taj Main cover image uploaded to R2 & saved!', 'success');
+        } else {
+          showToast('⚠️ Failed to upload SMM Taj Main image to R2.', 'error');
+        }
+      } catch (err) {
+        showToast(`⚠️ SMM Taj Main image upload error: ${err?.message || err}`, 'error');
+      } finally {
+        if (mainCornerUploadStatus) mainCornerUploadStatus.style.display = 'none';
+        if (mainCornerFileUpload) mainCornerFileUpload.value = '';
+      }
+    });
+  }
+
+  if (btnResetMainCornerImg) {
+    btnResetMainCornerImg.addEventListener('click', async () => {
+      const prevMainImg = dataService.getSettings()?.mainCornerImage || '';
+      try {
+        const res = await dataService.saveSettings({ ...(dataService.getSettings() || {}), mainCornerImage: '/images/taj-logo.png' });
+        assertCloudSettingsSynced(res);
+        if (mainCornerImgPreview) mainCornerImgPreview.src = '/images/taj-logo.png';
+        if (prevMainImg && prevMainImg.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(prevMainImg).catch(() => {});
+        }
+        showToast('Reset SMM Taj Main image to default SMM Taj logo.', 'info');
+      } catch (err) {
+        showToast(`Failed to reset image: ${err?.message || err}`, 'error');
+      }
+    });
+  }
+
+  function syncCornerFormTypeUI() {
+    const isPersonal = Boolean(cornerTypePersonalRadio && cornerTypePersonalRadio.checked);
+    if (cornerPersonalSection) cornerPersonalSection.style.display = isPersonal ? 'block' : 'none';
+    if (cornerOutsideSection) cornerOutsideSection.style.display = isPersonal ? 'none' : 'block';
+    if (!isPersonal) {
+      if (cornerFixedFeeGroup && cornerDeliveryMode) {
+        cornerFixedFeeGroup.style.display = cornerDeliveryMode.value === 'fixed' ? 'block' : 'none';
+      }
+      setTimeout(() => {
+        try { cornerLeafletMap?.invalidateSize(); } catch {}
+      }, 160);
+    }
+  }
+
+  if (cornerTypeOutsideRadio) cornerTypeOutsideRadio.addEventListener('change', syncCornerFormTypeUI);
+  if (cornerTypePersonalRadio) cornerTypePersonalRadio.addEventListener('change', syncCornerFormTypeUI);
+  if (cornerDeliveryMode) {
+    cornerDeliveryMode.addEventListener('change', () => {
+      if (cornerFixedFeeGroup) cornerFixedFeeGroup.style.display = cornerDeliveryMode.value === 'fixed' ? 'block' : 'none';
+    });
+  }
+  if (btnCornerMapAnchor) {
+    btnCornerMapAnchor.addEventListener('click', () => {
+      cornerUserEditedAddr = false;
+      setCornerPinCoords(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, true, true);
+    });
+  }
+  if (cornerLatInput && cornerLngInput) {
+    const onCoordInput = () => {
+      const latVal = parseFloat(cornerLatInput.value);
+      const lngVal = parseFloat(cornerLngInput.value);
+      if (Number.isFinite(latVal) && Number.isFinite(lngVal)) {
+        updateCornerDistanceReadout(latVal, lngVal);
+        if (cornerLeafletMarker) cornerLeafletMarker.setLatLng([latVal, lngVal]);
+        if (cornerLeafletMap) cornerLeafletMap.setView([latVal, lngVal], 18);
+        reverseGeocodeCornerCoords(latVal, lngVal, false);
+      }
+    };
+    cornerLatInput.addEventListener('change', onCoordInput);
+    cornerLngInput.addEventListener('change', onCoordInput);
+  }
+  if (cornerMapSearchInput) {
+    const runCornerMapSearch = async (showShortWarning = false) => {
+      const searchSeq = ++cornerSearchSeq;
+      const query = cornerMapSearchInput.value.trim();
+      if (!query || query.length < 2) {
+        if (cornerMapSearchResults) {
+          cornerMapSearchResults.style.display = 'none';
+          cornerMapSearchResults.innerHTML = '';
+        }
+        if (showShortWarning) {
+          showToast('Enter at least 2 characters to search corner location.', 'info');
+        }
+        return;
+      }
+      if (cornerMapSearchResults) {
+        cornerMapSearchResults.style.display = 'block';
+        cornerMapSearchResults.innerHTML = '<div style="padding:8px 10px; font-size:0.82rem; color:#6B7280;">Searching maps...</div>';
+      }
+      try {
+        let items = [];
+        try {
+          const res = await fetch(`/api/ola-maps?action=autocomplete&input=${encodeURIComponent(query)}&location=${RESTAURANT_COORDINATES.lat},${RESTAURANT_COORDINATES.lng}`);
+          if (searchSeq !== cornerSearchSeq) return;
+          const data = res.ok ? await res.json().catch(() => null) : null;
+          const predictions = data?.predictions || data?.results || [];
+          if (Array.isArray(predictions) && predictions.length > 0) {
+            items = predictions.slice(0, 5).map(p => ({
+              lat: p.geometry?.location?.lat ?? p.lat,
+              lng: p.geometry?.location?.lng ?? p.lng,
+              title: p.structured_formatting?.main_text || p.description || p.display_name || 'Location',
+              sub: p.structured_formatting?.secondary_text || '',
+              desc: p.description || p.structured_formatting?.main_text || p.display_name || 'Location'
+            })).filter(it => {
+              const pLat = it.lat === null || it.lat === undefined || it.lat === '' ? NaN : Number(it.lat);
+              const pLng = it.lng === null || it.lng === undefined || it.lng === '' ? NaN : Number(it.lng);
+              return Number.isFinite(pLat) && Number.isFinite(pLng) && (pLat !== 0 || pLng !== 0);
+            });
+          }
+        } catch {}
+
+        if (searchSeq !== cornerSearchSeq) return;
+        if (items.length === 0) {
+          try {
+            const pRes = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=${RESTAURANT_COORDINATES.lat}&lon=${RESTAURANT_COORDINATES.lng}&limit=5`);
+            if (searchSeq !== cornerSearchSeq) return;
+            if (pRes.ok) {
+              const pData = await pRes.json().catch(() => null);
+              if (Array.isArray(pData?.features)) {
+                items = pData.features.map(f => {
+                  const coords = f.geometry?.coordinates || [];
+                  const props = f.properties || {};
+                  const title = props.name || props.street || props.city || query;
+                  const sub = [props.city, props.state].filter(Boolean).join(', ');
+                  return {
+                    lat: Number(coords[1]),
+                    lng: Number(coords[0]),
+                    title,
+                    sub,
+                    desc: [title, sub].filter(Boolean).join(', ')
+                  };
+                }).filter(it => Number.isFinite(it.lat) && Number.isFinite(it.lng) && (it.lat !== 0 || it.lng !== 0));
+              }
+            }
+          } catch {}
+        }
+
+        if (searchSeq !== cornerSearchSeq) return;
+        if (items.length > 0 && cornerMapSearchResults) {
+          cornerMapSearchResults.innerHTML = items.map((it, i) => `
+            <button type="button" class="corner-map-search-item" data-idx="${i}" data-lat="${it.lat}" data-lng="${it.lng}" data-desc="${escapeHtml(it.desc)}">
+              <div style="font-weight:700; color:#191817;">📍 ${escapeHtml(it.title)}</div>
+              ${it.sub ? `<div style="font-size:0.74rem; color:#6B7280;">${escapeHtml(it.sub)}</div>` : ''}
+            </button>
+          `).join('');
+          cornerMapSearchResults.querySelectorAll('.corner-map-search-item').forEach(btn => {
+            btn.addEventListener('click', () => {
+              const pLat = parseFloat(btn.getAttribute('data-lat'));
+              const pLng = parseFloat(btn.getAttribute('data-lng'));
+              const desc = btn.getAttribute('data-desc') || '';
+              cornerReverseGeocodeSeq++;
+              cornerUserEditedAddr = Boolean(desc);
+              if (cornerAddressInput && desc) cornerAddressInput.value = desc.slice(0, 195);
+              if (cornerMapLiveAddrPreview && desc) cornerMapLiveAddrPreview.textContent = desc;
+              if (Number.isFinite(pLat) && Number.isFinite(pLng)) {
+                setCornerPinCoords(pLat, pLng, true, !desc);
+              }
+              if (cornerMapSearchInput) cornerMapSearchInput.value = desc;
+              cornerMapSearchResults.style.display = 'none';
+            });
+          });
+        } else if (cornerMapSearchResults) {
+          cornerMapSearchResults.innerHTML = '<div style="padding:8px 10px; font-size:0.82rem; color:#6B7280;">No suggestions found. Tap or drag orange pin directly on the map.</div>';
+        }
+      } catch {
+        if (cornerMapSearchResults) {
+          cornerMapSearchResults.innerHTML = '<div style="padding:8px 10px; font-size:0.82rem; color:#DC2626;">Map lookup failed. Tap map or type coordinates manually.</div>';
+        }
+      }
+    };
+    btnCornerMapSearch?.addEventListener('click', () => runCornerMapSearch(true));
+    cornerMapSearchInput.addEventListener('input', () => {
+      if (cornerMapSearchTimer) clearTimeout(cornerMapSearchTimer);
+      cornerMapSearchTimer = setTimeout(() => runCornerMapSearch(false), 320);
+    });
+    cornerMapSearchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runCornerMapSearch(true);
+      }
+    });
+  }
+
+  function closeCornerModal(skipR2Cleanup = false) {
+    if (!skipR2Cleanup && pendingCornerUploadedR2Key && typeof cloudflareR2Service.deleteImage === 'function') {
+      cloudflareR2Service.deleteImage(pendingCornerUploadedR2Key).catch(() => {});
+    }
+    pendingCornerUploadedR2Key = '';
+    if (modalCornerBackdrop) modalCornerBackdrop.classList.remove('open');
+    backNav.removeStep('modal-corner');
+    if (cornerMapSearchResults) cornerMapSearchResults.style.display = 'none';
+  }
+
+  function openAddCornerModal() {
+    if (!modalCornerBackdrop) return;
+    pendingCornerUploadedR2Key = '';
+    cornerUserEditedAddr = false;
+    if (cornerModalTitle) cornerModalTitle.textContent = 'Add Food Corner';
+    if (cornerModalIcon) cornerModalIcon.textContent = '🏪';
+    if (cornerEditId) cornerEditId.value = '';
+    if (cornerTypeOutsideRadio) cornerTypeOutsideRadio.checked = true;
+    if (cornerTypePersonalRadio) cornerTypePersonalRadio.checked = false;
+    if (cornerNameInput) cornerNameInput.value = '';
+    if (cornerEmojiInput) cornerEmojiInput.value = '🏪';
+    if (cornerImageInput) cornerImageInput.value = '';
+    updateCornerModalImagePreview('');
+    if (cornerMapSearchInput) cornerMapSearchInput.value = '';
+    if (cornerSortOrderInput) cornerSortOrderInput.value = String((dataService.getCorners()?.length || 0) + 1);
+    if (cornerKitchenEnabledToggle) cornerKitchenEnabledToggle.checked = true;
+    if (cornerPrepMinInput) cornerPrepMinInput.value = '';
+    if (cornerPrepMaxInput) cornerPrepMaxInput.value = '';
+    if (cornerPersonalOffersToggle) cornerPersonalOffersToggle.checked = true;
+    if (cornerPinInput) cornerPinInput.value = '';
+    if (cornerSoftwareFeeInput) cornerSoftwareFeeInput.value = '0';
+    if (cornerAddressInput) cornerAddressInput.value = '';
+    if (cornerHandoverMode) cornerHandoverMode.value = 'auto';
+    if (cornerDeliveryMode) cornerDeliveryMode.value = 'free';
+    if (cornerDeliveryFeeInput) cornerDeliveryFeeInput.value = '20';
+    if (cornerPromoAllowed) cornerPromoAllowed.checked = false;
+    if (cornerPromoCode) cornerPromoCode.value = '';
+    if (cornerCouponBearer) cornerCouponBearer.value = 'main';
+    if (cornerPromoMaxPct) cornerPromoMaxPct.value = '';
+    if (cornerPromoMaxAmt) cornerPromoMaxAmt.value = '';
+    if (cornerDynamicEnabled) cornerDynamicEnabled.checked = false;
+    if (cornerDynamicMin) cornerDynamicMin.value = '';
+    if (cornerDynamicPct) cornerDynamicPct.value = '';
+
+    modalCornerBackdrop.classList.add('open');
+    backNav.pushStep('modal-corner', closeCornerModal);
+    syncCornerFormTypeUI();
+    initCornerMapPicker(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng);
+  }
+
+  function openEditCornerModal(cornerId) {
+    const corner = dataService.getCornerById(cornerId);
+    if (!corner || !modalCornerBackdrop) return;
+    pendingCornerUploadedR2Key = '';
+    cornerUserEditedAddr = Boolean(corner.addressLabel);
+    if (cornerModalTitle) cornerModalTitle.textContent = `Edit Corner: ${corner.name}`;
+    if (cornerModalIcon) cornerModalIcon.textContent = corner.emoji || '🏪';
+    if (cornerEditId) cornerEditId.value = corner.id;
+    const isPersonal = corner.cornerType === 'personal';
+    if (cornerTypeOutsideRadio) cornerTypeOutsideRadio.checked = !isPersonal;
+    if (cornerTypePersonalRadio) cornerTypePersonalRadio.checked = isPersonal;
+    if (cornerNameInput) cornerNameInput.value = corner.name || '';
+    if (cornerEmojiInput) cornerEmojiInput.value = corner.emoji || (isPersonal ? '🍨' : '🏪');
+    if (cornerImageInput) cornerImageInput.value = corner.image || '';
+    updateCornerModalImagePreview(corner.image || '');
+    if (cornerMapSearchInput) cornerMapSearchInput.value = '';
+    if (cornerSortOrderInput) cornerSortOrderInput.value = String(corner.sortOrder ?? 1);
+    if (cornerKitchenEnabledToggle) cornerKitchenEnabledToggle.checked = corner.isEnabledByKitchen !== false;
+    const hasCornerPrepMin = corner.prepMinMins !== undefined && corner.prepMinMins !== null && corner.prepMinMins !== '';
+    const hasCornerPrepMax = corner.prepMaxMins !== undefined && corner.prepMaxMins !== null && corner.prepMaxMins !== '';
+    if (cornerPrepMinInput) cornerPrepMinInput.value = hasCornerPrepMin ? String(corner.prepMinMins) : '';
+    if (cornerPrepMaxInput) cornerPrepMaxInput.value = hasCornerPrepMax ? String(corner.prepMaxMins) : '';
+    if (cornerPersonalOffersToggle) cornerPersonalOffersToggle.checked = corner.offersEnabled !== false;
+    if (cornerPinInput) cornerPinInput.value = '';
+    if (cornerSoftwareFeeInput) cornerSoftwareFeeInput.value = String(corner.defaultSoftwareFee ?? 0);
+    if (cornerAddressInput) cornerAddressInput.value = corner.addressLabel || '';
+    if (cornerMapLiveAddrPreview) {
+      cornerMapLiveAddrPreview.textContent = corner.addressLabel || 'Drag pin or search landmark to update address';
+    }
+    if (cornerHandoverMode) cornerHandoverMode.value = corner.handoverMode || 'auto';
+    if (cornerDeliveryMode) cornerDeliveryMode.value = corner.cornerOnlyDeliveryMode || 'free';
+    if (cornerDeliveryFeeInput) cornerDeliveryFeeInput.value = String(corner.cornerOnlyDeliveryFee ?? 20);
+    if (cornerPromoAllowed) cornerPromoAllowed.checked = Boolean(corner.promoAllowed);
+    if (cornerPromoCode) cornerPromoCode.value = corner.promoCode || '';
+    if (cornerCouponBearer) cornerCouponBearer.value = corner.couponBearerMode || 'main';
+    if (cornerPromoMaxPct) cornerPromoMaxPct.value = corner.promoMaxPercent ?? '';
+    if (cornerPromoMaxAmt) cornerPromoMaxAmt.value = corner.promoMaxAmount ?? '';
+    if (cornerDynamicEnabled) cornerDynamicEnabled.checked = Boolean(corner.dynamicPricingEnabled);
+    if (cornerDynamicMin) cornerDynamicMin.value = corner.dynamicPricingMinOrder ?? '';
+    if (cornerDynamicPct) cornerDynamicPct.value = corner.dynamicPricingDiscountPct ?? '';
+
+    modalCornerBackdrop.classList.add('open');
+    backNav.pushStep('modal-corner', closeCornerModal);
+    syncCornerFormTypeUI();
+    initCornerMapPicker(corner.lat ?? RESTAURANT_COORDINATES.lat, corner.lng ?? RESTAURANT_COORDINATES.lng);
+  }
+
+  function getCornerMenuCounts(cornerId) {
+    const cid = String(cornerId || '').trim().toLowerCase();
+    const categories = typeof dataService.getCategories === 'function' ? (dataService.getCategories() || []) : [];
+    const dishes = typeof dataService.getDishes === 'function' ? (dataService.getDishes() || []) : [];
+    const cornerCats = categories.filter(c => String(c?.cornerId || c?.corner_id || '').trim().toLowerCase() === cid);
+    const cornerCatKeys = new Set();
+    cornerCats.forEach(c => {
+      if (c?.id) cornerCatKeys.add(String(c.id).trim().toLowerCase());
+      if (c?.slug) cornerCatKeys.add(String(c.slug).trim().toLowerCase());
+    });
+    const cornerDishes = dishes.filter(d => {
+      if (!d) return false;
+      const dCid = String(d.cornerId || d.corner_id || '').trim().toLowerCase();
+      if (dCid) return dCid === cid;
+      const dCat = String(d.category || '').trim().toLowerCase();
+      return Boolean(dCat && cornerCatKeys.has(dCat));
+    });
+    return { categories: cornerCats, dishes: cornerDishes };
+  }
+
+  function closeCornerMenuDetailInternal() {
+    currentOpenedCornerMenuId = null;
+    currentCornerCatFilter = 'all';
+    cornerDishSearchQuery = '';
+    if (cornerDishSearchInput) cornerDishSearchInput.value = '';
+    if (btnClearCornerDishSearch) btnClearCornerDishSearch.style.display = 'none';
+    if (cornerMenuPanel) cornerMenuPanel.style.display = 'none';
+    if (cornersOverviewPanel) cornersOverviewPanel.style.display = 'block';
+    renderCorners();
+  }
+
+  function closeCornerMenuDetail() {
+    closeCornerMenuDetailInternal();
+    backNav.removeStep('corner-menu-detail');
+  }
+
+  function renderCornerMenuPanel() {
+    if (!currentOpenedCornerMenuId) return;
+    const corner = typeof dataService.getCornerById === 'function'
+      ? dataService.getCornerById(currentOpenedCornerMenuId)
+      : null;
+    if (!corner) {
+      closeCornerMenuDetail();
+      return;
+    }
+
+    const isPersonal = corner.cornerType === 'personal';
+    const cornerImg = typeof dataService.sanitizeCornerImageUrl === 'function'
+      ? dataService.sanitizeCornerImageUrl(corner.image || '', '/images/taj-logo.png')
+      : (corner.image || '/images/taj-logo.png');
+
+    if (cornerMenuAvatar) cornerMenuAvatar.src = cornerImg;
+    if (cornerMenuTitle) cornerMenuTitle.textContent = `${corner.name} — Menu`;
+    if (cornerMenuTypeBadge) {
+      cornerMenuTypeBadge.className = `corner-type-pill-badge ${isPersonal ? 'type-personal' : 'type-outside'}`;
+      cornerMenuTypeBadge.textContent = isPersonal ? '❄️ Personal / Inside Counter' : '🏪 Outside Corner Shop';
+    }
+    if (cornerMenuHint) {
+      cornerMenuHint.textContent = isPersonal
+        ? 'Inside Counter items go straight to SMM Taj Imperia Main Kitchen queue with Main Menu pricing.'
+        : 'Outside Corner items use Main Price (shown to Corner & payout) + Commission (added for Customers).';
+    }
+
+    const { categories: cornerCats, dishes: cornerDishes } = getCornerMenuCounts(corner.id);
+    if (cornerMenuDishCount) {
+      cornerMenuDishCount.textContent = `${cornerDishes.length} Dish${cornerDishes.length === 1 ? '' : 'es'}`;
+    }
+    if (cornerMenuCatCount) {
+      cornerMenuCatCount.textContent = String(cornerCats.length);
+    }
+
+    if (
+      currentCornerCatFilter !== 'all' &&
+      !cornerCats.some(c => c.slug === currentCornerCatFilter || c.id === currentCornerCatFilter)
+    ) {
+      currentCornerCatFilter = 'all';
+    }
+
+    if (cornerMenuCategoriesList) {
+      const allPillHtml = `
+        <div class="corner-cat-pill-wrap ${currentCornerCatFilter === 'all' ? 'active' : ''}">
+          <button type="button" class="corner-cat-pill-btn js-corner-cat-filter" data-cat="all">
+            🍽️ All (${cornerDishes.length})
+          </button>
+        </div>`;
+      const catPillsHtml = cornerCats.map(cat => {
+        const slug = cat.slug || cat.id;
+        const count = cornerDishes.filter(d => d.category === slug || d.category === cat.id).length;
+        const isActive = currentCornerCatFilter === slug || currentCornerCatFilter === cat.id;
+        return `
+          <div class="corner-cat-pill-wrap ${isActive ? 'active' : ''}">
+            <button type="button" class="corner-cat-pill-btn js-corner-cat-filter" data-cat="${escapeHtml(slug)}">
+              ${escapeHtml(cat.emoji || '🍽️')} ${escapeHtml(cat.name)} (${count})
+            </button>
+            <button type="button" class="corner-cat-pill-icon js-corner-edit-cat" data-id="${escapeHtml(cat.id)}" title="Edit category">
+              <i class="fa-solid fa-pen"></i>
+            </button>
+            <button type="button" class="corner-cat-pill-icon is-danger js-corner-delete-cat" data-id="${escapeHtml(cat.id)}" title="Delete category">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          </div>`;
+      }).join('');
+      cornerMenuCategoriesList.innerHTML = allPillHtml + catPillsHtml;
+
+      cornerMenuCategoriesList.querySelectorAll('.js-corner-cat-filter').forEach(btn => {
+        btn.addEventListener('click', () => {
+          currentCornerCatFilter = btn.getAttribute('data-cat') || 'all';
+          renderCornerMenuPanel();
+        });
+      });
+      cornerMenuCategoriesList.querySelectorAll('.js-corner-edit-cat').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openEditCategoryModal(btn.getAttribute('data-id'));
+        });
+      });
+      cornerMenuCategoriesList.querySelectorAll('.js-corner-delete-cat').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          await deleteCategoryPrompt(btn.getAttribute('data-id'));
+          renderCornerMenuPanel();
+        });
+      });
+    }
+
+    let filteredDishes = cornerDishes;
+    if (currentCornerCatFilter !== 'all') {
+      const catObj = cornerCats.find(c => c.slug === currentCornerCatFilter || c.id === currentCornerCatFilter);
+      filteredDishes = filteredDishes.filter(d =>
+        d.category === currentCornerCatFilter || (catObj && (d.category === catObj.slug || d.category === catObj.id))
+      );
+    }
+    if (cornerDishSearchQuery) {
+      const tokens = cornerDishSearchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+      filteredDishes = filteredDishes.filter(d => {
+        const comboStr = Array.isArray(d.comboItems) ? d.comboItems.join(' ') : '';
+        const fullText = `${d.name || ''} ${d.desc || ''} ${comboStr} ${d.badge || ''} ${d.diet || ''}`.toLowerCase();
+        return tokens.every(token => fullText.includes(token));
+      });
+    }
+
+    if (!cornerDishesGrid) return;
+    if (filteredDishes.length === 0) {
+      cornerDishesGrid.innerHTML = '';
+      if (cornerDishesEmptyState) {
+        cornerDishesEmptyState.style.display = 'block';
+        if (cornerDishesEmptyTitle) {
+          cornerDishesEmptyTitle.textContent = cornerDishSearchQuery
+            ? `No dishes matching "${cornerDishSearchQuery}" in ${corner.name}`
+            : `No menu items added to "${corner.name}" yet`;
+        }
+        if (cornerDishesEmptyDesc) {
+          cornerDishesEmptyDesc.textContent = isPersonal
+            ? `Add dishes for ${corner.name} to make them available on your menu.`
+            : `Add your first dish for ${corner.name} with Main Price (shown to Corner) and Commission (added for Customers).`;
+        }
+      }
+      return;
+    }
+
+    if (cornerDishesEmptyState) cornerDishesEmptyState.style.display = 'none';
+    cornerDishesGrid.innerHTML = filteredDishes.map(dish => buildAdminDishCardHtml(dish, { showCategoryChip: true })).join('');
+    bindAdminDishGridEvents(cornerDishesGrid, { verboseStockToast: true });
+  }
+
+  function openCornerMenuDetail(cornerId) {
+    const cid = String(cornerId || '').trim().toLowerCase();
+    const corner = cid && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(cid) : null;
+    if (!corner) return;
+    currentOpenedCornerMenuId = corner.id;
+    currentCornerCatFilter = 'all';
+    cornerDishSearchQuery = '';
+    if (cornerDishSearchInput) cornerDishSearchInput.value = '';
+    if (btnClearCornerDishSearch) btnClearCornerDishSearch.style.display = 'none';
+
+    if (cornersOverviewPanel) cornersOverviewPanel.style.display = 'none';
+    if (cornerMenuPanel) {
+      cornerMenuPanel.style.display = 'block';
+      cornerMenuPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    renderCornerMenuPanel();
+    backNav.pushStep('corner-menu-detail', () => closeCornerMenuDetailInternal());
+  }
+
+  if (btnBackToCorners) {
+    btnBackToCorners.addEventListener('click', closeCornerMenuDetail);
+  }
+  if (btnCornerAddCat) {
+    btnCornerAddCat.addEventListener('click', () => {
+      openAddCategoryModal(currentOpenedCornerMenuId || '');
+    });
+  }
+  if (btnCornerAddCombo) {
+    btnCornerAddCombo.addEventListener('click', () => {
+      openAddComboModal({ cornerId: currentOpenedCornerMenuId || '' });
+    });
+  }
+  if (btnCornerAddDish) {
+    btnCornerAddDish.addEventListener('click', () => {
+      const catFilter = currentCornerCatFilter !== 'all' ? currentCornerCatFilter : '';
+      openAddDishModal(catFilter, { cornerId: currentOpenedCornerMenuId || '' });
+    });
+  }
+  if (btnCornerEmptyAddDish) {
+    btnCornerEmptyAddDish.addEventListener('click', () => {
+      const catFilter = currentCornerCatFilter !== 'all' ? currentCornerCatFilter : '';
+      openAddDishModal(catFilter, { cornerId: currentOpenedCornerMenuId || '' });
+    });
+  }
+  if (cornerDishSearchInput) {
+    cornerDishSearchInput.addEventListener('input', (e) => {
+      cornerDishSearchQuery = e.target.value.toLowerCase().trim();
+      if (btnClearCornerDishSearch) {
+        btnClearCornerDishSearch.style.display = cornerDishSearchQuery.length > 0 ? 'block' : 'none';
+      }
+      renderCornerMenuPanel();
+    });
+  }
+  if (btnClearCornerDishSearch) {
+    btnClearCornerDishSearch.addEventListener('click', () => {
+      if (cornerDishSearchInput) cornerDishSearchInput.value = '';
+      cornerDishSearchQuery = '';
+      btnClearCornerDishSearch.style.display = 'none';
+      renderCornerMenuPanel();
+    });
+  }
+
+  function renderCorners() {
+    const corners = typeof dataService.getCorners === 'function' ? dataService.getCorners() : [];
+    const settings = dataService.getSettings();
+    if (mainCornerImgPreview && typeof dataService.getMainCornerImage === 'function') {
+      mainCornerImgPreview.src = dataService.getMainCornerImage();
+    }
+    if (adminMultiCornerMode) {
+      adminMultiCornerMode.value = settings?.multiCornerPickupMode === 'rider_direct' ? 'rider_direct' : 'bring_to_main';
+    }
+    if (cornersCountBadge) cornersCountBadge.textContent = `${corners.length} Corner${corners.length === 1 ? '' : 's'}`;
+    if (!adminCornersGrid) return;
+
+    if (corners.length === 0) {
+      adminCornersGrid.innerHTML = '';
+      if (cornersEmptyState) cornersEmptyState.style.display = 'block';
+      populateCornerSelects();
+      updateOrderBadges();
+      return;
+    }
+
+    if (cornersEmptyState) cornersEmptyState.style.display = 'none';
+    adminCornersGrid.innerHTML = corners.map(c => {
+      const isPersonal = c.cornerType === 'personal';
+      const isKitchenOn = c.isEnabledByKitchen !== false;
+      const isShopOpen = c.isOpenByCorner !== false;
+      const menuCounts = getCornerMenuCounts(c.id);
+      const dishTotal = menuCounts.dishes.length;
+      const catTotal = menuCounts.categories.length;
+      const cPrep = typeof dataService.resolveCornerPrepTimeRange === 'function'
+        ? dataService.resolveCornerPrepTimeRange(c, null)
+        : null;
+      const prepChipHtml = cPrep
+        ? `<span class="corner-chip">${cPrep.minMins === 0 && cPrep.maxMins === 0 ? '⚡ Instant' : `⏱️ ${escapeHtml(cPrep.shortLabel)} prep`}</span>`
+        : `<span class="corner-chip" style="opacity:0.8;">⏱️ Main Hours Prep</span>`;
+      const menuCountChip = `<span class="corner-chip">🍽️ ${dishTotal} Dish${dishTotal === 1 ? '' : 'es'} &bull; ${catTotal} Cat${catTotal === 1 ? '' : 's'}</span>${prepChipHtml}`;
+      const distKm = !isPersonal && c.lat !== null && c.lng !== null
+        ? computeRoadDistanceKm(RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng, c.lat, c.lng)
+        : null;
+      const distChip = distKm !== null
+        ? `<span class="corner-chip">📍 ${distKm < 1 ? `${Math.round(distKm * 1000)}m` : `${distKm.toFixed(1)}km`} from SMM Taj</span>`
+        : (!isPersonal ? `<span class="corner-chip">📍 At SMM Taj Main</span>` : '');
+      const delivChip = !isPersonal
+        ? `<span class="corner-chip">🚚 ${c.cornerOnlyDeliveryMode === 'fixed' ? `₹${c.cornerOnlyDeliveryFee} Fixed` : (c.cornerOnlyDeliveryMode === 'rider_distance' ? 'Distance Fee' : 'Free Delivery')}</span>`
+        : `<span class="corner-chip">🎁 Offers: ${c.offersEnabled ? 'ON' : 'OFF'}</span>`;
+      const couponChip = !isPersonal && c.promoAllowed
+        ? `<span class="corner-chip">🎟️ ${c.promoCode || 'Store Coupons'} (${c.couponBearerMode === 'split_50_50' ? '50/50 Split' : (c.couponBearerMode === 'corner' ? 'Corner Pays' : 'SMM Taj Pays')})</span>`
+        : '';
+      const cornerImg = typeof dataService.sanitizeCornerImageUrl === 'function'
+        ? dataService.sanitizeCornerImageUrl(c.image || '', '/images/taj-logo.png')
+        : (c.image || '/images/taj-logo.png');
+
+      return `
+        <article class="corner-admin-card ${!isKitchenOn ? 'is-kitchen-locked' : ''}" data-id="${escapeHtml(c.id)}">
+          <div class="corner-card-head">
+            <div class="corner-card-title-row">
+              <div class="corner-emoji-circle" style="overflow:hidden; padding:0; background:#FFF7ED; border:2px solid #FDBA74;">
+                <img src="${escapeHtml(cornerImg)}" alt="${escapeHtml(c.name)}" style="width:100%; height:100%; object-fit:cover;" onerror="this.src='/images/taj-logo.png';">
+              </div>
+              <div>
+                <h3 style="margin:0; font-size:1.05rem;">${escapeHtml(c.name)}</h3>
+                <span class="corner-type-pill-badge ${isPersonal ? 'type-personal' : 'type-outside'}">
+                  ${isPersonal ? '❄️ Personal / Inside Counter' : '🏪 Outside Corner Shop'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="corner-status-chips">
+            <span class="corner-chip ${isKitchenOn ? 'chip-open' : 'chip-locked'}">
+              ${isKitchenOn ? '🟢 Kitchen Enabled' : '🔒 Locked OFF by Kitchen'}
+            </span>
+            ${!isPersonal && isKitchenOn ? `
+              <span class="corner-chip ${isShopOpen ? 'chip-open' : 'chip-self-closed'}">
+                ${isShopOpen ? '🟢 Corner Shop Open' : '🟡 Self-Closed by Corner'}
+              </span>
+            ` : ''}
+            ${menuCountChip}
+            ${distChip}
+            ${delivChip}
+            ${couponChip}
+          </div>
+
+          <div class="corner-lock-row">
+            <div>
+              <strong style="font-size:0.84rem;">Kitchen Master Power</strong>
+              <div style="font-size:0.74rem; color:#6B7280;">${isKitchenOn ? 'Live to customers & portal' : 'Blocked: corner cannot open'}</div>
+            </div>
+            <label class="admin-switch">
+              <input type="checkbox" class="corner-kitchen-lock-switch" data-id="${escapeHtml(c.id)}" ${isKitchenOn ? 'checked' : ''}>
+              <span class="admin-slider"></span>
+            </label>
+          </div>
+
+          <div class="corner-card-actions" style="flex-wrap:wrap;">
+            <button type="button" class="btn btn-brand-primary btn-manage-corner-menu" data-id="${escapeHtml(c.id)}" style="flex:1; min-width:130px;">
+              <i class="fa-solid fa-utensils"></i> Menu (${dishTotal})
+            </button>
+            <button type="button" class="btn btn-secondary btn-edit-corner" data-id="${escapeHtml(c.id)}" style="flex:1; min-width:130px;">
+              <i class="fa-solid fa-pen-to-square"></i> Settings / Map
+            </button>
+            <button type="button" class="btn btn-modal-cancel btn-delete-corner" data-id="${escapeHtml(c.id)}" title="Delete Corner">
+              <i class="fa-solid fa-trash"></i>
+            </button>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    adminCornersGrid.querySelectorAll('.btn-manage-corner-menu').forEach(btn => {
+      btn.addEventListener('click', () => openCornerMenuDetail(btn.getAttribute('data-id')));
+    });
+    adminCornersGrid.querySelectorAll('.btn-edit-corner').forEach(btn => {
+      btn.addEventListener('click', () => openEditCornerModal(btn.getAttribute('data-id')));
+    });
+    adminCornersGrid.querySelectorAll('.btn-delete-corner').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = btn.getAttribute('data-id');
+        const c = dataService.getCornerById(id);
+        if (!c || !confirm(`Delete corner "${c.name}"? Its dishes/categories will move back to SMM Taj Main Menu.`)) return;
+        try {
+          await dataService.deleteCorner(id);
+          renderCorners();
+          renderCategories();
+          renderDishes();
+          showToast(`Corner "${c.name}" deleted.`, 'info');
+        } catch (err) {
+          showToast(`Failed to delete corner: ${err?.message || err}`, 'error');
+        }
+      });
+    });
+    adminCornersGrid.querySelectorAll('.corner-kitchen-lock-switch').forEach(chk => {
+      chk.addEventListener('change', async () => {
+        const id = chk.getAttribute('data-id');
+        const c = dataService.getCornerById(id);
+        if (!c) return;
+        const nextEnabled = Boolean(chk.checked);
+        chk.disabled = true;
+        try {
+          await dataService.saveCorner({
+            ...c,
+            is_enabled_by_kitchen: nextEnabled
+          });
+          renderCorners();
+          showToast(
+            nextEnabled
+              ? `🟢 "${c.name}" unlocked & enabled by Main Kitchen.`
+              : `🔒 "${c.name}" locked OFF by Main Kitchen. Corner portal cannot turn it back on.`,
+            nextEnabled ? 'success' : 'warning'
+          );
+        } catch (err) {
+          chk.checked = !nextEnabled;
+          showToast(`Error updating lock: ${err?.message || err}`, 'error');
+        } finally {
+          chk.disabled = false;
+        }
+      });
+    });
+    populateCornerSelects();
+    updateOrderBadges();
+  }
+
+  if (btnSaveMultiCornerMode && adminMultiCornerMode) {
+    btnSaveMultiCornerMode.addEventListener('click', async () => {
+      const mode = adminMultiCornerMode.value === 'rider_direct' ? 'rider_direct' : 'bring_to_main';
+      btnSaveMultiCornerMode.disabled = true;
+      try {
+        const res = await dataService.saveSettings({ ...(dataService.getSettings() || {}), multiCornerPickupMode: mode });
+        assertCloudSettingsSynced(res);
+        showToast(
+          mode === 'bring_to_main'
+            ? '🏃 Multi-corner orders set to Bring to SMM Taj Main.'
+            : '🛵 Riders set to visit multi-corners directly.',
+          'success'
+        );
+      } catch (err) {
+        showToast(`Failed to save pickup rule: ${err?.message || err}`, 'error');
+      } finally {
+        btnSaveMultiCornerMode.disabled = false;
+      }
+    });
+  }
+
+  if (btnOpenAddCorner) btnOpenAddCorner.addEventListener('click', openAddCornerModal);
+  if (btnEmptyAddCorner) btnEmptyAddCorner.addEventListener('click', openAddCornerModal);
+  if (modalCornerClose) modalCornerClose.addEventListener('click', closeCornerModal);
+  if (btnCancelCorner) btnCancelCorner.addEventListener('click', closeCornerModal);
+  if (modalCornerBackdrop) {
+    modalCornerBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalCornerBackdrop) closeCornerModal();
+    });
+  }
+
+  if (formCorner) {
+    formCorner.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (isSavingCorner) return;
+      if (isUploadingCornerPhoto) {
+        showToast('⚠️ Corner photo is still uploading to R2. Please wait...', 'warning');
+        return;
+      }
+      const name = cornerNameInput ? cornerNameInput.value.trim() : '';
+      if (!name) {
+        showToast('Corner name is required.', 'warning');
+        if (cornerNameInput) cornerNameInput.focus();
+        return;
+      }
+      const existingId = cornerEditId ? cornerEditId.value.trim() : '';
+      const existingCornerObj = existingId ? dataService.getCornerById(existingId) : null;
+      let slugId = existingId;
+      if (!slugId) {
+        const baseSlug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 44) || `corner-${Date.now()}`;
+        slugId = baseSlug;
+        const allCurCorners = typeof dataService.getCorners === 'function' ? (dataService.getCorners() || []) : [];
+        let suffix = 2;
+        while (allCurCorners.some(c => c && String(c.id).toLowerCase() === slugId)) {
+          slugId = `${baseSlug.slice(0, 40)}-${suffix++}`;
+        }
+      }
+      const isPersonal = Boolean(cornerTypePersonalRadio && cornerTypePersonalRadio.checked);
+      const rawPin = cornerPinInput ? cornerPinInput.value.trim() : '';
+      if (!isPersonal && rawPin && !/^\d{4,6}$/.test(rawPin)) {
+        showToast('Corner login PIN must be 4 to 6 digits.', 'warning');
+        if (cornerPinInput) cornerPinInput.focus();
+        return;
+      }
+      const rawImgVal = cornerImageInput ? cornerImageInput.value.trim() : '';
+      const cleanImg = rawImgVal && typeof dataService.sanitizeCornerImageUrl === 'function'
+        ? dataService.sanitizeCornerImageUrl(rawImgVal, '')
+        : rawImgVal;
+
+      const payload = {
+        id: slugId,
+        name,
+        emoji: (cornerEmojiInput ? cornerEmojiInput.value.trim() : '') || (isPersonal ? '🍨' : '🏪'),
+        image: cleanImg,
+        sort_order: cornerSortOrderInput ? (parseInt(cornerSortOrderInput.value, 10) || 1) : 1,
+        corner_type: isPersonal ? 'personal' : 'outside',
+        is_enabled_by_kitchen: cornerKitchenEnabledToggle ? cornerKitchenEnabledToggle.checked : true,
+        prep_min_mins: dataService.resolveCornerPrepTimeRange({
+          prepMinMins: cornerPrepMinInput?.value?.trim(),
+          prepMaxMins: cornerPrepMaxInput?.value?.trim()
+        }, null)?.minMins ?? null,
+        prep_max_mins: dataService.resolveCornerPrepTimeRange({
+          prepMinMins: cornerPrepMinInput?.value?.trim(),
+          prepMaxMins: cornerPrepMaxInput?.value?.trim()
+        }, null)?.maxMins ?? null,
+        offers_enabled: isPersonal ? (cornerPersonalOffersToggle ? cornerPersonalOffersToggle.checked : true) : Boolean(cornerPromoAllowed?.checked || cornerDynamicEnabled?.checked),
+        ...(!isPersonal ? {
+          ...(rawPin ? { pin: rawPin } : {}),
+          lat: cornerLatInput && cornerLatInput.value !== '' ? Number(cornerLatInput.value) : RESTAURANT_COORDINATES.lat,
+          lng: cornerLngInput && cornerLngInput.value !== '' ? Number(cornerLngInput.value) : RESTAURANT_COORDINATES.lng,
+          address_label: cornerAddressInput ? cornerAddressInput.value.trim() : '',
+          handover_mode: cornerHandoverMode ? cornerHandoverMode.value : 'auto',
+          corner_only_delivery_mode: cornerDeliveryMode ? cornerDeliveryMode.value : 'free',
+          corner_only_delivery_fee: cornerDeliveryFeeInput ? Math.max(0, Math.round(Number(cornerDeliveryFeeInput.value) || 0)) : 0,
+          default_software_fee: cornerSoftwareFeeInput ? Math.max(0, Math.round(Number(cornerSoftwareFeeInput.value) || 0)) : 0,
+          promo_allowed: cornerPromoAllowed ? cornerPromoAllowed.checked : false,
+          promo_code: cornerPromoCode && cornerPromoCode.value.trim() ? cornerPromoCode.value.trim().toUpperCase() : null,
+          coupon_bearer_mode: cornerCouponBearer ? cornerCouponBearer.value : 'main',
+          promo_max_percent: cornerPromoMaxPct && cornerPromoMaxPct.value !== '' ? Number(cornerPromoMaxPct.value) : null,
+          promo_max_amount: cornerPromoMaxAmt && cornerPromoMaxAmt.value !== '' ? Number(cornerPromoMaxAmt.value) : null,
+          dynamic_pricing_enabled: cornerDynamicEnabled ? cornerDynamicEnabled.checked : false,
+          dynamic_pricing_min_order: cornerDynamicMin && cornerDynamicMin.value !== '' ? Number(cornerDynamicMin.value) : null,
+          dynamic_pricing_discount_pct: cornerDynamicPct && cornerDynamicPct.value !== '' ? Number(cornerDynamicPct.value) : null
+        } : {})
+      };
+
+      isSavingCorner = true;
+      if (btnSaveCorner) btnSaveCorner.disabled = true;
+      try {
+        await dataService.saveCorner(payload);
+        if (existingCornerObj?.image && existingCornerObj.image !== cleanImg && existingCornerObj.image.includes('corners%2F') && typeof cloudflareR2Service.deleteImage === 'function') {
+          cloudflareR2Service.deleteImage(existingCornerObj.image).catch(() => {});
+        }
+        pendingCornerUploadedR2Key = '';
+        closeCornerModal(true);
+        renderCorners();
+        renderCategories();
+        if (currentOpenedCornerMenuId) renderCornerMenuPanel();
+        showToast(`✅ Corner "${name}" saved successfully!`, 'success');
+      } catch (err) {
+        showToast(`⚠️ Error saving corner: ${err?.message || err}`, 'error');
+      } finally {
+        isSavingCorner = false;
+        if (btnSaveCorner) btnSaveCorner.disabled = false;
+      }
+    });
+  }
+
+  // ========================================================
+  // INITIALIZATION & TAB RESTORATION
+  // ========================================================
+  renderCategories();
+  renderDishes();
+  renderOrders();
+  renderHoursAndRush();
+  renderOffers();
+  renderDeliveryOptions();
+  updateOrderBadges();
+  let overdueCheckInterval = null;
+  function startOverdueChecker() {
+    if (!overdueCheckInterval && !document.hidden) {
+      overdueCheckInterval = setInterval(checkOverduePendingOrders, 10000);
+    }
+  }
+  function stopOverdueChecker() {
+    if (overdueCheckInterval) {
+      clearInterval(overdueCheckInterval);
+      overdueCheckInterval = null;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopOverdueChecker();
+    } else {
+      syncNativeAcknowledgedKitchenAlarms();
+      checkOverduePendingOrders();
+      startOverdueChecker();
+    }
+  });
+  window.addEventListener('focus', () => {
+    syncNativeAcknowledgedKitchenAlarms();
+  });
+  checkOverduePendingOrders();
+  startOverdueChecker();
+
+  const initialHash = window.location.hash.toLowerCase();
+  if (initialHash === '#hours' || initialHash === '#rush') {
+    switchView('view-hours');
+  } else if (initialHash === '#delivery' || initialHash === '#deliv' || initialHash === '#delivery-options') {
+    switchView('view-delivery');
+  } else if (initialHash === '#offers' || initialHash === '#offer' || initialHash === '#promo') {
+    switchView('view-offers');
+  } else if (initialHash === '#corners') {
+    switchView('view-corners');
+  } else if (initialHash === '#menu') {
+    switchView('view-menu');
+  } else if (initialHash === '#orders') {
+    switchView('view-orders');
+  } else {
+    try {
+      const savedTab = sessionStorage.getItem('quickbite_admin_tab');
+      if (savedTab && (savedTab === 'view-hours' || savedTab === 'view-menu' || savedTab === 'view-offers' || savedTab === 'view-delivery' || savedTab === 'view-corners' || savedTab === 'view-orders')) {
+        switchView(savedTab);
+      } else {
+        switchView('view-orders');
+      }
+    } catch {
+      switchView('view-orders');
+    }
+  }
+
+  window.addEventListener('hashchange', () => {
+    const hash = window.location.hash.toLowerCase();
+    if (hash === '#hours' || hash === '#rush') switchView('view-hours');
+    else if (hash === '#delivery' || hash === '#deliv' || hash === '#delivery-options') switchView('view-delivery');
+    else if (hash === '#offers' || hash === '#offer' || hash === '#promo') switchView('view-offers');
+    else if (hash === '#corners') switchView('view-corners');
+    else if (hash === '#orders') switchView('view-orders');
+    else if (hash === '#menu') switchView('view-menu');
+  });
+
+  // Register DOM fallback checkers for bulletproof single-step back navigation
+  backNav.registerFallbackChecker({
+    isOpen: () => modalCornerBackdrop && modalCornerBackdrop.classList.contains('open'),
+    close: () => closeCornerModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => adminMenuDropdown && adminMenuDropdown.style.display !== 'none',
+    close: () => closeAdminMenuDropdown()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalDishBackdrop && modalDishBackdrop.classList.contains('open'),
+    close: () => closeDishModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalCategoryBackdrop && modalCategoryBackdrop.classList.contains('open'),
+    close: () => closeCategoryModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalCodBlockBackdrop && modalCodBlockBackdrop.classList.contains('open'),
+    close: () => closeCodBlockModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalReturnKitchenBackdrop && modalReturnKitchenBackdrop.classList.contains('open'),
+    close: () => closeReturnKitchenModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalCancelOrderBackdrop && modalCancelOrderBackdrop.classList.contains('open'),
+    close: () => closeCancelOrderModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => modalOrderBackdrop && modalOrderBackdrop.classList.contains('open'),
+    close: () => closeOrderManageModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => categoryDetailPanel && categoryDetailPanel.style.display !== 'none' && currentOpenedCategorySlug,
+    close: () => closeCategoryDetailInternal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => activeView && activeView !== 'view-orders',
+    close: () => switchView('view-orders', false)
+  });
+};
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAdminApp);
+  } else {
+    initAdminApp();
+  }
+}

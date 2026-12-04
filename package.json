@@ -7,11 +7,16 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint src",
+    "test": "node --test test/backend-api.test.js",
     "r2:upload": "node scripts/upload-r2.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "canvas-confetti": "^1.9.4",
+    "leaflet": "^1.9.4",
     "lucide-react": "^1.84.0",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -22,6 +27,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "oxlint": "^1.94.0",
     "tailwindcss": "^4.3.5",
-    "vite": "^8.4.0"
+    "vite": "^8.4.0",
+    "wrangler": "^4.171.0"
   }
 }

@@ -8,9 +8,12 @@ export function TrackOrderModal({
   onClose,
   onViewMyOrders,
   onBrowseMenu,
+  onCancelOrder,
 }) {
-  const activeOrders = orders.filter((o) => o.status !== 'Delivered');
+  const activeOrders = orders.filter((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status));
   const [selectedId, setSelectedId] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelErr, setCancelErr] = useState('');
 
   if (!open) return null;
 
@@ -89,7 +92,7 @@ export function TrackOrderModal({
                 </div>
               )}
 
-              {/* Savera 5-Step Progress Timeline */}
+              {/* SMM Taj 5-Step Progress Timeline */}
               <div className="taj-surface rounded-[22px] p-4 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -150,18 +153,47 @@ export function TrackOrderModal({
                     Order Summary
                   </span>
                   <span className="text-[13.5px] font-black text-[var(--taj-ink)] tabular-nums">
-                    ₹{currentOrder.total.toFixed(0)}
+                    ₹{Number(currentOrder.total || 0).toFixed(0)}
                   </span>
                 </div>
                 <p className="text-[12px] text-[var(--taj-ink)] font-semibold leading-relaxed">
                   {currentOrder.items.join(' • ')}
                 </p>
+                {currentOrder.pickupCode && (
+                  <p className="text-[11px] text-[var(--taj-ink-muted)]">
+                    Pickup Code: <strong className="text-[var(--taj-ink)]">{currentOrder.pickupCode}</strong> • {currentOrder.paymentStatus || 'COD'}
+                  </p>
+                )}
                 {currentOrder.rider && (
                   <p className="text-[11px] text-[var(--taj-ink-muted)]">
                     Assigned Rider: <strong className="text-[var(--taj-ink)]">{currentOrder.rider}</strong>
                   </p>
                 )}
               </div>
+
+              {currentOrder.canCancel && typeof onCancelOrder === 'function' && (
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={cancelling}
+                    onClick={async () => {
+                      setCancelErr('');
+                      setCancelling(true);
+                      try {
+                        await onCancelOrder(currentOrder);
+                      } catch (err) {
+                        setCancelErr(err?.message || 'Could not cancel order');
+                      } finally {
+                        setCancelling(false);
+                      }
+                    }}
+                    className="w-full py-2.5 rounded-2xl border border-[#DC2626]/30 bg-[#FEF2F2] text-[#B91C1C] text-[12px] font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {cancelling ? 'Cancelling...' : 'Cancel Order (Within 2 mins)'}
+                  </button>
+                  {cancelErr && <p className="text-[11px] font-semibold text-[#DC2626] text-center">{cancelErr}</p>}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2.5">
                 <a

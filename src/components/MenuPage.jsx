@@ -5,6 +5,7 @@ import { DishCard } from './DishCard';
 
 export function MenuPage({
   items,
+  categories,
   cart,
   activeCategory,
   onSelectCategory,
@@ -58,7 +59,7 @@ export function MenuPage({
         isEmbedded ? 'pt-1 pb-4 md:pt-2 md:pb-5' : 'pb-6 md:py-5'
       }`}
     >
-      {/* 1. Savera-style Greeting Header + Taj Kitchen Capsule */}
+      {/* 1. SMM Taj Imperia Greeting Header + Kitchen Capsule */}
       <div className="flex items-center justify-between gap-3 pt-1">
         <div>
           <h2 className="text-[20px] md:text-[26px] font-extrabold text-[var(--taj-ink)] leading-tight">
@@ -135,13 +136,14 @@ export function MenuPage({
       {/* 3. Categories Strip (reusing unified component without padding duplication) */}
       <div className="-mx-3.5 md:-mx-6">
         <CategoryStrip
+          categories={categories}
           activeCategory={activeCategory}
           onSelectCategory={onSelectCategory}
           onOpenAllCategories={onOpenCategoriesModal}
         />
       </div>
 
-      {/* 4. Savera Order Again Strip */}
+      {/* 4. Quick Reorder Strip */}
       {!activeCategory && !searchQuery.trim() && dietFilter === 'All' && (
         <section className="space-y-2">
           <div className="flex items-center justify-between">

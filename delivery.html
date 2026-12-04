@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>SMM Taj Imperia Rider — Delivery Partner App</title>
+  <meta name="description" content="SMM Taj Imperia Rider Delivery Partner App. Real-time pickup & drop navigation, live order queue, and COD tracking.">
+  
+  <!-- Fonts & Icons -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  
+  <link rel="stylesheet" href="/delivery.css">
+  <link rel="stylesheet" href="/passcodeLock.css">
+
+  <!-- Cashfree JS SDK v3 -->
+  <script src="https://sdk.cashfree.com/js/v3/cashfree.js" defer></script>
+
+  <!-- PWA & Mobile Web App Meta -->
+  <link rel="manifest" href="/manifest-delivery.json">
+  <link rel="icon" type="image/x-icon" href="/favicon-rider.ico">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-rider-32x32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="/favicon-rider-16x16.png">
+  <link rel="icon" type="image/svg+xml" href="/icon-rider-192.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-rider-apple-touch.png">
+  <link rel="apple-touch-icon" href="/icon-rider-192.png">
+  <meta name="theme-color" content="#F5F0E7">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SMM Taj Imperia Rider">
+  <link rel="stylesheet" href="/pwa.css">
+  <script>
+    (function() {
+      try {
+        if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true) {
+          document.documentElement.classList.add('pwa-rider-installed');
+        } else {
+          document.documentElement.classList.remove('pwa-rider-installed');
+        }
+      } catch(e) {}
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.__deferredPwaPrompt = e;
+      });
+      window.addEventListener('appinstalled', function() {
+        window.__deferredPwaPrompt = null;
+        document.documentElement.classList.add('pwa-rider-installed');
+        if (document.body) document.body.classList.add('pwa-rider-installed');
+      });
+    })();
+  </script>
+</head>
+<body class="rider-body">
+
+  <!-- ============================================================== -->
+  <!-- RIDER SECURITY GATE: iOS-STYLE PASSCODE LOCK SCREEN            -->
+  <!-- No keyboard needed - on-screen circular keypad with glassmorphic blur -->
+  <!-- ============================================================== -->
+  <div class="portal-lock-overlay" id="rider-lock-overlay">
+    <div class="ios-passcode-glow glow-rider"></div>
+    <div class="ios-passcode-wrap">
+      <div class="ios-passcode-badge">
+        <i class="fa-solid fa-motorcycle"></i>
+        <span>Delivery Partner Access</span>
+      </div>
+      <h1 class="ios-passcode-title">Enter passcode</h1>
+      <p class="ios-passcode-subtitle" id="rider-lock-subtitle">Enter your 4-digit rider passcode</p>
+      
+      <!-- 4 Passcode Dots -->
+      <div class="ios-passcode-dots" id="rider-passcode-dots" aria-label="Passcode digits">
+        <span class="ios-dot" data-index="0"></span>
+        <span class="ios-dot" data-index="1"></span>
+        <span class="ios-dot" data-index="2"></span>
+        <span class="ios-dot" data-index="3"></span>
+      </div>
+
+      <!-- 3x4 iOS Circular Keypad -->
+      <div class="ios-keypad-grid" id="rider-keypad">
+        <button type="button" class="ios-key" data-key="1">
+          <span class="key-digit">1</span>
+          <span class="key-sub">&nbsp;</span>
+        </button>
+        <button type="button" class="ios-key" data-key="2">
+          <span class="key-digit">2</span>
+          <span class="key-sub">ABC</span>
+        </button>
+        <button type="button" class="ios-key" data-key="3">
+          <span class="key-digit">3</span>
+          <span class="key-sub">DEF</span>
+        </button>
+
+        <button type="button" class="ios-key" data-key="4">
+          <span class="key-digit">4</span>
+          <span class="key-sub">GHI</span>
+        </button>
+        <button type="button" class="ios-key" data-key="5">
+          <span class="key-digit">5</span>
+          <span class="key-sub">JKL</span>
+        </button>
+        <button type="button" class="ios-key" data-key="6">
+          <span class="key-digit">6</span>
+          <span class="key-sub">MNO</span>
+        </button>
+
+        <button type="button" class="ios-key" data-key="7">
+          <span class="key-digit">7</span>
+          <span class="key-sub">PQRS</span>
+        </button>
+        <button type="button" class="ios-key" data-key="8">
+          <span class="key-digit">8</span>
+          <span class="key-sub">TUV</span>
+        </button>
+        <button type="button" class="ios-key" data-key="9">
+          <span class="key-digit">9</span>
+          <span class="key-sub">WXYZ</span>
+        </button>
+
+        <div class="ios-key-spacer"></div>
+        <button type="button" class="ios-key" data-key="0">
+          <span class="key-digit">0</span>
+          <span class="key-sub">&nbsp;</span>
+        </button>
+        <button type="button" class="ios-key ios-key-action" data-action="delete" aria-label="Delete">
+          Delete
+        </button>
+      </div>
+
+      <div class="ios-passcode-hint" id="rider-passcode-hint">
+        <i class="fa-solid fa-lock"></i> Enter your assigned 4-digit Rider PIN
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Rider App Bar -->
+  <header class="rider-header">
+    <div class="rider-header-container">
+      <div class="rider-brand-group">
+        <a href="/delivery.html" class="rider-logo">
+          <div class="logo-icon-bubble rider-logo-bubble">
+            <img src="/rider-logo.png" alt="SMM Taj Imperia Rider" class="brand-logo-img" width="34" height="34" loading="eager" decoding="async" />
+          </div>
+          <span class="rider-logo-text"><span class="hide-mobile">SMM Taj Imperia </span><span class="show-mobile">SMM Taj </span><strong>Rider</strong></span>
+        </a>
+        <div class="rider-badge-status online" id="rider-status-pill">
+          <span class="rider-status-dot"></span>
+          <span id="rider-status-text">Online<span class="hide-mobile"> • Active</span></span>
+        </div>
+      </div>
+
+      <div class="rider-top-actions">
+        <div class="rider-cash-pill" id="btn-rider-cash-summary" title="Click to view cash breakdown">
+          <span class="cash-icon">💵</span>
+          <div class="cash-pill-info">
+            <span class="cash-pill-label hide-mobile">Cash in Hand</span>
+            <strong class="cash-pill-amount" id="top-cash-amount">₹0</strong>
+          </div>
+        </div>
+
+        <div class="rider-payout-pill" id="btn-rider-payout-summary" title="Click to view shift payout & earnings">
+          <span class="payout-icon">💰</span>
+          <div class="payout-pill-info">
+            <span class="payout-pill-label hide-mobile">Payout Balance</span>
+            <strong class="payout-pill-amount" id="top-payout-amount">₹0.00</strong>
+          </div>
+        </div>
+
+        <button type="button" class="btn-admin-lock" id="btn-rider-logout" title="Lock Rider Portal" aria-label="Lock Rider Portal">
+          <i class="fa-solid fa-lock"></i>
+          <span class="hide-mobile">Lock</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Layout -->
+  <main class="rider-main-container">
+    <!-- Compact Rider Hero Bar (3 Key Essentials + Tap for Full Profile) -->
+    <section class="rider-hero-bar">
+      <div class="rider-profile-row">
+        <div class="rider-profile-card" id="rider-profile-summary">
+          <button type="button" class="rider-avatar-wrap" id="rider-avatar-badge" aria-label="Choose Rider Character Avatar" title="Tap to choose your character avatar">
+            <img src="/avatars/rider-1.svg" alt="Rider Avatar" class="rider-avatar-img" id="rider-avatar-img">
+            <span class="rider-avatar-pick-cue" aria-hidden="true"><i class="fa-solid fa-pen"></i></span>
+          </button>
+          <button type="button" class="rider-greeting rider-profile-trigger" id="btn-open-rider-profile" aria-label="View full rider profile" title="Tap to view full profile">
+            <h2 id="rider-name-display">Delivery Partner</h2>
+            <div class="rider-compact-sub">
+              <span class="rider-view-profile-cue">Full Profile <i class="fa-solid fa-chevron-right"></i></span>
+            </div>
+          </button>
+        </div>
+        <div class="rider-hero-actions">
+          <div class="rider-toggle-duty">
+            <label class="switch">
+              <input type="checkbox" id="rider-duty-toggle" checked>
+              <span class="slider round"></span>
+            </label>
+            <span class="duty-label" id="duty-toggle-label">On Duty</span>
+          </div>
+          <button type="button" class="btn-sync-live-gps" id="btn-sync-live-gps" title="Refresh APK &amp; Live GPS">
+            <i class="fa-solid fa-arrows-rotate"></i>
+            <span id="btn-sync-live-gps-label">Sync GPS</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Compact Single-Line Live GPS Readiness Strip -->
+      <div class="pickup-gps-gate-bar gps-required" id="rider-pickup-gps-gate">
+        <span class="gps-status-pill active" id="rider-gps-pill" title="Click to refresh GPS location fix">
+          <span class="gps-dot"></span>
+          <span id="gps-status-text">Live GPS</span>
+        </span>
+        <div class="pickup-gps-gate-info">
+          <i class="fa-solid fa-location-crosshairs" id="pickup-gps-gate-icon"></i>
+          <span id="pickup-gps-gate-text">Syncing within 3 km...</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- URGENT PARCEL READY ALARM BANNER (Continuous POS Siren & Mute) -->
+    <!-- ============================================================== -->
+    <section class="rider-alarm-banner" id="rider-alarm-banner" style="display: none;" role="alert" aria-live="assertive">
+      <div class="rider-alarm-content">
+        <div class="rider-alarm-icon">
+          <i class="fa-solid fa-bell fa-shake"></i>
+        </div>
+        <div class="rider-alarm-details">
+          <span class="rider-alarm-tag">🚨 NEW PARCEL READY ON COUNTER!</span>
+          <h3 class="rider-alarm-title" id="rider-alarm-title">Parcel Packed on Counter</h3>
+          <p class="rider-alarm-sub" id="rider-alarm-sub">A hot food parcel is waiting on the SMM Taj Imperia counter. Collect and check the code inside.</p>
+        </div>
+        <div class="rider-alarm-actions">
+          <button type="button" class="btn-stop-rider-alarm" id="btn-stop-rider-alarm" title="Mute the continuous audio alarm">
+            <i class="fa-solid fa-volume-xmark"></i>
+            <span>Stop Alarm</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- COMPACT DISPATCH SECTION BAR (GPS Sync integrated into Hero)   -->
+    <!-- ============================================================== -->
+    <section class="parcel-pickup-banner-section" id="parcel-pickup-banner-section">
+      <div class="parcel-pickup-card">
+        <div class="parcel-pickup-header">
+          <div class="parcel-pickup-titles">
+            <div class="parcel-pickup-title-row">
+              <h3 class="parcel-pickup-title">Kitchen Dispatch</h3>
+              <span class="parcel-pickup-badge">
+                <i class="fa-solid fa-kitchen-set"></i> 3 km Zone
+              </span>
+            </div>
+          </div>
+          <!-- Live Kitchen Orders Compact Status Chip -->
+          <div class="parcel-ready-chips-container" id="parcel-ready-chips-container">
+            <span class="dispatch-status-chip clear">
+              <i class="fa-solid fa-circle-check"></i> Clear
+            </span>
+          </div>
+        </div>
+
+        <form class="parcel-pickup-form" id="bag-pickup-form" style="display: none;" autocomplete="off" onsubmit="event.preventDefault(); return false;">
+          <div class="parcel-input-group">
+            <div class="parcel-input-wrap">
+              <span class="parcel-hash-symbol">#</span>
+              <input
+                type="text"
+                id="input-bag-code"
+                class="parcel-input-field"
+                maxlength="4"
+                pattern="[0-9]*"
+                placeholder="4-Digit Code (e.g. 1001)"
+                inputmode="numeric"
+                aria-label="4-digit parcel number"
+                autocomplete="off"
+              />
+            </div>
+            <button type="submit" class="btn-claim-parcel" id="btn-claim-bag">
+              <i class="fa-solid fa-bolt"></i>
+              <span>Get Parcel & Start Delivery</span>
+            </button>
+          </div>
+          <div class="parcel-pickup-hint">
+            <i class="fa-solid fa-circle-info"></i> Collect your packed bag from Counter 1 • Check the 4-digit number inside the bag
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- Delivery Orders List Container -->
+    <section class="rider-orders-section">
+
+      <div class="rider-orders-list" id="rider-orders-list">
+        <!-- Dynamically rendered order delivery cards -->
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- DEDICATED RIDER SHIFT EARNINGS & PAYOUT SECTION                -->
+    <!-- Displayed when 'Earnings' tab is selected in bottom nav        -->
+    <!-- ============================================================== -->
+    <section class="rider-earnings-section" id="rider-earnings-section" style="display: none;">
+      <div class="earnings-section-header">
+        <div class="earnings-header-titles">
+          <span class="earnings-header-tag"><i class="fa-solid fa-wallet"></i> Shift Financials</span>
+          <h2 class="earnings-header-title">Shift Earnings & Payout</h2>
+          <p class="earnings-header-sub">Live road distance calculations, compensation plan, and delivery payout breakdown</p>
+        </div>
+        <button type="button" class="btn-refresh-earnings" id="btn-refresh-earnings" title="Refresh Live Shift Earnings">
+          <i class="fa-solid fa-arrows-rotate"></i>
+        </button>
+      </div>
+
+      <!-- 3 Summary KPI Cards (Exact IDs preserved for backward compatibility and test suite) -->
+      <div class="rider-earnings-strip standalone-earnings-strip" id="rider-earnings-strip" title="Click to view full earnings & payout breakdown">
+        <div class="earnings-card-item card-balance">
+          <div class="earnings-card-top">
+            <span class="earnings-label"><i class="fa-solid fa-wallet"></i> Payout Balance</span>
+            <span class="earnings-status-badge badge-unpaid" id="hero-payout-status">Unsettled</span>
+          </div>
+          <div class="earnings-main-val" id="hero-payout-amount">₹0.00</div>
+          <div class="earnings-sub-text" id="hero-payout-sub">From 0 completed deliveries</div>
+        </div>
+
+        <div class="earnings-card-item card-distance">
+          <div class="earnings-card-top">
+            <span class="earnings-label"><i class="fa-solid fa-route"></i> Distance Driven</span>
+            <span class="earnings-tag" id="hero-delivery-count">0 Deliveries</span>
+          </div>
+          <div class="earnings-main-val" id="hero-payout-kms">0.0 km</div>
+          <div class="earnings-sub-text">Total drop distance today</div>
+        </div>
+
+        <div class="earnings-card-item card-model">
+          <div class="earnings-card-top">
+            <span class="earnings-label"><i class="fa-solid fa-calculator"></i> Compensation Plan</span>
+            <span class="earnings-model-pill" id="hero-model-pill">Tiered</span>
+          </div>
+          <div class="earnings-model-title" id="hero-model-title">Tiered Base Pay</div>
+          <div class="earnings-model-formula" id="hero-model-formula">₹25 base (1.0 km) + ₹10/km extra</div>
+        </div>
+      </div>
+
+      <!-- Cash Collection & Kitchen Handover Settlement Banner -->
+      <div class="earnings-cash-card" id="earnings-cash-card">
+        <div class="cash-card-left">
+          <div class="cash-card-icon"><i class="fa-solid fa-hand-holding-dollar"></i></div>
+          <div class="cash-card-info">
+            <span class="cash-card-tag">Doorstep COD Collections</span>
+            <h4 class="cash-card-val" id="earnings-cash-amount">₹0.00</h4>
+            <p class="cash-card-sub" id="earnings-cash-sub">Total cash in hand owed to kitchen cash drawer</p>
+          </div>
+        </div>
+        <button type="button" class="btn-earnings-handover" id="btn-earnings-handover">
+          <i class="fa-solid fa-cash-register"></i> Handover Cash
+        </button>
+      </div>
+
+      <!-- Detailed Shift Trip-by-Trip Payout Breakdown Ledger -->
+      <div class="earnings-trips-section">
+        <div class="earnings-trips-header">
+          <h3><i class="fa-solid fa-route"></i> Today's Trip Breakdown</h3>
+          <span class="earnings-trips-tag" id="earnings-trips-count">0 Trips</span>
+        </div>
+        <div class="earnings-trips-list" id="earnings-trips-list">
+          <!-- Dynamically populated per-order road km and calculated earnings -->
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================================================== -->
+  <!-- SIGNATURE 4-BUTTON FLOATING NAVIGATION BAR                     -->
+  <!-- Navigation bar matching Main Page & Admin Page                 -->
+  <!-- ============================================================== -->
+  <nav class="mobile-floating-bar rider-floating-bar" id="rider-floating-bar" aria-label="Rider Navigation">
+    <div class="floating-capsule rider-capsule">
+      
+      <!-- BUTTON 1: Kitchen Pending (FIRST) -->
+      <button class="capsule-nav-btn rider-nav-btn active" id="capsule-btn-ready" data-tab="ready" aria-label="Kitchen Pending">
+        <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v1h16V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm7 7H3c-.55 0-1 .45-1 1 0 5 3.58 9.17 8.24 9.87.25.04.5.06.76.06.26 0 .51-.02.76-.06C18.42 21.17 22 17 22 12c0-.55-.45-1-1-1z"/>
+        </svg>
+        <span class="capsule-label">Pending</span>
+        <span class="capsule-badge-pill is-zero" id="capsule-ready-badge">0</span>
+      </button>
+
+      <!-- BUTTON 2: Active Tasks (SECOND) -->
+      <button class="capsule-nav-btn rider-nav-btn" id="capsule-btn-active" data-tab="active" aria-label="Active Tasks">
+        <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M19 14.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zm-11 0a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zM15 8h3l2 4h-5V8zm-3 2H9.5L7.2 4H3v2h2.8l2.9 8h8.8l-1.3-4H12z"/>
+        </svg>
+        <span class="capsule-label">Active</span>
+        <span class="capsule-badge-pill is-zero" id="capsule-active-badge">0</span>
+      </button>
+
+      <!-- BUTTON 3: Delivered Today (THIRD) -->
+      <button class="capsule-nav-btn rider-nav-btn" id="capsule-btn-delivered" data-tab="delivered" aria-label="Delivered Today">
+        <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-1 15-5-5 1.41-1.41L11 14.17l7.59-7.59L20 8l-9 9z"/>
+        </svg>
+        <span class="capsule-label">Delivered</span>
+        <span class="capsule-badge-pill is-zero" id="capsule-delivered-badge">0</span>
+      </button>
+
+      <!-- BUTTON 4: Shift Earnings & Payout (FOURTH) -->
+      <button class="capsule-nav-btn rider-nav-btn" id="capsule-btn-earnings" data-tab="earnings" aria-label="Shift Earnings">
+        <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M21 18v1c0 1.1-.9 2-2 2H5c-1.11 0-2-.9-2-2V5c0-1.1.89-2 2-2h14c1.1 0 2 .9 2 2v1h-9c-1.11 0-2 .9-2 2v8c0 1.1.89 2 2 2h9zm-9-2h10V8H12v8zm4-2.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>
+        </svg>
+        <span class="capsule-label">Earnings</span>
+        <span class="capsule-badge-pill" id="capsule-earnings-badge" style="display: none;">0</span>
+      </button>
+
+    </div>
+  </nav>
+
+  <!-- Modal: Confirm Delivery & Cash Collection -->
+  <div class="rider-modal-backdrop" id="modal-confirm-delivery-backdrop">
+    <div class="rider-modal-card">
+      <button class="rider-modal-close" id="modal-confirm-close">✕</button>
+      
+      <div class="confirm-modal-header">
+        <div class="confirm-icon-bubble">🎉</div>
+        <h3>Confirm Order Delivery</h3>
+        <p>Verify cash collected and handover at customer doorstep</p>
+      </div>
+
+      <div class="confirm-order-details" id="confirm-order-details">
+        <!-- Injected via JS -->
+      </div>
+
+      <form id="form-confirm-delivered" class="form-confirm-delivered" novalidate>
+        <input type="hidden" id="confirm-order-id">
+
+        <!-- Doorstep Payment Collection Mode Toggle (Cash vs PhonePe/UPI) -->
+        <div class="doorstep-pay-selector" id="doorstep-pay-selector">
+          <label class="doorstep-pay-label"><i class="fa-solid fa-cash-register"></i> Doorstep Collection Mode:</label>
+          <div class="doorstep-pay-options">
+            <button type="button" class="btn-pay-option active" id="btn-doorstep-mode-cash" data-mode="cash">
+              <i class="fa-solid fa-money-bill-wave"></i>
+              <span>Cash in Hand</span>
+            </button>
+            <button type="button" class="btn-pay-option" id="btn-doorstep-mode-upi" data-mode="upi" title="Generate Dynamic PhonePe / UPI QR code for customer to scan and pay">
+              <i class="fa-solid fa-qrcode"></i>
+              <span>PhonePe / UPI QR</span>
+              <span class="pay-option-instant-pill">Instant QR</span>
+            </button>
+          </div>
+          <p class="doorstep-upi-closed-note" id="doorstep-upi-closed-note" style="display: none;">
+            <i class="fa-solid fa-shield-halved"></i> Customer can scan the dynamic UPI QR with PhonePe, Google Pay, or Paytm.
+          </p>
+        </div>
+        
+        <!-- Mode A: Physical Cash Collection Box -->
+        <div class="confirm-cash-box" id="confirm-cash-box">
+          <div class="cash-check-row">
+            <span class="cash-check-label">Total Cash to Collect:</span>
+            <strong class="cash-check-value" id="confirm-cash-value">₹0</strong>
+          </div>
+          <label class="custom-checkbox-row">
+            <input type="checkbox" id="check-cash-received" required>
+            <span class="checkmark"></span>
+            <span class="check-text">I have collected full cash amount from customer</span>
+          </label>
+        </div>
+
+        <!-- Mode B: Direct Dynamic UPI QR Display -->
+        <div class="doorstep-upi-qr-box" id="doorstep-upi-qr-box" style="display: none;">
+          <div class="upi-qr-card-header">
+            <div class="upi-brand-icons">
+              <span class="brand-chip brand-phonepe">PhonePe</span>
+              <span class="brand-chip brand-gpay">GPay</span>
+              <span class="brand-chip brand-paytm">Paytm</span>
+              <span class="brand-chip brand-bhim">UPI</span>
+            </div>
+            <span class="upi-qr-amount-badge" id="doorstep-upi-amount-badge">₹0</span>
+          </div>
+
+          <div class="upi-qr-display-wrap">
+            <div class="upi-qr-frame">
+              <div class="upi-qr-loader" id="doorstep-qr-loader" style="display: flex;">
+                <i class="fa-solid fa-spinner fa-spin"></i>
+                <span>Generating QR...</span>
+              </div>
+              <img id="doorstep-qr-img" alt="Cashfree Doorstep UPI QR" class="doorstep-qr-img" src="" style="display: none;" />
+            </div>
+
+            <div class="upi-qr-info">
+              <span class="upi-scan-hint">Ask customer to scan with any UPI app</span>
+              <div class="upi-live-status-pill" id="doorstep-upi-live-status" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 0.8rem; font-weight: 700; color: #059669; padding: 6px 12px; background: #ECFDF5; border-radius: 20px; margin: 6px 0;">
+                <i class="fa-solid fa-circle-dot fa-fade" style="color: #10B981;"></i> Waiting for Payment...
+              </div>
+              <div class="upi-security-note">
+                <i class="fa-solid fa-shield-halved" style="color: #10B981;"></i> Money deposits directly to Restaurant Bank Account. Rider Cash Liability remains <strong>₹0</strong>.
+              </div>
+            </div>
+          </div>
+
+          <button type="button" class="btn-open-cashfree-checkout" id="btn-open-cashfree-checkout">
+            <i class="fa-solid fa-rotate"></i> <span id="btn-cashfree-text">Check Payment Status</span>
+          </button>
+
+          <!-- Hidden compatibility anchors -->
+          <span id="doorstep-vpa-display" style="display: none !important;">Cashfree Verified Merchant (SMM Taj Imperia)</span>
+          <input type="checkbox" id="check-upi-verified" style="display: none !important;" />
+        </div>
+
+        <!-- Rider Payout Credited Box -->
+        <div class="confirm-payout-box" id="confirm-payout-box">
+          <div class="payout-check-row">
+            <span class="payout-check-label"><i class="fa-solid fa-coins"></i> Rider Payout to Add:</span>
+            <strong class="payout-check-value" id="confirm-payout-value">+₹0.00</strong>
+          </div>
+          <div class="confirm-payout-sub" id="confirm-payout-sub">Trip distance: 0.0 km • Credited to your payout balance upon delivery</div>
+        </div>
+
+        <div class="confirm-actions-row">
+          <button type="button" class="btn-cancel-modal" id="btn-cancel-delivery">Cancel</button>
+          <button type="submit" class="btn-submit-delivered" id="btn-submit-delivered">
+            <i class="fa-solid fa-check-double"></i> Mark Order Delivered
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Cash in Hand Summary Settlement -->
+  <div class="rider-modal-backdrop" id="modal-cash-summary-backdrop">
+    <div class="rider-modal-card">
+      <button class="rider-modal-close" id="modal-cash-close">✕</button>
+      
+      <div class="confirm-modal-header">
+        <div class="confirm-icon-bubble">💵</div>
+        <h3>Cash in Hand Breakdown</h3>
+        <p>Total Cash on Delivery (COD) collected for today's shift</p>
+      </div>
+
+      <div class="cash-summary-content">
+        <div class="cash-big-kpi">
+          <span>Total to Deposit at Kitchen:</span>
+          <h1 id="modal-cash-large-total">₹0</h1>
+          <p id="modal-cash-orders-count">From 0 delivered orders</p>
+        </div>
+
+        <div class="cash-orders-breakdown-list" id="cash-orders-breakdown-list">
+          <!-- Itemized list of orders with cash collected -->
+        </div>
+
+        <button type="button" class="btn-handover-cash" id="btn-handover-cash">
+          <i class="fa-solid fa-hand-holding-dollar"></i> Deposit Cash to Kitchen Manager
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Shift Payout & Earnings Breakdown -->
+  <div class="rider-modal-backdrop" id="modal-payout-summary-backdrop">
+    <div class="rider-modal-card payout-modal-card">
+      <button type="button" class="rider-modal-close" id="modal-payout-close">✕</button>
+      
+      <div class="confirm-modal-header">
+        <div class="confirm-icon-bubble">💰</div>
+        <h3>Shift Payout & Earnings</h3>
+        <p id="modal-payout-rider-sub">Delivery partner earnings breakdown</p>
+      </div>
+
+      <div class="payout-summary-content">
+        <div class="payout-big-kpi">
+          <span class="kpi-caption">Current Payout Balance:</span>
+          <h1 id="modal-payout-large-total">₹0.00</h1>
+          <div class="payout-status-pill" id="modal-payout-status-pill">
+            <span class="status-dot"></span>
+            <span id="modal-payout-status-text">Unsettled Balance</span>
+          </div>
+          <p id="modal-payout-orders-count">From 0 completed deliveries • 0.0 km total</p>
+        </div>
+
+        <div class="payout-scheme-info-card">
+          <div class="scheme-header">
+            <span class="scheme-icon"><i class="fa-solid fa-calculator"></i></span>
+            <div class="scheme-info">
+              <strong id="modal-scheme-title">Tiered Standard Base Pay</strong>
+              <span id="modal-scheme-desc">₹25 base (first 1.0 km) + ₹10/km for extra distance</span>
+            </div>
+          </div>
+        </div>
+
+        <h4 class="payout-breakdown-heading"><i class="fa-solid fa-receipt"></i> Per-Delivery Payout History</h4>
+        <div class="payout-orders-breakdown-list" id="payout-orders-breakdown-list">
+          <!-- Dynamically injected itemized order payout cards -->
+        </div>
+
+        <div class="payout-modal-footer">
+          <button type="button" class="btn-cancel-modal" id="btn-close-payout-modal" style="width: 100%;">
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: 4-Digit Bag Code Verification & Route Preview Modal -->
+  <div class="rider-modal-backdrop" id="modal-bag-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="preview-order-id">
+    <div class="rider-modal-card bag-preview-card">
+      <button type="button" class="rider-modal-close" id="btn-close-bag-preview" aria-label="Close preview modal">✕</button>
+      
+      <div class="confirm-modal-header">
+        <div class="confirm-icon-bubble">📦</div>
+        <div class="bag-code-tag-pill" id="preview-bag-code-pill">BAG CODE: #0000</div>
+        <h3 id="preview-order-id">Order #TAJ-0000</h3>
+        <p>Review drop address, live distance, and payout before picking this order.</p>
+      </div>
+
+      <div class="bag-preview-body">
+        <div class="preview-distance-card">
+          <div class="dist-icon-wrap">
+            <i class="fa-solid fa-route"></i>
+          </div>
+          <div class="dist-details">
+            <div class="dist-main-line">
+              <strong id="preview-dist-val">-- km away</strong>
+              <span class="dot-sep">•</span>
+              <span id="preview-eta-val">~15 mins ride</span>
+            </div>
+            <span class="dist-sub-line" id="preview-dist-route-desc">Direct distance to customer destination</span>
+          </div>
+        </div>
+
+        <div class="preview-info-table">
+          <div class="preview-row highlight-destination highlight-route">
+            <span class="row-label"><i class="fa-solid fa-location-dot"></i> Destination Address:</span>
+            <strong class="row-val address-val" id="preview-drop-address">Address</strong>
+            <span id="preview-route-area" style="display:none;" aria-hidden="true"></span>
+          </div>
+          <div class="preview-row">
+            <span class="row-label"><i class="fa-solid fa-user"></i> Customer Name:</span>
+            <strong class="row-val" id="preview-customer-name">Customer</strong>
+          </div>
+          <div class="preview-row">
+            <span class="row-label"><i class="fa-solid fa-phone"></i> Contact Phone:</span>
+            <strong class="row-val row-phone" id="preview-customer-phone">--</strong>
+          </div>
+          <div class="preview-row">
+            <span class="row-label"><i class="fa-solid fa-utensils"></i> Packed Items:</span>
+            <span class="row-val items-val" id="preview-items-summary">Items</span>
+          </div>
+          <div class="preview-row highlight-payment">
+            <span class="row-label"><i class="fa-solid fa-money-bill-wave"></i> Payment Mode:</span>
+            <strong class="row-val payment-val" id="preview-payment-pill">💵 COD: ₹0</strong>
+          </div>
+          <div class="preview-row highlight-payout">
+            <span class="row-label"><i class="fa-solid fa-coins"></i> Rider Payout:</span>
+            <div class="payout-row-val-wrap">
+              <strong class="row-val payout-val" id="preview-payout-pill">+₹0.00</strong>
+              <span class="payout-formula-tag" id="preview-payout-formula">₹25 base + ₹10/km</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bag-preview-actions">
+        <button type="button" class="btn-cancel-modal" id="btn-cancel-bag-claim">Cancel</button>
+        <button type="button" class="btn-confirm-bag-claim" id="btn-confirm-bag-claim">
+          <i class="fa-solid fa-motorcycle"></i> Accept & Start Delivery
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Unable to Pick Up / Drop Order (Stage 1 Only) -->
+  <div class="rider-modal-backdrop" id="modal-rider-drop-backdrop" role="dialog" aria-modal="true" aria-labelledby="drop-modal-title" style="display: none;">
+    <div class="rider-modal-card rider-drop-modal-card">
+      <button type="button" class="rider-modal-close" id="btn-close-rider-drop" aria-label="Close modal">✕</button>
+      <div class="confirm-modal-header drop-modal-header">
+        <div class="confirm-icon-bubble">🛵⚠️</div>
+        <h3 id="drop-modal-title">Release Order</h3>
+        <p>Unable to reach SMM Taj Imperia to pick up bag? Choose a reason to return the order to the available orders pool.</p>
+      </div>
+
+      <div class="drop-reason-section">
+        <label class="drop-reason-label">Reason for Releasing *</label>
+        <div class="drop-reason-grid">
+          <button type="button" class="btn-drop-reason-pill active" data-reason="Vehicle issue / Puncture">
+            <span>🔧</span> <span>Vehicle issue / Puncture</span>
+          </button>
+          <button type="button" class="btn-drop-reason-pill" data-reason="Stuck in heavy traffic">
+            <span>🚦</span> <span>Stuck in heavy traffic</span>
+          </button>
+          <button type="button" class="btn-drop-reason-pill" data-reason="Personal emergency / Low battery">
+            <span>🔋</span> <span>Personal emergency / Low phone battery</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="drop-cooldown-notice">
+        <i class="fa-solid fa-clock-rotate-left"></i>
+        <span>Note: You will have a 3-minute cooldown before you can reclaim this same order.</span>
+      </div>
+
+      <div class="drop-actions-row">
+        <button type="button" class="btn-cancel-modal" id="btn-cancel-rider-drop">Keep Delivery</button>
+        <button type="button" class="btn-confirm-rider-drop" id="btn-confirm-rider-drop">Release Order</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Customer Unreachable at Doorstep Protocol -->
+  <div class="rider-modal-backdrop" id="modal-unreachable-backdrop" role="dialog" aria-modal="true" aria-labelledby="unreachable-modal-title">
+    <div class="rider-modal-card unreachable-modal-card">
+      <button type="button" class="rider-modal-close" id="modal-unreachable-close" aria-label="Close modal">✕</button>
+      
+      <div class="confirm-modal-header unreachable-header">
+        <div class="confirm-icon-bubble unreachable-bubble">⚠️</div>
+        <div class="unreachable-badge-pill" id="unreachable-order-badge">ORDER #TAJ-0000</div>
+        <h3 id="unreachable-modal-title">Doorstep Return / Not Answering</h3>
+        <p>Customer refused at door, or unreachable (10-min wait rule)</p>
+      </div>
+
+      <div class="unreachable-body">
+        <!-- 10-Minute Waiting Countdown Timer Card -->
+        <div class="cnr-timer-card">
+          <div class="cnr-timer-top">
+            <span class="cnr-timer-label"><i class="fa-solid fa-stopwatch"></i> Doorstep Waiting Timer</span>
+            <span class="cnr-timer-badge" id="cnr-timer-status-badge">10 Mins Policy Active</span>
+          </div>
+          
+          <div class="cnr-countdown-display">
+            <div class="cnr-clock" id="cnr-clock-display">10:00</div>
+            <div class="cnr-clock-sub" id="cnr-clock-sub">Wait 10 mins if customer is not answering, or pick "Customer refused" below for instant return</div>
+          </div>
+
+          <div class="cnr-progress-bar-bg">
+            <div class="cnr-progress-bar-fill" id="cnr-progress-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+
+        <!-- 3 Quick Contact Actions -->
+        <div class="cnr-contact-actions">
+          <a href="#" id="cnr-btn-call-customer" class="cnr-contact-btn btn-cnr-call">
+            <i class="fa-solid fa-phone"></i>
+            <div class="cnr-btn-text">
+              <strong>Call Customer</strong>
+              <span id="cnr-customer-phone-display">--</span>
+            </div>
+          </a>
+
+          <a href="#" id="cnr-btn-whatsapp" target="_blank" rel="noopener noreferrer" class="cnr-contact-btn btn-cnr-wa">
+            <i class="fa-brands fa-whatsapp"></i>
+            <div class="cnr-btn-text">
+              <strong>Urgent WhatsApp</strong>
+              <span>Doorstep Alert</span>
+            </div>
+          </a>
+
+          <a href="#" id="cnr-btn-call-manager" class="cnr-contact-btn btn-cnr-manager">
+            <i class="fa-solid fa-headset"></i>
+            <div class="cnr-btn-text">
+              <strong>Kitchen Manager</strong>
+              <span id="cnr-manager-phone-display">Helpline</span>
+            </div>
+          </a>
+        </div>
+
+        <!-- Doorstep Resolution Section -->
+        <div class="cnr-resolution-section">
+          <!-- COD Section -->
+          <div class="cnr-resolution-box cnr-box-cod" id="cnr-box-cod">
+            <div class="cnr-box-header">
+              <span class="cnr-pill-cod">💵 Cash on Delivery (COD)</span>
+              <strong id="cnr-cod-amount">₹0</strong>
+            </div>
+            <div class="cnr-warning-notice">
+              <i class="fa-solid fa-triangle-exclamation"></i>
+              <span><strong>Strict Cash Policy:</strong> Food parcel must <strong>NEVER</strong> be handed over without collecting cash. If customer refused face-to-face at the door, select <strong>"Customer refused to accept order"</strong> below to return immediately. Otherwise wait 10 minutes. Rider cash liability remains <strong>₹0</strong>.</span>
+            </div>
+
+            <div class="cnr-reason-select-wrap">
+              <label for="cnr-cod-reason" class="cnr-field-label">Select Return Reason:</label>
+              <select id="cnr-cod-reason" class="cnr-select">
+                <option value="Customer did not answer calls/doorbell after 10 mins wait">Customer did not answer calls/doorbell after 10 mins wait</option>
+                <option value="Customer phone switched off / unreachable">Customer phone switched off / unreachable</option>
+                <option value="House/flat locked, nobody at premises">House/flat locked, nobody at premises</option>
+                <option value="Incorrect address provided and customer unreachable">Incorrect address provided and customer unreachable</option>
+                <option value="Customer refused to accept order">Customer refused to accept order (Instant Return)</option>
+              </select>
+            </div>
+
+            <button type="button" class="btn-cnr-return" id="btn-cnr-return-cod">
+              <i class="fa-solid fa-box-archive"></i> Mark Undelivered: Return to Kitchen
+            </button>
+          </div>
+
+          <!-- Prepaid Section (Paid Online) -->
+          <div class="cnr-resolution-box cnr-box-prepaid" id="cnr-box-prepaid" style="display: none;">
+            <div class="cnr-box-header">
+              <span class="cnr-pill-prepaid">💳 Paid Online (Prepaid)</span>
+              <span class="cnr-paid-verified">✓ Payment Verified</span>
+            </div>
+
+            <!-- Option 1: Safe Drop -->
+            <div class="cnr-prepaid-option">
+              <h5><i class="fa-solid fa-door-open"></i> Option A: Safe Drop (Doorstep / Security Guard)</h5>
+              <p class="cnr-opt-desc">Customer has already paid. You may leave parcel at the doorstep or with building security guard.</p>
+              <div class="cnr-safedrop-input-wrap">
+                <input type="text" id="cnr-safedrop-note" class="cnr-input" placeholder="e.g. Left at shoe rack outside door / with guard Ramesh" />
+              </div>
+              <button type="button" class="btn-cnr-safedrop" id="btn-cnr-safedrop">
+                <i class="fa-solid fa-circle-check"></i> Complete Safe Drop (Mark Delivered)
+              </button>
+            </div>
+
+            <!-- Option 2: Return to Kitchen -->
+            <div class="cnr-prepaid-option cnr-option-return">
+              <h5><i class="fa-solid fa-box-archive"></i> Option B: Customer Refused / Return to Kitchen</h5>
+              <p class="cnr-opt-desc">If customer refused parcel (instant return) or building gate/security is locked (10-min wait).</p>
+              <select id="cnr-prepaid-reason" class="cnr-select">
+                <option value="Location completely inaccessible & customer unreachable">Location completely inaccessible & customer unreachable</option>
+                <option value="Gate security refused entry/parcel">Gate security refused entry/parcel</option>
+                <option value="Wrong address / premise locked">Wrong address / premise locked</option>
+                <option value="Customer refused to accept order">Customer refused to accept order (Instant Return)</option>
+              </select>
+              <button type="button" class="btn-cnr-return-prepaid" id="btn-cnr-return-prepaid">
+                <i class="fa-solid fa-rotate-left"></i> Return Parcel to Kitchen
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="cnr-footer-actions">
+          <button type="button" class="btn-revert-unreachable" id="btn-revert-unreachable">
+            <i class="fa-solid fa-circle-check"></i> Customer Answered / Cancel Wait
+          </button>
+          <button type="button" class="btn-cancel-modal" id="btn-close-unreachable-modal">Still Waiting / Back</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Direct Rider Return to Kitchen (Select Reason) -->
+  <div class="rider-modal-backdrop" id="modal-rider-return-backdrop" role="dialog" aria-modal="true" aria-labelledby="rider-return-modal-title">
+    <div class="rider-modal-card unreachable-modal-card" style="max-width: 460px;">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="rider-modal-close" id="modal-rider-return-close" aria-label="Close Return Modal">✕</button>
+
+      <div class="modal-icon-bubble unreachable-bubble" style="background: #FEF3C7; color: #D97706;">
+        <i class="fa-solid fa-rotate-left"></i>
+      </div>
+      <div class="unreachable-badge-pill" id="rider-return-order-badge" style="background: #FEF3C7; color: #92400E; border-color: #F59E0B;">ORDER #0000</div>
+      <h2 class="modal-title" id="rider-return-modal-title">Return Parcel to Kitchen</h2>
+      <p class="modal-subtitle">Select the reason below to mark this order as Undelivered and return it to the kitchen counter.</p>
+
+      <div class="rider-return-summary-box">
+        <div id="rider-return-customer-info" style="font-weight: 700;">Customer Details</div>
+        <div class="rider-return-zero-liability">
+          <i class="fa-solid fa-shield-check"></i> Cash Collected: ₹0 (Zero Rider Cash Liability)
+        </div>
+      </div>
+
+      <div style="text-align: left; margin-bottom: 12px;">
+        <label for="rider-return-reason" style="display: block; font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; color: var(--rider-text, #1F2937);">Select Reason *</label>
+        <select id="rider-return-reason" class="cnr-select" style="width: 100%; padding: 10px 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.9rem;">
+          <option value="Customer refused to accept order">✋ Customer refused to accept order</option>
+          <option value="Customer did not answer calls">📞 Customer did not answer calls</option>
+          <option value="Customer phone switched off / unreachable">📵 Customer phone switched off</option>
+          <option value="House / flat locked — nobody at premises">🔒 House / gate locked</option>
+          <option value="Incorrect address provided & unreachable">📍 Wrong address & unreachable</option>
+          <option value="Kitchen / Owner instructed to return parcel">🏪 Kitchen / Owner asked to return</option>
+          <option value="Other delivery issue">✏️ Other issue (add note below)</option>
+        </select>
+      </div>
+
+      <div style="text-align: left; margin-bottom: 16px;">
+        <label for="rider-return-note" style="display: block; font-weight: 600; font-size: 0.82rem; margin-bottom: 6px; color: var(--rider-text, #374151);">Optional Note for Kitchen & Owner:</label>
+        <input type="text" id="rider-return-note" placeholder="e.g. Called 4 times, customer rejected COD" maxlength="140" style="width: 100%; height: 42px; padding: 0 12px; border-radius: 10px; border: 1.5px solid #D1D5DB; font-size: 0.88rem; box-sizing: border-box;" />
+      </div>
+
+      <div class="cnr-footer-actions" style="display: flex; gap: 10px;">
+        <button type="button" class="btn-cancel-modal" id="btn-cancel-rider-return" style="flex: 0 0 auto;">Back</button>
+        <button type="button" class="btn-confirm-rider-return" id="btn-confirm-rider-return">
+          <i class="fa-solid fa-rotate-left"></i> Confirm Return to Kitchen
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Full Rider Partner Profile Details Sheet -->
+  <div class="rider-modal-backdrop" id="modal-rider-full-profile-backdrop" role="dialog" aria-modal="true" aria-labelledby="full-profile-name-display">
+    <div class="rider-modal-card rider-full-profile-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="rider-modal-close" id="btn-close-rider-full-profile" aria-label="Close Full Profile">✕</button>
+
+      <div class="full-profile-top">
+        <div class="full-profile-avatar-frame">
+          <img src="/avatars/rider-1.svg" alt="Rider Avatar" class="full-profile-avatar-img" id="full-profile-avatar-img">
+        </div>
+        <div class="full-profile-headline">
+          <span class="full-profile-eyebrow">Active Delivery Partner</span>
+          <h3 id="full-profile-name-display">Delivery Partner</h3>
+          <span class="full-profile-duty-pill online" id="full-profile-duty-pill">
+            <span class="fp-dot"></span>
+            <span id="full-profile-duty-text">On Duty</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="full-profile-info-grid">
+        <div class="full-profile-stat">
+          <span class="fp-stat-label"><i class="fa-solid fa-id-badge"></i> Partner ID</span>
+          <span class="fp-stat-value" id="rider-id-display">ID: ----</span>
+        </div>
+        <div class="full-profile-stat">
+          <span class="fp-stat-label"><i class="fa-solid fa-key"></i> Login PIN</span>
+          <span class="rider-pin-badge full-profile-pin" id="rider-pin-badge">PIN: ----</span>
+        </div>
+        <div class="full-profile-stat">
+          <span class="fp-stat-label"><i class="fa-solid fa-motorcycle"></i> Vehicle</span>
+          <span class="fp-stat-value rider-vehicle-tag-full" id="rider-vehicle-tag">🏍️ Bike</span>
+        </div>
+        <div class="full-profile-stat">
+          <span class="fp-stat-label"><i class="fa-solid fa-phone"></i> Phone</span>
+          <span class="rider-phone-badge full-profile-phone" id="rider-phone-badge">
+            <span id="rider-phone-display">--</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="full-profile-hub-box">
+        <div class="fp-hub-row">
+          <i class="fa-solid fa-store"></i>
+          <div>
+            <strong>SMM Taj Imperia Central Hub</strong>
+            <span id="full-profile-limit">3 km Pickup Zone</span>
+          </div>
+        </div>
+        <div class="fp-hub-row">
+          <i class="fa-solid fa-satellite-dish"></i>
+          <div>
+            <strong>Live Telemetry</strong>
+            <span id="full-profile-gps">Waiting for GPS lock</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="avatar-modal-actions">
+        <button type="button" class="btn-save-avatar" id="btn-profile-to-avatar">
+          <i class="fa-solid fa-wand-magic-sparkles"></i>
+          <span>Change Character Avatar</span>
+        </button>
+        <button type="button" class="btn-reset-avatar" id="btn-close-rider-full-profile-done">
+          Done
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Choose Your Character (3D Rider Avatar Picker) -->
+  <div class="avatar-modal-backdrop" id="modal-rider-avatar-backdrop" role="dialog" aria-modal="true" aria-labelledby="rider-avatar-modal-title">
+    <div class="avatar-modal-card rider-avatar-modal-card" id="rider-avatar-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="rider-modal-close" id="btn-close-rider-avatar" aria-label="Close Avatar Picker">✕</button>
+
+      <div class="avatar-modal-header">
+        <h3 class="avatar-modal-title" id="rider-avatar-modal-title">Choose Your Character ✨</h3>
+        <p class="avatar-modal-sub">Pick your gender &amp; favorite 3D delivery profile</p>
+      </div>
+
+      <!-- Gender Selector Segmented Tabs -->
+      <div class="avatar-gender-tabs" role="tablist">
+        <button type="button" class="avatar-gender-tab" data-gender="female" id="rider-avatar-tab-female" role="tab" aria-selected="false">
+          <span class="avatar-gender-emoji">👩</span>
+          <span class="avatar-gender-label">Female</span>
+          <span class="avatar-gender-badge">4</span>
+        </button>
+        <button type="button" class="avatar-gender-tab active" data-gender="male" id="rider-avatar-tab-male" role="tab" aria-selected="true">
+          <span class="avatar-gender-emoji">👨</span>
+          <span class="avatar-gender-label">Male</span>
+          <span class="avatar-gender-badge">4</span>
+        </button>
+      </div>
+
+      <!-- Avatar Grid: Female -->
+      <div class="avatar-grid" id="rider-avatar-grid-female" style="display: none;">
+        <!-- Rendered dynamically -->
+      </div>
+
+      <!-- Avatar Grid: Male (Default: Cowboy Hat) -->
+      <div class="avatar-grid" id="rider-avatar-grid-male">
+        <!-- Rendered dynamically -->
+      </div>
+
+      <!-- Bottom Confirm & Reset Actions -->
+      <div class="avatar-modal-actions">
+        <button type="button" class="btn-save-avatar" id="btn-save-rider-avatar">
+          <span>Apply Avatar</span>
+          <i class="fa-solid fa-check"></i>
+        </button>
+        <button type="button" class="btn-reset-avatar" id="btn-reset-rider-avatar" style="display: none;">
+          🤠 Reset to Cowboy Hat (Default)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="rider-toast-container"></div>
+
+  <script type="module" src="/delivery.js"></script>
+</body>
+</html>

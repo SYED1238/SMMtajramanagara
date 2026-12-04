@@ -53,6 +53,7 @@ function SettingToggleRow({ label, sub, enabled, onToggle }) {
 }
 
 export function ProfilePage({
+  items = MENU_ITEMS,
   isLoggedIn,
   onSignIn,
   onSignOut,
@@ -83,8 +84,8 @@ export function ProfilePage({
 
   const toggleSection = (key) => setOpenSection((prev) => (prev === key ? null : key));
 
-  const favoriteItems = MENU_ITEMS.filter((i) => favorites.includes(i.id));
-  const activeOrdersCount = orders.filter((o) => o.status !== 'Delivered').length;
+  const favoriteItems = items.filter((i) => favorites.includes(i.id));
+  const activeOrdersCount = orders.filter((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status)).length;
 
   const handleSaveNewAddress = (e) => {
     e.preventDefault();
@@ -93,7 +94,7 @@ export function ProfilePage({
     setNewAddressText('');
   };
 
-  // === SAVERA PARADISE GUEST VIEW ===
+  // === GUEST VIEW ===
   if (!isLoggedIn) {
     return (
       <div className="max-w-[920px] mx-auto w-full px-3.5 md:px-6 pb-6 md:py-6 space-y-4 animate-pop-in">

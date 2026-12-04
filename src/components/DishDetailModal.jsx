@@ -87,6 +87,7 @@ export function DishDetailModal({
       portion: selectedPortion,
       spiceLevel: selectedSpice,
       addOns: customizedAddOns,
+      ingredientQuantities: ingredientQtys,
       quantity,
       unitPrice,
     });

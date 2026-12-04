@@ -4,11 +4,16 @@ import { CATEGORIES, MENU_ITEMS, r2Media } from '../data/tajData';
 
 export function CategoryExplorerModal({
   open,
+  categories = CATEGORIES,
+  items = MENU_ITEMS,
   activeCategory,
   onSelectCategory,
   onClose,
 }) {
   if (!open) return null;
+
+  const activeCats = Array.isArray(categories) && categories.length > 0 ? categories : CATEGORIES;
+  const activeItems = Array.isArray(items) && items.length > 0 ? items : MENU_ITEMS;
 
   const allEntries = [
     {
@@ -16,11 +21,11 @@ export function CategoryExplorerModal({
       label: 'All Dishes',
       subtitle: 'Complete SMM Taj Imperia bowls, grills, biryani & sweets',
       image: r2Media('menu/hero-taj.jpg'),
-      count: MENU_ITEMS.length,
+      count: activeItems.length,
     },
-    ...CATEGORIES.map((cat) => ({
+    ...activeCats.map((cat) => ({
       ...cat,
-      count: MENU_ITEMS.filter((i) => i.category === cat.id).length,
+      count: activeItems.filter((i) => i.category === cat.id).length,
     })),
   ];
 

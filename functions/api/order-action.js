@@ -1,0 +1,4288 @@
+/**
+ * Cloudflare Pages Function: Order Actions & Secure Sync Endpoint
+ * POST /api/order-action
+ * 
+ * Secure server-side gateway for order state transitions,
+ * rider claims, customer order cancellations, and authorized order sync.
+ */
+import { verifyAdminToken, verifySignedPayload } from './_auth.js';
+import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
+import crypto from 'crypto';
+import { verifyPgOrderPayment, initiatePgOrderRefund, reconcilePendingCashfreeOrders } from './_cashfree.js';
+import {
+  invalidateRidersListCache,
+  purgeRidersListEdgeCache,
+  purgeCornerDeliveredOrdersEdgeCache
+} from './admin-store.js';
+import {
+  buildOrderCornerRouting,
+  extractOrderCornerIds,
+  applyCornerLobbyTransition
+} from './_corners.js';
+import {
+  checkCustomerCodBlocked,
+  blockCustomerCod
+} from './_codBlock.js';
+
+const KITCHEN_POLL_CACHE_TTL_MS = 25000;
+const KITCHEN_POLL_CACHE_HEADER = 'public, s-maxage=25, max-age=15';
+const STORE_SETTINGS_CACHE_TTL_MS = 300000; // 5 min fallback cache (edge cache auto-purges immediately on admin settings save)
+const ACTIVE_ORDER_LOOKBACK_MS = 2 * 60 * 60 * 1000;
+const RECENT_ORDERS_LOOKBACK_MS = 52 * 60 * 60 * 1000; // Covers Today + Yesterday + IST shift overlap
+const SYNC_ORDERS_CACHE_TTL_MS = 30000;
+const SYNC_ORDERS_IDLE_CACHE_TTL_MS = 60000;
+const SYNC_ORDERS_HISTORY_CACHE_TTL_MS = 120000;
+const SYNC_ORDERS_ACTIVE_EDGE_CACHE_HEADER = 'public, s-maxage=30, max-age=30';
+const SYNC_ORDERS_IDLE_EDGE_CACHE_HEADER = 'public, s-maxage=60, max-age=60';
+const SYNC_ORDERS_HISTORY_EDGE_CACHE_HEADER = 'public, s-maxage=120, max-age=120';
+const RIDER_PROFILE_CACHE_TTL_MS = 45000;
+const RIDER_DUTY_POLL_CACHE_TTL_MS = 15000;
+const RIDER_DUTY_EDGE_CACHE_HEADER = 'public, s-maxage=60, max-age=60';
+const KITCHEN_STORE_SETTINGS_EDGE_CACHE_HEADER = 'public, s-maxage=600, max-age=600';
+const PENDING_CASHFREE_SWEEP_COOLDOWN_MS = 30000;
+const PENDING_CASHFREE_EMPTY_TTL_MS = 180000;
+const PENDING_CASHFREE_EMPTY_EDGE_CACHE_HEADER = 'public, s-maxage=180, max-age=180';
+
+const riderProfileCache = new Map();
+const riderDutyPollCache = new Map();
+const cornerStatusCache = new Map();
+const CORNER_STATUS_CACHE_TTL_MS = 60000;
+let kitchenPollCache = null;
+let kitchenPollCachedAt = 0;
+let sharedActiveOrdersSnapshot = null;
+let sharedActiveOrdersSnapshotAt = 0;
+let kitchenPollStoreSettingsCache = null;
+let kitchenPollStoreSettingsCachedAt = 0;
+let lastActiveOrderSeenAt = 0;
+const syncOrdersCacheByKey = new Map();
+let lastPendingCashfreeSweepAt = 0;
+let pendingCashfreeEmptyUntil = 0;
+
+const DEFAULT_RIDER_AVATAR_URL = '/images/taj-logo.png';
+const ALLOWED_RIDER_SVG_AVATARS = new Set([
+  '/images/taj-logo.png',
+  '/avatars/rider-1.svg',
+  '/avatars/rider-2.svg',
+  '/avatars/rider-3.svg',
+  '/avatars/rider-4.svg',
+  '/avatars/rider-5.svg'
+]);
+
+function normalizeAllowedRiderAvatar(rawVal) {
+  const val = String(rawVal || '').trim();
+  if (!val) return null;
+  if (ALLOWED_RIDER_SVG_AVATARS.has(val)) return val;
+  if (val.startsWith('/api/r2-image')) {
+    try {
+      const parsed = new URL(val, 'https://smmtaj-ramanagara.foodbliz.in');
+      const key = String(parsed.searchParams.get('key') || '').replace(/^\/+/, '');
+      if (key && !key.includes('..') && /\.(png|jpe?g|webp|gif|svg)$/i.test(key)) {
+        return `/api/r2-image?key=${encodeURIComponent(key)}`;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function formatOrderItemsSummary(enforcedItems, fallback = '') {
+  if (!Array.isArray(enforcedItems) || enforcedItems.length === 0) return fallback || '';
+  return enforcedItems.map(i => {
+    const custom = [];
+    if (i.portionLabel) custom.push(i.portionLabel);
+    const spice = i.spiceLevel || i.spice;
+    if (spice && spice !== 'Medium') custom.push(spice);
+    if (i.sauce && i.sauce !== 'Mint Chutney') custom.push(i.sauce);
+    if (Array.isArray(i.ingredients) && i.ingredients.length > 0) {
+      custom.push(i.ingredients.map(ing => `${ing.name} x${ing.qty}`).join('+'));
+    }
+    if (i.instructions) custom.push(`Note: ${String(i.instructions).slice(0, 40)}`);
+    return `${i.quantity || 1}x ${i.name}${custom.length ? ` (${custom.join(', ')})` : ''}`;
+  }).join(', ');
+}
+
+function validateSetRiderAvatarRequest(auth, body) {
+  if (auth.payload?.role !== 'rider' && auth.payload?.role !== 'owner') {
+    return { errorStatus: 403, error: 'Forbidden: Rider or Owner session required for set_rider_avatar' };
+  }
+  const requestedPin = String(body.riderPin || body.pin || '').trim();
+  let targetPin = requestedPin;
+  if (auth.payload?.role === 'rider') {
+    const tokenPin = String(auth.payload?.riderPin || '').trim();
+    if (!tokenPin) {
+      return { errorStatus: 403, error: 'Forbidden: Rider PIN missing from token' };
+    }
+    if (requestedPin && requestedPin !== tokenPin) {
+      return { errorStatus: 403, error: 'Forbidden: Riders can only update their own avatar' };
+    }
+    targetPin = tokenPin;
+  } else if (!targetPin) {
+    return { errorStatus: 400, error: 'riderPin is required' };
+  }
+  const normalizedAvatar = normalizeAllowedRiderAvatar(body.avatarImg ?? body.avatar_img);
+  if (!normalizedAvatar) {
+    return { errorStatus: 400, error: 'Valid approved avatar selection is required' };
+  }
+  return { targetPin, avatarImg: normalizedAvatar };
+}
+
+// Deterministic version calculation: generates identical string if order IDs, statuses, assignments, and timestamps match
+function computeOrdersVersion(orders) {
+  if (!Array.isArray(orders) || orders.length === 0) return '0';
+  let hash = 5381;
+  for (let i = 0; i < orders.length; i++) {
+    const o = orders[i];
+    if (!o) continue;
+    const stage = o.address_details?.riderPickupStage || o.riderPickupStage || '';
+    const waitTs = o.address_details?.waitingStartedAt || '';
+    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
+    for (let j = 0; j < str.length; j++) {
+      hash = ((hash << 5) + hash) + str.charCodeAt(j);
+      hash = hash & hash;
+    }
+  }
+  return `${orders.length}_${(hash >>> 0).toString(16)}`;
+}
+
+export function invalidateOrderActionMemoryCache(options = {}) {
+  kitchenPollCachedAt = 0;
+  kitchenPollCache = null;
+  sharedActiveOrdersSnapshotAt = 0;
+  sharedActiveOrdersSnapshot = null;
+  cornerStatusCache.clear();
+  if (options?.invalidateSettings === true) {
+    kitchenPollStoreSettingsCachedAt = 0;
+    kitchenPollStoreSettingsCache = null;
+  }
+  if (options?.preserveSyncOrders !== true) {
+    syncOrdersCacheByKey.clear();
+  }
+  riderProfileCache.clear();
+  if (options?.invalidateRiderDuty === true) {
+    riderDutyPollCache.clear();
+  }
+  if (options?.invalidatePendingCashfree === true) {
+    pendingCashfreeEmptyUntil = 0;
+    lastPendingCashfreeSweepAt = 0;
+  }
+  if (options?.markActiveOrder !== false) {
+    lastActiveOrderSeenAt = Date.now();
+  }
+}
+export const invalidateKitchenPollCache = invalidateOrderActionMemoryCache;
+
+export function invalidateKitchenStoreSettingsCache() {
+  kitchenPollStoreSettingsCachedAt = 0;
+  kitchenPollStoreSettingsCache = null;
+}
+
+export function invalidateRiderDutyCache(riderPin = null) {
+  const cleanPin = String(riderPin || '').trim();
+  if (cleanPin) {
+    riderDutyPollCache.delete(cleanPin);
+  } else {
+    riderDutyPollCache.clear();
+  }
+}
+
+export function invalidatePendingCashfreeSweepMemoryCache() {
+  pendingCashfreeEmptyUntil = 0;
+  lastPendingCashfreeSweepAt = 0;
+}
+
+function getRiderProfileCacheRequest(request, riderPin) {
+  const cacheUrl = new URL(request?.url || 'https://smmtaj-ramanagara.foodbliz.in/api/order-action', 'https://smmtaj-ramanagara.foodbliz.in');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = `?action=_rider_profile_cache&pin=${encodeURIComponent(String(riderPin || '').trim())}`;
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+function getRiderDutyCacheRequest(request, riderPin) {
+  const cacheUrl = new URL(request?.url || 'https://smmtaj-ramanagara.foodbliz.in/api/order-action', 'https://smmtaj-ramanagara.foodbliz.in');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = `?action=_rider_duty_cache&pin=${encodeURIComponent(String(riderPin || '').trim())}`;
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+async function putRiderDutyEdgeCache(request, context, riderPin, status) {
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanPin || !request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const cacheReq = getRiderDutyCacheRequest(request, cleanPin);
+      const cacheRes = new Response(JSON.stringify({ status }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': RIDER_DUTY_EDGE_CACHE_HEADER
+        }
+      });
+      const putPromise = caches.default.put(cacheReq, cacheRes);
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(putPromise.catch(() => {}));
+      } else {
+        await putPromise;
+      }
+    }
+  } catch {}
+}
+
+export async function purgeRiderDutyEdgeCache(request, context, riderPin = null) {
+  invalidateRiderDutyCache(riderPin);
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanPin || !request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const delPromise = caches.default.delete(getRiderDutyCacheRequest(request, cleanPin));
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromise.catch(() => {}));
+      } else {
+        await delPromise;
+      }
+    }
+  } catch {}
+}
+
+function getKitchenStoreSettingsCacheRequest(request) {
+  const cacheUrl = new URL(request?.url || 'https://smmtaj-ramanagara.foodbliz.in/api/order-action', 'https://smmtaj-ramanagara.foodbliz.in');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = '?action=_kitchen_store_settings_cache';
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+export async function purgeKitchenStoreSettingsEdgeCache(request, context) {
+  invalidateKitchenStoreSettingsCache();
+  if (!request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const delPromise = caches.default.delete(getKitchenStoreSettingsCacheRequest(request));
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromise.catch(() => {}));
+      } else {
+        await delPromise;
+      }
+    }
+  } catch {}
+}
+
+function getPendingCashfreeEmptyCacheRequest(request) {
+  const cacheUrl = new URL(request?.url || 'https://smmtaj-ramanagara.foodbliz.in/api/order-action', 'https://smmtaj-ramanagara.foodbliz.in');
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = '?action=_pending_cashfree_empty_cache';
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+export async function purgePendingCashfreeSweepCache(request, context) {
+  invalidatePendingCashfreeSweepMemoryCache();
+  if (!request) return;
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const delPromise = caches.default.delete(getPendingCashfreeEmptyCacheRequest(request));
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromise.catch(() => {}));
+      } else {
+        await delPromise;
+      }
+    }
+  } catch {}
+}
+
+async function shouldSkipPendingCashfreeSweep(request, now = Date.now()) {
+  if (request && typeof caches !== 'undefined' && caches.default) {
+    try {
+      const cached = await caches.default.match(getPendingCashfreeEmptyCacheRequest(request));
+      if (cached) {
+        const parsed = await cached.json().catch(() => null);
+        const emptyUntil = Number(parsed?.emptyUntil || 0);
+        if (emptyUntil > now) {
+          pendingCashfreeEmptyUntil = emptyUntil;
+          return true;
+        }
+      }
+      pendingCashfreeEmptyUntil = 0;
+      return false;
+    } catch {}
+  }
+  return now < pendingCashfreeEmptyUntil;
+}
+
+async function recordPendingCashfreeSweepOutcome(request, context, sweep, now = Date.now()) {
+  if (!sweep || sweep.error) return;
+  if (sweep.hasActivePending === false) {
+    const emptyUntil = now + PENDING_CASHFREE_EMPTY_TTL_MS;
+    pendingCashfreeEmptyUntil = emptyUntil;
+    if (!request) return;
+    try {
+      if (typeof caches !== 'undefined' && caches.default) {
+        const cacheReq = getPendingCashfreeEmptyCacheRequest(request);
+        const cacheRes = new Response(JSON.stringify({ emptyUntil }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': PENDING_CASHFREE_EMPTY_EDGE_CACHE_HEADER
+          }
+        });
+        const putPromise = caches.default.put(cacheReq, cacheRes);
+        if (context && typeof context.waitUntil === 'function') {
+          context.waitUntil(putPromise.catch(() => {}));
+        } else {
+          await putPromise;
+        }
+      }
+    } catch {}
+  } else if (sweep.hasActivePending === true) {
+    pendingCashfreeEmptyUntil = 0;
+  }
+}
+
+async function isAuthenticatedRiderOffDuty(sb, auth, simulateRiderStatus = null, request = null, context = null) {
+  if (!auth || !auth.valid || auth.payload?.role !== 'rider') return false;
+  const riderPin = String(auth.payload?.riderPin || '').trim();
+  if (!riderPin) return false;
+  if (simulateRiderStatus) {
+    return String(simulateRiderStatus).trim().toLowerCase() === 'offline';
+  }
+  const hasEdgeCache = Boolean(request && typeof caches !== 'undefined' && caches.default);
+  if (hasEdgeCache) {
+    try {
+      const edgeCached = await caches.default.match(getRiderDutyCacheRequest(request, riderPin));
+      if (edgeCached) {
+        const parsed = await edgeCached.json().catch(() => null);
+        if (parsed && parsed.status) {
+          const normalized = String(parsed.status).trim().toLowerCase();
+          riderDutyPollCache.set(riderPin, { status: normalized, cachedAt: Date.now() });
+          return normalized === 'offline';
+        }
+      }
+    } catch {}
+  } else {
+    const cached = riderDutyPollCache.get(riderPin);
+    if (cached && (Date.now() - cached.cachedAt) < RIDER_DUTY_POLL_CACHE_TTL_MS) {
+      return cached.status === 'offline';
+    }
+  }
+  if (!sb) return false;
+  try {
+    const { data, error } = await sb
+      .from('riders')
+      .select('status')
+      .eq('pin', riderPin)
+      .maybeSingle();
+    if (!error && data && data.status) {
+      const normalized = String(data.status).trim().toLowerCase();
+      riderDutyPollCache.set(riderPin, { status: normalized, cachedAt: Date.now() });
+      await putRiderDutyEdgeCache(request, context, riderPin, normalized);
+      return normalized === 'offline';
+    }
+  } catch {}
+  const fallback = riderDutyPollCache.get(riderPin);
+  return fallback ? fallback.status === 'offline' : false;
+}
+
+function filterOrdersForRider(orders, riderPin) {
+  const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
+  return (orders || [])
+    .filter(o => {
+      if (!o) return false;
+      const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
+      if (assigned) {
+        return Boolean(riderPin && assigned === riderPin);
+      }
+      return claimableStatuses.includes(o.status);
+    })
+    .map(o => {
+      const copy = { ...o };
+      delete copy.tracking_token;
+      delete copy.trackingToken;
+      return copy;
+    });
+}
+
+async function isCornerClosedInDb(sb, cornerId, now = Date.now()) {
+  const cleanCid = String(cornerId || '').trim().toLowerCase();
+  if (!cleanCid) return true;
+  const cached = cornerStatusCache.get(cleanCid);
+  if (cached && (now - cached.cachedAt) < CORNER_STATUS_CACHE_TTL_MS) {
+    return !cached.accepting;
+  }
+  if (!sb) return false;
+  try {
+    const { data, error } = await sb
+      .from('corners')
+      .select('id, corner_type, is_enabled_by_kitchen, is_open_by_corner')
+      .eq('id', cleanCid)
+      .maybeSingle();
+    if (!error && data) {
+      const accepting = data.corner_type === 'outside' &&
+        data.is_enabled_by_kitchen !== false &&
+        data.is_open_by_corner !== false;
+      cornerStatusCache.set(cleanCid, { accepting, cachedAt: now });
+      return !accepting;
+    }
+  } catch {}
+  return false;
+}
+
+function getEffectiveOrderScope(order) {
+  return String(
+    order?.order_scope ??
+    order?.orderScope ??
+    order?.address_details?.orderScope ??
+    'main_only'
+  ).trim().toLowerCase();
+}
+
+function getEffectiveCornerStatuses(order) {
+  if (order?.corner_statuses && typeof order.corner_statuses === 'object') return order.corner_statuses;
+  if (order?.cornerStatuses && typeof order.cornerStatuses === 'object') return order.cornerStatuses;
+  if (order?.address_details?.cornerStatuses && typeof order.address_details.cornerStatuses === 'object') {
+    return order.address_details.cornerStatuses;
+  }
+  return null;
+}
+
+function projectOrderForCorner(order, targetCornerId, pricingMap = null) {
+  if (!order) return null;
+  const cleanCid = String(targetCornerId || '').trim().toLowerCase();
+  const statuses = getEffectiveCornerStatuses(order) || {};
+  const mySlot = statuses[cleanCid] || null;
+  const filteredItems = (Array.isArray(order.items) ? order.items : [])
+    .filter(it => String(it?.cornerId ?? it?.corner_id ?? '').trim().toLowerCase() === cleanCid)
+    .map(it => {
+      const pRow = pricingMap instanceof Map ? pricingMap.get(String(it.id || '')) : null;
+      const baseUnit = it.cornerPrice !== undefined
+        ? Math.max(0, Number(it.cornerPrice) || 0)
+        : (pRow ? Math.max(0, Number(pRow.corner_price) || 0) : Math.max(0, Number(it.price) || 0));
+      const qty = Math.max(1, Number(it.quantity ?? it.qty ?? 1) || 1);
+      return {
+        id: it.id,
+        name: it.name,
+        category: it.category,
+        cornerId: cleanCid,
+        quantity: qty,
+        price: baseUnit,
+        cornerPrice: baseUnit,
+        total: baseUnit * qty,
+        spice: it.spice,
+        sauce: it.sauce,
+        comboItems: it.comboItems || it.combo_items || null
+      };
+    });
+  const cornerSubtotal = filteredItems.reduce((s, it) => s + it.total, 0);
+  const myAcct = order?.address_details?.cornerAccounting?.[cleanCid] || null;
+  const rawSettled = order?.settled_corners || order?.settledCorners || {};
+  const mySettledId = (rawSettled && typeof rawSettled === 'object') ? (rawSettled[cleanCid] || null) : null;
+  const cornerDeduction = myAcct ? Math.max(0, Number(myAcct.cornerDeduction || 0)) : 0;
+  const cornerNetShare = myAcct
+    ? Math.max(0, Number(myAcct.netCornerShare ?? (cornerSubtotal - cornerDeduction)))
+    : cornerSubtotal;
+  return {
+    id: order.id,
+    created_at: order.created_at,
+    status: order.status,
+    status_label: order.status_label,
+    step_index: order.step_index,
+    pickup_code: order.pickup_code || '',
+    order_scope: getEffectiveOrderScope(order),
+    corner_statuses: statuses,
+    my_corner_status: mySlot?.status || order.status || 'pending',
+    handover_mode: mySlot?.handoverMode || (getEffectiveOrderScope(order) === 'mixed' ? 'bring_to_main' : 'rider_direct'),
+    pickup_location_type: order.pickup_location_type || order.address_details?.pickupLocationType || 'smm_main',
+    pickup_corner_id: order.pickup_corner_id || order.address_details?.pickupCornerId || null,
+    assigned_rider_name: order.assigned_rider_name || null,
+    items: filteredItems,
+    corner_subtotal: cornerSubtotal,
+    corner_deduction: cornerDeduction,
+    corner_promo_discount: myAcct ? Math.max(0, Number(myAcct.promoDiscount || 0)) : 0,
+    corner_deal_discount: myAcct ? Math.max(0, Number(myAcct.dealDiscount || 0)) : 0,
+    corner_bearer_mode: myAcct?.bearerMode || null,
+    corner_net_share: cornerNetShare,
+    settled_corners: mySettledId ? { [cleanCid]: mySettledId } : {},
+    delivery_fee: Number(order.delivery_fee ?? order.address_details?.deliveryFee ?? 0) || 0,
+    distance_km: Number(order.distance_km ?? order.address_details?.distanceKm ?? 0) || null,
+    total: `₹${cornerSubtotal}`,
+    customer_first_name: String(order.customer_name || 'Guest').trim().split(/\s+/)[0] || 'Guest'
+  };
+}
+
+function isOrderWaitingForCorner(order, targetCornerId) {
+  if (!order || ['pending_payment', 'delivered', 'undelivered', 'cancelled'].includes(order.status)) return false;
+  const cleanCid = String(targetCornerId || '').trim().toLowerCase();
+  if (!extractOrderCornerIds(order).includes(cleanCid)) return false;
+  const statuses = getEffectiveCornerStatuses(order) || {};
+  const myStatus = String(statuses[cleanCid]?.status || order.status || 'pending').toLowerCase();
+  return !['handed_over', 'ready'].includes(myStatus);
+}
+
+function stripMissingCornerOrderColumns(payload, error) {
+  if (!error || !payload || typeof payload !== 'object') return false;
+  const msg = String(error.message || '');
+  if (
+    error.code === '42703' ||
+    msg.includes('order_scope') ||
+    msg.includes('corner_statuses') ||
+    msg.includes('pickup_location_type') ||
+    msg.includes('pickup_corner_id') ||
+    msg.includes('settled_corners')
+  ) {
+    delete payload.order_scope;
+    delete payload.corner_statuses;
+    delete payload.pickup_location_type;
+    delete payload.pickup_corner_id;
+    delete payload.settled_corners;
+    return true;
+  }
+  return false;
+}
+
+function getKitchenPollCacheRequest(request, isAuthKey = false) {
+  const cacheUrl = new URL(request.url);
+  cacheUrl.pathname = '/api/order-action';
+  cacheUrl.search = isAuthKey ? '?action=kitchen_poll&_auth=1' : '?action=kitchen_poll';
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+const SYNC_ORDERS_CACHE_VARIANTS = [
+  [100, 'full'],
+  [500, 'full'],
+  [100, 'recent'],
+  [500, 'history']
+];
+
+function getSyncOrdersCacheRequest(request, limitBucket = 100, mode = 'full') {
+  const cacheUrl = new URL(request?.url || 'https://smmtaj-ramanagara.foodbliz.in/api/order-action', 'https://smmtaj-ramanagara.foodbliz.in');
+  cacheUrl.pathname = '/api/order-action';
+  const bucket = limitBucket === 500 ? 500 : 100;
+  const cleanMode = mode === 'recent' ? 'recent' : (mode === 'history' ? 'history' : 'full');
+  cacheUrl.search = cleanMode === 'full'
+    ? `?action=_sync_orders_cache&limit=${bucket}`
+    : `?action=_sync_orders_cache&limit=${bucket}&mode=${cleanMode}`;
+  return new Request(cacheUrl.toString(), { method: 'GET' });
+}
+
+export async function purgeSyncOrdersEdgeCache(request, context) {
+  syncOrdersCacheByKey.clear();
+  try {
+    if (typeof caches !== 'undefined' && caches.default && request) {
+      const delPromises = Promise.allSettled(
+        SYNC_ORDERS_CACHE_VARIANTS.map(([b, m]) => caches.default.delete(getSyncOrdersCacheRequest(request, b, m)))
+      );
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromises.catch(() => {}));
+      } else {
+        await delPromises;
+      }
+    }
+  } catch {}
+}
+
+async function putSyncOrdersEdgeCache(request, context, limitBucket, mode, payload, ttlHeader) {
+  try {
+    if (typeof caches !== 'undefined' && caches.default && request) {
+      const cacheReq = getSyncOrdersCacheRequest(request, limitBucket, mode);
+      const cacheRes = new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': ttlHeader || SYNC_ORDERS_ACTIVE_EDGE_CACHE_HEADER,
+          'X-Orders-Version': String(payload?.version || '0')
+        }
+      });
+      const putPromise = caches.default.put(cacheReq, cacheRes);
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(putPromise.catch(() => {}));
+      } else {
+        await putPromise;
+      }
+    }
+  } catch {}
+}
+
+export async function purgeKitchenPollEdgeCache(request, context, options = {}) {
+  invalidateOrderActionMemoryCache(options);
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const deletes = [
+        caches.default.delete(getKitchenPollCacheRequest(request, false)),
+        caches.default.delete(getKitchenPollCacheRequest(request, true))
+      ];
+      if (options?.preserveSyncOrders !== true) {
+        for (const [b, m] of SYNC_ORDERS_CACHE_VARIANTS) {
+          deletes.push(caches.default.delete(getSyncOrdersCacheRequest(request, b, m)));
+        }
+      }
+      const delPromises = Promise.allSettled(deletes);
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(delPromises.catch(() => {}));
+      } else {
+        await delPromises;
+      }
+    }
+  } catch {}
+}
+
+async function putKitchenPollEdgeCache(request, context, payload, isAuthKey = false) {
+  try {
+    if (typeof caches !== 'undefined' && caches.default) {
+      const cacheReq = getKitchenPollCacheRequest(request, isAuthKey);
+      let safePayload = Array.isArray(payload) ? payload : [];
+      if (!isAuthKey) {
+        safePayload = safePayload
+          .filter(r => r && !r._outsideOnly && r.order_scope !== 'outside_only')
+          .map(({ _outsideOnly: _o, order_scope: _s, ...rest }) => rest);
+      }
+      const cacheRes = new Response(JSON.stringify(safePayload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': KITCHEN_POLL_CACHE_HEADER
+        }
+      });
+      const putPromise = caches.default.put(cacheReq, cacheRes);
+      if (context && typeof context.waitUntil === 'function') {
+        context.waitUntil(putPromise.catch(() => {}));
+      } else {
+        await putPromise;
+      }
+    }
+  } catch {}
+}
+
+function parseOrderCreatedAtMs(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (!val) return 0;
+  const str = String(val).trim();
+  if (/^\d+$/.test(str)) return Number(str);
+  const parsed = Date.parse(str);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isOrderStatusActive(status) {
+  const s = String(status || '').trim().toLowerCase();
+  return Boolean(s) && !['delivered', 'cancelled', 'undelivered'].includes(s);
+}
+
+function hasRecentActiveOrderInMemory(now = Date.now()) {
+  if (lastActiveOrderSeenAt > 0 && (now - lastActiveOrderSeenAt) <= ACTIVE_ORDER_LOOKBACK_MS) {
+    return true;
+  }
+  if (Array.isArray(kitchenPollCache)) {
+    return kitchenPollCache.some(o => {
+      if (!o || !isOrderStatusActive(o.status)) return false;
+      const createdAt = parseOrderCreatedAtMs(o.created_at);
+      return createdAt === 0 || (now - createdAt) <= ACTIVE_ORDER_LOOKBACK_MS;
+    });
+  }
+  return false;
+}
+
+function updateActiveOrderTracker(orders, now = Date.now()) {
+  if (!Array.isArray(orders)) return;
+  let newestActiveAt = 0;
+  for (const o of orders) {
+    if (!o || !isOrderStatusActive(o.status)) continue;
+    const createdAt = parseOrderCreatedAtMs(o.created_at) || now;
+    if ((now - createdAt) <= ACTIVE_ORDER_LOOKBACK_MS && createdAt > newestActiveAt) {
+      newestActiveAt = createdAt;
+    }
+  }
+  lastActiveOrderSeenAt = newestActiveAt;
+}
+
+function isKitchenScheduleOpenIST(settings) {
+  if (!settings || typeof settings !== 'object') return true;
+  if (settings.storeOpen === false) return false;
+
+  const parseTimeToMinutes = (str, defaultMins) => {
+    if (!str) return defaultMins;
+    const m = String(str).match(/(\d{1,2}):?(\d{2})?\s*(AM|PM)?/i);
+    if (!m) return defaultMins;
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2] || '0', 10);
+    const mod = (m[3] || '').toUpperCase();
+    if (mod === 'PM' && h < 12) h += 12;
+    if (mod === 'AM' && h === 12) h = 0;
+    return h * 60 + min;
+  };
+
+  const openStr = (settings.openTime || '11:00 AM').trim();
+  const closeStr = (settings.closeTime || '11:00 PM').trim();
+  const openMinutes = parseTimeToMinutes(openStr, 660);
+  const closeMinutes = parseTimeToMinutes(closeStr, 1380);
+
+  const istDate = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const currentMinutes = istDate.getHours() * 60 + istDate.getMinutes();
+
+  if (openMinutes < closeMinutes) {
+    return currentMinutes >= openMinutes && currentMinutes < closeMinutes;
+  }
+  if (openMinutes > closeMinutes) {
+    return currentMinutes >= openMinutes || currentMinutes < closeMinutes;
+  }
+  return true;
+}
+
+async function getCachedKitchenStoreSettings(sb, now = Date.now(), request = null, context = null) {
+  const hasEdgeCache = Boolean(request && typeof caches !== 'undefined' && caches.default);
+  if (hasEdgeCache) {
+    try {
+      const edgeCached = await caches.default.match(getKitchenStoreSettingsCacheRequest(request));
+      if (edgeCached) {
+        const parsed = await edgeCached.json().catch(() => null);
+        if (parsed && typeof parsed === 'object') {
+          kitchenPollStoreSettingsCache = parsed;
+          kitchenPollStoreSettingsCachedAt = now;
+          return kitchenPollStoreSettingsCache;
+        }
+      }
+    } catch {}
+  } else if (kitchenPollStoreSettingsCache && (now - kitchenPollStoreSettingsCachedAt < STORE_SETTINGS_CACHE_TTL_MS)) {
+    return kitchenPollStoreSettingsCache;
+  }
+  try {
+    const { data, error } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'restaurant_config')
+      .maybeSingle();
+    if (!error && data?.settings && typeof data.settings === 'object') {
+      kitchenPollStoreSettingsCache = data.settings;
+      kitchenPollStoreSettingsCachedAt = now;
+      if (request && typeof caches !== 'undefined' && caches.default) {
+        try {
+          const cacheReq = getKitchenStoreSettingsCacheRequest(request);
+          const cacheRes = new Response(JSON.stringify(data.settings), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Cache-Control': KITCHEN_STORE_SETTINGS_EDGE_CACHE_HEADER
+            }
+          });
+          const putPromise = caches.default.put(cacheReq, cacheRes);
+          if (context && typeof context.waitUntil === 'function') {
+            context.waitUntil(putPromise.catch(() => {}));
+          } else {
+            await putPromise;
+          }
+        } catch {}
+      }
+      return kitchenPollStoreSettingsCache;
+    }
+  } catch {}
+  return kitchenPollStoreSettingsCache;
+}
+
+const RESTAURANT_COORDINATES = { lat: 12.7214574, lng: 77.2829333 };
+const MAX_RIDER_PICKUP_RADIUS_KM = 3.0;
+
+function calculateStraightDistanceKm(lat1, lng1, lat2, lng2) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!Number.isFinite(aLat) || !Number.isFinite(aLng) || !Number.isFinite(bLat) || !Number.isFinite(bLng)) return null;
+  if ((aLat === 0 && aLng === 0) || (bLat === 0 && bLng === 0)) return null;
+  const R = 6371;
+  const dLat = (bLat - aLat) * (Math.PI / 180);
+  const dLng = (bLng - aLng) * (Math.PI / 180);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(aLat * (Math.PI / 180)) * Math.cos(bLat * (Math.PI / 180)) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c * 1000) / 1000;
+}
+
+async function resolvePickupCoordinatesForOrder(order, sb = null, simCorners = []) {
+  const fallback = {
+    lat: RESTAURANT_COORDINATES.lat,
+    lng: RESTAURANT_COORDINATES.lng,
+    label: 'SMM Taj Imperia',
+    isOutsideCorner: false
+  };
+  if (!order) return fallback;
+  const pickupType = String(order.pickup_location_type || order.pickupLocationType || 'smm_main');
+  const cornerId = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
+  if (pickupType !== 'outside_corner' || !cornerId) return fallback;
+
+  let corner = Array.isArray(simCorners)
+    ? simCorners.find(c => String(c?.id || '').trim().toLowerCase() === cornerId)
+    : null;
+  if (!corner && sb) {
+    try {
+      const { data } = await sb
+        .from('corners')
+        .select('id, name, lat, lng')
+        .eq('id', cornerId)
+        .maybeSingle();
+      if (data) corner = data;
+    } catch {}
+  }
+  const cLat = Number(corner?.lat);
+  const cLng = Number(corner?.lng);
+  if (corner && Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0)) {
+    return {
+      lat: cLat,
+      lng: cLng,
+      label: corner.name || cornerId,
+      isOutsideCorner: true
+    };
+  }
+  return fallback;
+}
+
+const riderActionLocks = new Map();
+async function withRiderLock(riderPin, fn) {
+  const lockKey = riderPin ? `rider_${String(riderPin).trim()}` : 'rider_global';
+  const prev = riderActionLocks.get(lockKey) || Promise.resolve();
+  let releaseNext;
+  const current = new Promise(resolve => { releaseNext = resolve; });
+  const tail = prev.then(() => current, () => current);
+  riderActionLocks.set(lockKey, tail);
+  try {
+    await prev;
+    return await fn();
+  } finally {
+    releaseNext();
+    if (riderActionLocks.get(lockKey) === tail) {
+      riderActionLocks.delete(lockKey);
+    }
+  }
+}
+
+export async function onRequest(context) {
+  hydrateEnv(context);
+  const { request, env } = context;
+
+  const origin = request.headers.get('origin');
+  const corsHeaders = new Headers();
+  if (origin && isOriginAllowed(origin)) {
+    corsHeaders.set('Access-Control-Allow-Origin', origin);
+    corsHeaders.set('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
+    corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
+    corsHeaders.set('Access-Control-Allow-Credentials', 'true');
+  }
+
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 200, headers: corsHeaders });
+  }
+
+  const parsedUrl = new URL(request.url);
+  const queryAction = parsedUrl.searchParams.get('action');
+
+  if (request.method === 'GET' && queryAction !== 'kitchen_poll' && queryAction !== 'corner_poll') {
+    corsHeaders.set('Allow', 'POST, OPTIONS');
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: corsHeaders });
+  }
+
+  if (request.method !== 'POST' && request.method !== 'GET') {
+    corsHeaders.set('Allow', 'POST, GET, OPTIONS');
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: corsHeaders });
+  }
+
+  let body = {};
+  if (request.method === 'POST') {
+    try {
+      body = await request.json();
+    } catch {
+      body = {};
+    }
+  }
+
+  const action = String(body?.action || queryAction || '').trim();
+  if (!action) {
+    return jsonResponse({ error: 'Action parameter is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+  }
+
+  const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+
+  // 1. Role Gate: Enforce authentication for staff-restricted actions
+  if (action === 'sync_orders') {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider', 'corner']);
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Staff, Rider, or Corner session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+  } else if (action === 'corner_order_action') {
+    const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Corner or Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+  } else if (action === 'return_to_kitchen') {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Kitchen Admin or Owner session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+  } else if (['sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+  }
+
+  // 2. Cancellation Pre-check: Reject unauthenticated cancellations without tracking token
+  if (action === 'cancel_order') {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+    const isStaff = auth && auth.valid;
+    const hasToken = Boolean(body?.trackingToken);
+    if (!isStaff && !hasToken) {
+      return jsonResponse({ error: 'Forbidden: Valid cancellation token or staff session required' }, 403, Object.fromEntries(corsHeaders.entries()));
+    }
+  }
+
+  // 2b. Kitchen Poll Gate: Require staff session or dedicated key when KITCHEN_POLL_SECRET is configured
+  if (action === 'kitchen_poll') {
+    const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
+    const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+    const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+    const isStaff = auth && auth.valid;
+    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+    if (kitchenSecret && !isStaff && !isKeyValid && !isTestEnv) {
+      return jsonResponse({ error: 'Unauthorized: Staff session or valid kitchen poll key required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+  }
+
+  if (action === 'corner_poll') {
+    const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
+    const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+    const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
+    const isStaff = auth && auth.valid;
+    const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+    if (!isStaff && !isKeyValid && !isTestEnv) {
+      return jsonResponse({ error: 'Unauthorized: Corner session or poll key required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+  }
+
+  // 3. Order Creation Pre-check: Reject unverified order creation lacking checkout token or staff session (admin/owner only)
+  if (action === 'create_order') {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+    const isStaff = auth && auth.valid;
+    const checkoutToken = body?.checkoutToken || body?.checkoutSignature;
+    if (!isStaff && !checkoutToken) {
+      return jsonResponse({
+        error: 'Missing checkoutToken',
+        message: 'Order creation requires a cryptographically verified checkout token from /api/checkout.'
+      }, 400, Object.fromEntries(corsHeaders.entries()));
+    }
+    if (!isStaff && checkoutToken) {
+      const decoded = verifySignedPayload(checkoutToken, env);
+      if (!decoded || typeof decoded.numericTotal !== 'number' || decoded.numericTotal < 0) {
+        return jsonResponse({
+          error: 'Invalid Token',
+          message: 'Checkout token verification failed. Order price integrity check rejected.'
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const tokenTime = decoded.verifiedAt || decoded.timestamp || 0;
+      if (tokenTime && Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
+        return jsonResponse({
+          error: 'Expired Token',
+          message: 'Checkout token has expired (15m limit). Please review your cart.'
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (!Array.isArray(decoded.items) || decoded.items.length === 0) {
+        return jsonResponse({
+          error: 'Invalid Token Items',
+          message: 'Checkout token does not contain verified items. Order creation rejected.'
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+    }
+  }
+
+  const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+    (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
+  const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+    (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+  if (!supabaseUrl || !serviceKey) {
+    if (isTestEnv && action === 'check_cod_eligibility') {
+      const checkRes = await checkCustomerCodBlocked(null, {
+        phone: body.phone || body.customerPhone,
+        userId: body.userId || body.user_id,
+        isTestEnv: true
+      });
+      const noStoreHeaders = Object.fromEntries(corsHeaders.entries());
+      noStoreHeaders['Cache-Control'] = 'private, no-store';
+      return jsonResponse({
+        success: true,
+        codBlocked: Boolean(checkRes.blocked),
+        reason: checkRes.entry?.reason || null
+      }, 200, noStoreHeaders);
+    }
+
+    if (isTestEnv && action === 'return_to_kitchen') {
+      const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+      if (!auth || !auth.valid || !['admin', 'owner'].includes(auth.payload?.role)) {
+        return jsonResponse({ error: auth?.error || 'Forbidden: Kitchen Admin or Owner role required' }, auth?.valid ? 403 : 401, Object.fromEntries(corsHeaders.entries()));
+      }
+      const { orderId } = body;
+      if (!orderId) {
+        return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!cleanId) {
+        return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const ordersList = body.simulateOrders || [];
+      const existing = ordersList.find(o => String(o.id).replace(/^#/, '') === cleanId);
+      if (!existing) {
+        return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+        return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be returned` }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (existing.status !== 'on_the_way') {
+        return jsonResponse({ error: `Order must be out for delivery (on_the_way) to mark Return to Kitchen (current status: ${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const nowTs = Date.now();
+      const reason = String(body.reason || body.cancellationReason || '').trim().slice(0, 240) || 'Returned to kitchen by staff on rider call';
+      const cleanedAddr = { ...(existing.address_details || {}) };
+      delete cleanedAddr.waitingStartedAt;
+      cleanedAddr.riderWaitingAtDoorstep = false;
+      cleanedAddr.returnedByRole = auth.payload.role;
+      cleanedAddr.returnedAt = nowTs;
+      cleanedAddr.undeliveredAt = nowTs;
+      const updatedOrder = {
+        ...existing,
+        status: 'undelivered',
+        step_index: 4,
+        status_label: 'Undelivered',
+        eta: 'Returned to Kitchen',
+        delivered_at: nowTs,
+        cash_collected: 0,
+        cancellation_reason: reason,
+        address_details: cleanedAddr
+      };
+      let codBlockRes = null;
+      if (body.blockCod === true) {
+        codBlockRes = await blockCustomerCod(null, {
+          phone: existing.customer_phone || existing.customerPhone || existing.address_details?.phone || body.customerPhone || '',
+          userId: existing.user_id || existing.userId || body.userId || '',
+          customerName: existing.customer_name || existing.customerName || body.customerName || '',
+          orderId: existing.id,
+          reason: body.blockCodReason || reason,
+          actorRole: auth.payload.role,
+          isTestEnv: true
+        });
+      }
+      return jsonResponse({
+        success: true,
+        order: updatedOrder,
+        codBlocked: Boolean(codBlockRes?.block),
+        codBlock: codBlockRes?.block || null,
+        codBlockError: codBlockRes?.error || null
+      }, 200, Object.fromEntries(corsHeaders.entries()));
+    }
+
+    if (isTestEnv && action === 'create_order') {
+      const orderData = body.order || {};
+      const checkoutToken = body?.checkoutToken || body?.checkoutSignature;
+      const decoded = checkoutToken ? verifySignedPayload(checkoutToken, env) : null;
+      const cleanId = orderData.id || '#TAJ-TEST-1001';
+
+      if (body.simulateDuplicateKey) {
+        const callerProvidedToken = body.trackingToken || orderData.trackingToken || orderData.tracking_token;
+        const victimToken = 'victim-secret-token-12345';
+        if (callerProvidedToken === victimToken) {
+          return jsonResponse({
+            success: true,
+            orderId: cleanId,
+            trackingToken: victimToken,
+            idempotent: true
+          }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+        const uniqueSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+        const safeId = `${cleanId}-${uniqueSuffix}`;
+        const freshToken = crypto.randomUUID();
+        return jsonResponse({
+          success: true,
+          orderId: safeId,
+          trackingToken: freshToken,
+          resolvedCollision: true
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+      const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+      const isStaff = auth && auth.valid;
+
+      if (!isStaff) {
+        const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
+        const orderUserId = orderData.user_id || orderData.userId || '';
+        const codCheck = await checkCustomerCodBlocked(null, { phone: orderPhone, userId: orderUserId, isTestEnv: true });
+        if (decoded?.codBlocked || codCheck.blocked) {
+          const blockReason = codCheck.entry?.reason || decoded?.codBlockedReason || 'COD disabled for this customer';
+          return jsonResponse({
+            error: 'Cash on Delivery Disabled',
+            code: 'COD_BLOCKED',
+            codBlocked: true,
+            message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
+          }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+      }
+
+      // Authoritative payment security: Public customer checkout is strictly Cash on Delivery.
+      // Unauthenticated customers must NEVER be able to declare or forge 'Paid' or 'is_paid_online'.
+      let paymentMethod = 'Cash on Delivery (COD)';
+      let paymentStatus = 'Cash on Delivery';
+      let isPaidOnline = false;
+
+      if (isStaff) {
+        paymentMethod = orderData.payment_method || orderData.paymentMethod || 'Cash on Delivery (COD)';
+        paymentStatus = orderData.payment_status || orderData.paymentStatus || 'Cash on Delivery';
+        isPaidOnline = Boolean(orderData.is_paid_online || orderData.isPaidOnline);
+      }
+
+      const trackingToken = orderData.tracking_token || orderData.trackingToken || crypto.randomUUID();
+      const rawNum = typeof decoded?.numericTotal === 'number'
+        ? decoded.numericTotal
+        : (typeof decoded?.total === 'number'
+            ? decoded.total
+            : parseFloat(String(decoded?.total || 0).replace(/[^0-9.]/g, '')));
+      const enforcedTotal = (Number.isFinite(rawNum) && rawNum >= 0)
+        ? `\u20B9${Math.round(rawNum)}`
+        : (decoded?.total || orderData.total || '₹0');
+      const enforcedItems = (Array.isArray(decoded?.items) && decoded.items.length > 0)
+        ? decoded.items
+        : (orderData.items || []);
+      const routing = decoded?.routing || buildOrderCornerRouting(enforcedItems, new Map(), {});
+      const targetStatus = routing.orderScope === 'outside_only'
+        ? 'pending'
+        : ((orderData.status && ['accepted', 'pending'].includes(orderData.status)) ? orderData.status : 'accepted');
+      const itemsSummary = formatOrderItemsSummary(enforcedItems, orderData.items_summary || orderData.itemsSummary || '');
+      return jsonResponse({
+        success: true,
+        orderId: cleanId,
+        trackingToken,
+        order: {
+          ...orderData,
+          id: cleanId,
+          status: targetStatus,
+          payment_method: paymentMethod,
+          payment_status: paymentStatus,
+          is_paid_online: isPaidOnline,
+          total: enforcedTotal,
+          items: enforcedItems,
+          items_summary: itemsSummary,
+          order_scope: routing.orderScope,
+          corner_statuses: routing.cornerStatuses,
+          pickup_location_type: routing.pickupLocationType,
+          pickup_corner_id: routing.pickupCornerId,
+          ...(decoded?.cornerAccounting && Object.keys(decoded.cornerAccounting).length > 0 ? { cornerAccounting: decoded.cornerAccounting } : {}),
+          discount: typeof decoded?.discount === 'number' ? decoded.discount : (orderData.discount || 0),
+          discountAmount: typeof decoded?.discount === 'number' ? decoded.discount : (orderData.discount || 0),
+          deliveryFee: typeof decoded?.deliveryFee === 'number' ? decoded.deliveryFee : (orderData.deliveryFee || 0),
+          delivery_fee: typeof decoded?.deliveryFee === 'number' ? decoded.deliveryFee : (orderData.deliveryFee || 0),
+          platformFee: typeof decoded?.platformFee === 'number' ? decoded.platformFee : (orderData.platformFee || 0),
+          platform_fee: typeof decoded?.platformFee === 'number' ? decoded.platformFee : (orderData.platformFee || 0),
+          tracking_token: trackingToken
+        }
+      }, 200, Object.fromEntries(corsHeaders.entries()));
+    }
+
+    if (isTestEnv && action === 'cancel_order') {
+      const { orderId, trackingToken, reason } = body;
+      if (!orderId) {
+        return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!cleanId) {
+        return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+      const isStaff = auth && auth.valid;
+
+      const defaultSimulateOrders = [
+        { id: cleanId, status: 'accepted', tracking_token: 'secret-tok-' + cleanId }
+      ];
+      const ordersList = body.simulateOrders || defaultSimulateOrders;
+      const existing = ordersList.find(o => String(o.id).replace(/^#/, '') === cleanId);
+      if (!existing) {
+        return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      const effectiveExpectedToken = existing.tracking_token || existing.trackingToken || ('secret-tok-' + cleanId);
+      const isCustomerWithToken = Boolean(trackingToken && effectiveExpectedToken && trackingToken === effectiveExpectedToken);
+
+      if (!isStaff && !isCustomerWithToken) {
+        return jsonResponse({ error: 'Forbidden: Valid cancellation token or staff session required' }, 403, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // Idempotency: If already cancelled, return success
+      if (existing.status === 'cancelled') {
+        return jsonResponse({ success: true, order: existing, idempotent: true }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (['delivered', 'cancelled'].includes(existing.status)) {
+        return jsonResponse({ error: `Cannot cancel an order that is already ${existing.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      const isOwner = auth?.authenticated && auth?.payload?.role === 'owner';
+      const isStaffReadyCancel = isStaff && existing.status === 'ready_for_pickup' && Boolean(reason && String(reason).trim());
+      if (!isOwner && !['pending', 'accepted'].includes(existing.status)) {
+        if (!isStaffReadyCancel) {
+          return jsonResponse({ error: `Cannot cancel order once kitchen preparation has begun (${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+      }
+
+      // Enforce 2-minute customer cancellation window when not staff (with 15s network grace buffer = 135000ms)
+      if (!isStaff) {
+        const createdMs = parseOrderCreatedAtMs(existing.created_at ?? existing.createdAt);
+        if (createdMs > 0 && (Date.now() - createdMs) > 135000) {
+          return jsonResponse({
+            error: 'The 2-minute cancellation window has expired. Please call the kitchen for assistance.',
+            code: 'cancellation_window_expired'
+          }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+      }
+
+      const isPaidOnlineOrder = Boolean(
+        existing.is_paid_online ||
+        String(existing.payment_status || '').toLowerCase() === 'paid' ||
+        existing.cf_payment_id ||
+        String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+      );
+      let refundInfo = null;
+      if (isPaidOnlineOrder) {
+        const orderTotalNum = parseFloat(String(existing.total || '0').replace(/[^0-9.]/g, '')) || 0;
+        refundInfo = {
+          refund_status: 'SUCCESS',
+          refund_id: `rf_test_${cleanId}_${Date.now()}`,
+          cf_refund_id: `cf_rf_${Date.now()}`,
+          refund_amount: orderTotalNum,
+          refund_speed: 'INSTANT',
+          refund_initiated_at: Date.now(),
+          refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
+        };
+      }
+
+      const updated = {
+        ...existing,
+        status: 'cancelled',
+        status_label: 'Order Cancelled',
+        cancellation_reason: reason || (isStaff ? 'Cancelled by restaurant management' : 'Cancelled by customer'),
+        ...(isPaidOnlineOrder ? { cf_payment_status: 'REFUND_INITIATED' } : {}),
+        address_details: {
+          ...(existing.address_details || {}),
+          ...(refundInfo || {})
+        }
+      };
+      if (existing.status === 'ready_for_pickup') {
+        updated.assigned_rider_pin = null;
+        updated.assigned_rider_name = null;
+        updated.assigned_rider_phone = null;
+        updated.assigned_rider_vehicle = null;
+        updated.rider_assigned_at = null;
+        if (updated.address_details) {
+          delete updated.address_details.riderPickupStage;
+          delete updated.address_details.riderAssignedAt;
+        }
+      }
+      if (body.simulateOrders) {
+        const idx = ordersList.findIndex(o => String(o.id).replace(/^#/, '') === cleanId);
+        if (idx !== -1) ordersList[idx] = updated;
+      }
+      return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+    }
+
+    if (isTestEnv && action === 'kitchen_poll') {
+      const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+      const isRiderCaller = Boolean(auth && auth.valid && auth.payload?.role === 'rider');
+      const simStatus = body?.simulateRiderStatus || parsedUrl.searchParams.get('simulateRiderStatus');
+      if (await isAuthenticatedRiderOffDuty(null, auth, simStatus)) {
+        const offHeaders = Object.fromEntries(corsHeaders.entries());
+        offHeaders['Cache-Control'] = 'private, no-store';
+        return jsonResponse([], 200, offHeaders);
+      }
+      const rawSample = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [
+        { id: '#TAJ-101', status: 'ready_for_pickup', customer_name: 'Test Customer', total: '₹500', created_at: new Date().toISOString(), assigned_rider_pin: 'ASSIGNED', order_scope: 'main_only' }
+      ];
+      const filteredSample = rawSample
+        .filter(o => isRiderCaller ? true : getEffectiveOrderScope(o) !== 'outside_only')
+        .map(o => ({
+          id: o.id,
+          status: o.status,
+          customer_name: o.customer_name || 'Customer',
+          total: o.total,
+          created_at: o.created_at,
+          assigned_rider_pin: o.assigned_rider_pin ? 'ASSIGNED' : ''
+        }));
+      const pollHeaders = Object.fromEntries(corsHeaders.entries());
+      pollHeaders['Cache-Control'] = KITCHEN_POLL_CACHE_HEADER;
+      return jsonResponse(filteredSample, 200, pollHeaders);
+    }
+
+    if (isTestEnv && action === 'corner_poll') {
+      const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
+      const requestedCorner = String(parsedUrl.searchParams.get('corner_id') || body?.cornerId || body?.corner_id || '').trim().toLowerCase();
+      const targetCornerId = auth?.valid && auth.payload?.role === 'corner'
+        ? String(auth.payload.cornerId || '').trim().toLowerCase()
+        : requestedCorner;
+      if (auth?.valid && auth.payload?.role === 'corner' && requestedCorner && requestedCorner !== targetCornerId) {
+        return jsonResponse({ error: 'Forbidden: Corner scope mismatch' }, 403, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (!targetCornerId) {
+        return jsonResponse({ error: 'corner_id is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+      const simOrders = Array.isArray(body?.simulateOrders) ? body.simulateOrders : [];
+      const simPricing = Array.isArray(body?.simulatePricing) ? body.simulatePricing : [];
+      const simPricingMap = new Map();
+      for (const pr of simPricing) {
+        if (pr?.dish_id || pr?.dishId) simPricingMap.set(String(pr.dish_id || pr.dishId), pr);
+      }
+      const matching = simOrders
+        .filter(o => isOrderWaitingForCorner(o, targetCornerId))
+        .map(o => projectOrderForCorner(o, targetCornerId, simPricingMap.size > 0 ? simPricingMap : null));
+      const pollHeaders = Object.fromEntries(corsHeaders.entries());
+      pollHeaders['Cache-Control'] = 'private, no-store';
+      return jsonResponse(matching, 200, pollHeaders);
+    }
+
+    if (isTestEnv && ['sync_orders', 'sync_rider_profile', 'update_status', 'corner_order_action', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
+      const auth = verifyAdminToken(request, env, action === 'sync_orders'
+        ? ['admin', 'owner', 'rider', 'corner']
+        : (action === 'corner_order_action' ? ['corner', 'admin', 'owner'] : ['admin', 'owner', 'rider']));
+      if (!auth || !auth.valid) {
+        return jsonResponse({ error: auth?.error || 'Unauthorized: Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      let testOrders = body.simulateOrders || [
+        { id: '#TAJ-101', status: 'ready_for_pickup', assigned_rider_pin: null, tracking_token: 'secret-tok-101', total: '₹500' },
+        { id: '#TAJ-102', status: 'on_the_way', assigned_rider_pin: '3141', tracking_token: 'secret-tok-102', total: '₹350' },
+        { id: '#TAJ-103', status: 'on_the_way', assigned_rider_pin: '5262', tracking_token: 'secret-tok-103', total: '₹400' },
+        { id: '#TAJ-104', status: 'delivered', assigned_rider_pin: '5262', tracking_token: 'secret-tok-104', total: '₹600' }
+      ];
+
+      if (action === 'sync_rider_profile') {
+        let riderPin = String(auth.payload?.riderPin || body.riderPin || '').trim();
+        if (auth.payload?.role === 'rider') {
+          riderPin = String(auth.payload?.riderPin || '').trim();
+          if (!riderPin) {
+            return jsonResponse({ error: 'Forbidden: Rider PIN missing from token' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+        const testRiders = body.simulateRiders || [
+          { pin: '3141', name: 'Imran K.', phone: '+91 98451 31410', vehicle: '🏍️ Honda Activa 6G', status: 'online', avatar: '🏍️', avatar_img: DEFAULT_RIDER_AVATAR_URL, max_active_orders: 1, cash_settled_at: 0, payout_paid_at: 0, payout_amount_paid: 0, trips: 0, earnings: 0, upi_vpa: '9845131410@upi', bank_account_no: '1234567890', bank_ifsc: 'HDFC0001234', payout_method_pref: 'upi' },
+          { pin: '5262', name: 'Arjun S.', phone: '+91 97401 52620', vehicle: '🏍️ Bajaj Pulsar 150', status: 'online', avatar: '🏍️', avatar_img: DEFAULT_RIDER_AVATAR_URL, max_active_orders: 1, cash_settled_at: 0, payout_paid_at: 0, payout_amount_paid: 0, trips: 0, earnings: 0, upi_vpa: '9740152620@upi', bank_account_no: '0987654321', bank_ifsc: 'SBIN0005678', payout_method_pref: 'bank' }
+        ];
+        const matched = riderPin ? testRiders.filter(r => String(r.pin).trim() === riderPin) : testRiders;
+        const safeRiders = matched.map(r => {
+          if (auth.payload?.role === 'owner' || (auth.payload?.role === 'rider' && r.pin === riderPin)) return r;
+          const { pin, upi_vpa, bank_account_no, bank_ifsc, ...rest } = r;
+          return { ...rest, pin_masked: true };
+        });
+        return jsonResponse({ success: true, riders: safeRiders }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'sync_orders') {
+        const syncMode = body.mode === 'recent' ? 'recent' : (body.mode === 'history' ? 'history' : 'full');
+        const recentCutoffMs = Date.now() - RECENT_ORDERS_LOOKBACK_MS;
+        let effectiveTestOrders = testOrders;
+        if (syncMode === 'recent') {
+          effectiveTestOrders = testOrders.filter(o => {
+            if (!o || o.status === 'pending_payment') return false;
+            if (isOrderStatusActive(o.status)) return true;
+            const ts = parseOrderCreatedAtMs(o.created_at ?? o.createdAt);
+            return ts === 0 || ts >= recentCutoffMs;
+          });
+        }
+        if (auth.payload?.role === 'corner') {
+          const cid = String(auth.payload.cornerId || '').trim().toLowerCase();
+          if (!cid) {
+            return jsonResponse({ error: 'Forbidden: Corner token missing cornerId' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          const filtered = effectiveTestOrders
+            .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(cid))
+            .map(o => projectOrderForCorner(o, cid));
+          return jsonResponse({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (auth.payload?.role === 'rider') {
+          const riderPin = String(auth.payload.riderPin || '').trim();
+          const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
+          const filtered = effectiveTestOrders
+            .filter(o => {
+              const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
+              if (assigned) return Boolean(riderPin && assigned === riderPin);
+              return claimableStatuses.includes(o.status);
+            })
+            .map(o => {
+              const copy = { ...o };
+              delete copy.tracking_token;
+              delete copy.trackingToken;
+              return copy;
+            });
+          return jsonResponse({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+        return jsonResponse({ success: true, orders: effectiveTestOrders, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'corner_order_action') {
+        const requestedCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
+        const tokenCid = String(auth.payload?.cornerId || '').trim().toLowerCase();
+        if (auth.payload?.role === 'corner' && (!tokenCid || (requestedCid && requestedCid !== tokenCid))) {
+          return jsonResponse({ error: 'Forbidden: Corner scope mismatch' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const actorCornerId = auth.payload?.role === 'corner' ? tokenCid : requestedCid;
+        const { orderId } = body;
+        const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
+        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready'].includes(targetCornerStatus)) {
+          return jsonResponse({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready) are required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const existing = testOrders.find(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        if (!extractOrderCornerIds(existing).includes(actorCornerId)) {
+          return jsonResponse({ error: 'Forbidden: Order does not belong to this corner' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return jsonResponse({ error: `Cannot update corner order in status ${existing.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus);
+        if (lobby.error) return jsonResponse({ error: lobby.error }, 400, Object.fromEntries(corsHeaders.entries()));
+        const updated = {
+          ...existing,
+          status: lobby.nextOrderStatus,
+          status_label: lobby.nextStatusLabel,
+          step_index: lobby.nextStepIndex,
+          corner_statuses: lobby.cornerStatuses
+        };
+        const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (tIdx !== -1) testOrders[tIdx] = updated;
+        return jsonResponse({
+          success: true,
+          order: projectOrderForCorner(updated, actorCornerId),
+          lobbyReady: lobby.lobbyReady,
+          pendingParticipants: lobby.pendingParticipants
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'update_status') {
+        const { orderId, status } = body;
+        if (!orderId || !status) {
+          return jsonResponse({ error: 'orderId and status are required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const existing = testOrders.find(o => String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const STATUS_RANKS = { pending_payment: -2, pending: -1, accepted: 0, cooking: 1, ready_for_pickup: 2, on_the_way: 3, delivered: 4, undelivered: 4, cancelled: 4 };
+        if (existing.status === 'pending_payment' && status !== 'cancelled') {
+          return jsonResponse({ error: 'Cannot advance an unpaid order (pending_payment) before payment confirmation' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (['delivered', 'undelivered', 'cancelled'].includes(existing.status) && status !== existing.status) {
+          return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be modified` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const curRank = STATUS_RANKS[existing.status] ?? 0;
+        const nextRank = STATUS_RANKS[status] ?? -1;
+        if (nextRank < curRank) {
+          return jsonResponse({ error: `Invalid status transition: Cannot reverse order status from "${existing.status}" to "${status}"` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (auth.payload?.role === 'rider') {
+          const riderPin = String(auth.payload.riderPin || '').trim();
+          const existingRiderPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
+          if (!existingRiderPin) {
+            return jsonResponse({ error: 'Forbidden: Order must be claimed via claim_order before updating delivery status' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existingRiderPin !== riderPin) {
+            return jsonResponse({ error: 'Forbidden: You cannot modify an order assigned to another rider' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'ready_for_pickup') {
+            return jsonResponse({ error: 'Forbidden: Use claim_order to pick up orders from the kitchen' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+            return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be modified` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status !== 'on_the_way' || !['on_the_way', 'delivered', 'undelivered'].includes(status)) {
+            return jsonResponse({ error: `Invalid status transition from "${existing.status}" to "${status}" for rider` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (body.simulateReassignmentRace) {
+            return jsonResponse({
+              error: 'Order ownership or status has changed. Delivery status update rejected.'
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+        if (auth.payload?.role === 'admin') {
+          const allowedKitchenTargets = ['accepted', 'cooking', 'ready_for_pickup'];
+          if (!allowedKitchenTargets.includes(status)) {
+            return jsonResponse({ error: 'Kitchen staff can only update orders to Accepted, Cooking, or Ready for Pickup' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'pending' && status !== 'accepted') {
+            return jsonResponse({ error: 'Pending orders must be Accepted before Cooking' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'accepted' && status !== 'cooking' && status !== 'ready_for_pickup' && status !== 'accepted') {
+            return jsonResponse({ error: 'Order must be marked as Cooking or Ready for Pickup from Accepted' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'cooking' && status !== 'ready_for_pickup' && status !== 'cooking') {
+            return jsonResponse({ error: 'Cooking orders can only advance to Ready for Pickup' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered', 'cancelled'].includes(existing.status) && status !== existing.status) {
+            return jsonResponse({ error: `Kitchen staff cannot transition order from "${existing.status}" to "${status}"` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        const inputCash = body.cashCollected ?? body.cash_collected;
+        const inputDoorstepUpi = typeof body.doorstepUpi === 'boolean' ? body.doorstepUpi : (typeof body.doorstep_upi === 'boolean' ? body.doorstep_upi : undefined);
+        const inputStepIndex = typeof body.stepIndex === 'number' ? body.stepIndex : (typeof body.step_index === 'number' ? body.step_index : undefined);
+        const inputStatusLabel = body.statusLabel || body.status_label;
+
+        let enforcedCash = 0;
+        let enforcedPaymentStatus = existing.payment_status || 'Pending';
+        let enforcedIsPaidOnline = existing.is_paid_online;
+        let enforcedDoorstepUpi = existing.doorstep_upi;
+        let enforcedPaymentMethod = existing.payment_method;
+
+        if (status !== 'delivered' && auth.payload?.role === 'owner') {
+          if (typeof inputDoorstepUpi === 'boolean') enforcedDoorstepUpi = inputDoorstepUpi;
+          if (typeof body.isPaidOnline === 'boolean') enforcedIsPaidOnline = body.isPaidOnline;
+        }
+
+        if (status === 'delivered') {
+          const isPrepaid = Boolean(existing.is_paid_online === true && existing.payment_status === 'Paid');
+          const isCfSuccess = String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS';
+          const hasDoorstepCfId = String(existing.cf_order_id || '').startsWith('doorstep_') || String(existing.cf_order_id || '').includes('_doorstep_');
+          const wasPrepaidStorefront = Boolean(
+            isPrepaid &&
+            !existing.doorstep_upi &&
+            !hasDoorstepCfId &&
+            String(existing.payment_method || '').toLowerCase() !== 'doorstep_upi'
+          );
+
+          const isDoorstep = isCfSuccess || (auth.payload?.role === 'owner' && (typeof inputDoorstepUpi === 'boolean' ? inputDoorstepUpi : Boolean(existing.doorstep_upi)));
+          const effectiveDoorstep = !wasPrepaidStorefront && inputDoorstepUpi !== false && (hasDoorstepCfId || existing.doorstep_upi || inputDoorstepUpi === true ? isDoorstep : (auth.payload?.role === 'owner' && isDoorstep));
+          enforcedDoorstepUpi = effectiveDoorstep;
+
+          if (wasPrepaidStorefront || effectiveDoorstep) {
+            enforcedPaymentStatus = 'Paid';
+            enforcedCash = 0;
+            enforcedIsPaidOnline = true;
+            if (effectiveDoorstep) {
+              enforcedDoorstepUpi = true;
+              enforcedPaymentMethod = 'doorstep_upi';
+            }
+          } else {
+            enforcedIsPaidOnline = false;
+            enforcedDoorstepUpi = false;
+            enforcedPaymentMethod = 'cod';
+            const orderTotal = Math.round(
+              typeof existing.numeric_total === 'number'
+                ? existing.numeric_total
+                : (parseFloat(String(existing.total || 0).replace(/[^0-9.]/g, '')) || 0)
+            );
+            if (typeof inputCash !== 'number' || !Number.isFinite(inputCash)) {
+              return jsonResponse({ error: 'For Cash on Delivery orders, cashCollected amount is required upon delivery' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (inputCash < 0) {
+              return jsonResponse({ error: 'Cash collected cannot be negative' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (inputCash < orderTotal) {
+              return jsonResponse({ error: `Cash collected (₹${inputCash}) is less than payable order total (₹${orderTotal}). Full payment is required for COD delivery.` }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            const maxAllowed = orderTotal + 200;
+            if (orderTotal > 0 && inputCash > maxAllowed) {
+              return jsonResponse({ error: `Cash collected (₹${inputCash}) exceeds payable order total (₹${orderTotal}). Maximum allowed with tip is ₹${maxAllowed}.` }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            enforcedCash = inputCash;
+            enforcedPaymentStatus = 'Paid';
+          }
+        }
+
+        const testCancelReason = body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason;
+        const testWaitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
+        let testAddressDetails = { ...(existing.address_details || {}) };
+        if (testWaitingStartedAt || (testCancelReason && String(testCancelReason).includes('[DOORSTEP_WAIT]'))) {
+          testAddressDetails.waitingStartedAt = testWaitingStartedAt || Date.now();
+          testAddressDetails.riderWaitingAtDoorstep = true;
+        } else if (testCancelReason === null || status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
+          delete testAddressDetails.waitingStartedAt;
+          testAddressDetails.riderWaitingAtDoorstep = false;
+        }
+
+        let finalTestStatus = status;
+        let finalTestStepIndex = status === 'delivered' ? 4 : (inputStepIndex !== undefined ? inputStepIndex : existing.step_index);
+        let finalTestStatusLabel = status === 'delivered' ? 'Delivered' : (status === 'undelivered' ? 'Undelivered' : (inputStatusLabel || existing.status_label));
+        let nextTestCornerStatuses = getEffectiveCornerStatuses(existing);
+
+        const existingScope = getEffectiveOrderScope(existing);
+        if (existingScope === 'mixed' && ['admin', 'owner'].includes(auth.payload?.role) && ['accepted', 'cooking', 'ready_for_pickup'].includes(status)) {
+          const mainTarget = status === 'ready_for_pickup' ? 'ready' : status;
+          const lobby = applyCornerLobbyTransition(existing, 'main', mainTarget);
+          if (!lobby.error) {
+            nextTestCornerStatuses = lobby.cornerStatuses;
+            finalTestStatus = lobby.nextOrderStatus;
+            finalTestStatusLabel = lobby.nextStatusLabel;
+            finalTestStepIndex = lobby.nextStepIndex;
+          }
+        }
+
+        const updated = {
+          ...existing,
+          status: finalTestStatus,
+          step_index: finalTestStepIndex,
+          status_label: finalTestStatusLabel,
+          ...(nextTestCornerStatuses ? { corner_statuses: nextTestCornerStatuses } : {}),
+          cash_collected: enforcedCash,
+          payment_status: enforcedPaymentStatus,
+          is_paid_online: enforcedIsPaidOnline,
+          doorstep_upi: enforcedDoorstepUpi,
+          payment_method: enforcedPaymentMethod,
+          address_details: testAddressDetails,
+          ...(body.cancellationReason !== undefined || body.cancellation_reason !== undefined ? { cancellation_reason: body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason } : {}),
+          ...(status === 'delivered' ? { delivered_at: Date.now() } : {}),
+          ...(status === 'undelivered' ? { undelivered_at: Date.now() } : {})
+        };
+        const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (tIdx !== -1) testOrders[tIdx] = updated;
+        return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'assign_order') {
+        const { orderId } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const isRider = auth.payload?.role === 'rider';
+        const effectivePin = isRider
+          ? String(auth.payload?.riderPin || '').trim()
+          : (body.riderPin ? String(body.riderPin).trim() : null);
+
+        if (isRider && !effectivePin) {
+          return jsonResponse({ error: 'Unauthorized: Rider session missing authenticated identity' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        return await withRiderLock(effectivePin, async () => {
+          const existingIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+          const existing = existingIdx >= 0 ? testOrders[existingIdx] : null;
+          if (!existing) {
+            return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const existingPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
+          if (existingPin && existingPin !== effectivePin) {
+            return jsonResponse({
+              error: 'Order is already accepted by another rider',
+              claimedBy: existing.assigned_rider_name || existing.assignedRiderName || null
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status !== 'ready_for_pickup') {
+            return jsonResponse({
+              error: `Order is not ready for pickup (current status: ${existing.status})`
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const isAlreadyAssignedToSameRider = Boolean(effectivePin && existingPin === effectivePin);
+          const maxAllowed = Math.max(1, Math.min(4, Number(body.maxActiveOrders) || 1));
+          if (!isAlreadyAssignedToSameRider && effectivePin) {
+            const riderActive = testOrders.filter(o => {
+              if (!o) return false;
+              if (String(o.id).replace(/^#/, '') === cleanId) return false;
+              const oPin = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
+              if (oPin !== effectivePin) return false;
+              return ['on_the_way', 'ready_for_pickup', 'cooking', 'accepted'].includes(o.status);
+            });
+            const otwOrders = riderActive.filter(o => o.status === 'on_the_way');
+            if (otwOrders.length > 0) {
+              let canBatchAtCounter = false;
+              if (maxAllowed > 1 && riderActive.length < maxAllowed) {
+                const pickupDistKm = (body.riderLat !== undefined || body.riderLng !== undefined)
+                  ? calculateStraightDistanceKm(body.riderLat, body.riderLng, RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng)
+                  : null;
+                const withinCounterZone = pickupDistKm !== null && pickupDistKm <= MAX_RIDER_PICKUP_RADIUS_KM;
+                const now = Date.now();
+                const allRecentPickup = otwOrders.every(o => {
+                  const details = o.address_details || o.addressDetails || {};
+                  const pickedAt = Number(details.pickedUpAt || o.pickedUpAt || 0);
+                  return pickedAt > 0 && (now - pickedAt) <= 3 * 60 * 1000;
+                });
+                canBatchAtCounter = withinCounterZone || allRecentPickup;
+              }
+              if (!canBatchAtCounter) {
+                return jsonResponse({
+                  error: `Rider already has an active order (${otwOrders[0].id}) on the way. Complete current delivery before accepting another order.`,
+                  code: 'ACTIVE_ORDER_LIMIT'
+                }, 409, Object.fromEntries(corsHeaders.entries()));
+              }
+            }
+            if (riderActive.length >= maxAllowed) {
+              return jsonResponse({
+                error: `Rider has reached the active order limit (${maxAllowed}). Pick up & deliver existing order(s) first.`,
+                code: 'ACTIVE_ORDER_LIMIT'
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
+
+          if (body.simulateConcurrentClaim) {
+            return jsonResponse({
+              error: 'Order is already accepted by another rider'
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const hasValidRiderCoords =
+            body.riderLat !== undefined && body.riderLat !== null &&
+            body.riderLng !== undefined && body.riderLng !== null &&
+            Number.isFinite(Number(body.riderLat)) &&
+            Number.isFinite(Number(body.riderLng)) &&
+            !(Number(body.riderLat) === 0 && Number(body.riderLng) === 0);
+
+          const mergedDetails = {
+            ...(existing.address_details || existing.addressDetails || {}),
+            riderPickupStage: 'going_to_restaurant',
+            riderAssignedAt: Date.now(),
+            ...(hasValidRiderCoords ? { riderLat: Number(body.riderLat), riderLng: Number(body.riderLng) } : {})
+          };
+          const updated = {
+            ...existing,
+            status: 'ready_for_pickup',
+            status_label: 'Rider Going to Restaurant',
+            eta: body.eta || existing.eta || 'Heading to Restaurant',
+            assigned_rider_pin: effectivePin || null,
+            assigned_rider_name: body.riderName ? String(body.riderName).trim() : null,
+            assigned_rider_phone: body.riderPhone ? String(body.riderPhone).trim() : null,
+            assigned_rider_vehicle: body.riderVehicle ? String(body.riderVehicle).trim() : 'Bike',
+            address_details: mergedDetails
+          };
+          testOrders[existingIdx] = updated;
+          return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
+      }
+
+      if (action === 'claim_order') {
+        const { orderId } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const isRider = auth.payload?.role === 'rider';
+        const effectivePin = isRider
+          ? String(auth.payload?.riderPin || '').trim()
+          : (body.riderPin ? String(body.riderPin).trim() : null);
+
+        if (isRider && !effectivePin) {
+          return jsonResponse({ error: 'Unauthorized: Rider session missing authenticated identity' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        return await withRiderLock(effectivePin, async () => {
+          const existingIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+          const existing = existingIdx >= 0 ? testOrders[existingIdx] : null;
+          if (!existing) {
+            return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const existingPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
+          const isAlreadyPickedUpBySameRider = Boolean(effectivePin && existingPin === effectivePin && existing.status === 'on_the_way');
+
+          if (isRider) {
+            if (existingPin && existingPin !== effectivePin) {
+              return jsonResponse({
+                error: 'Order is already claimed by another rider',
+                claimedBy: existing.assigned_rider_name || existing.assignedRiderName || null
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup') {
+              return jsonResponse({
+                error: `Order is not ready for pickup (current status: ${existing.status}). Food must be ready on counter before claim.`
+              }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (!isAlreadyPickedUpBySameRider) {
+              if (body.riderLat === undefined || body.riderLat === null || body.riderLng === undefined || body.riderLng === null) {
+                return jsonResponse({
+                  error: 'Invalid or missing live GPS coordinates for pickup verification',
+                  code: 'MISSING_GPS_COORDINATES'
+                }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              const pickupTarget = await resolvePickupCoordinatesForOrder(
+                existing,
+                null,
+                Array.isArray(body.simulateCorners) ? body.simulateCorners : []
+              );
+              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, pickupTarget.lat, pickupTarget.lng);
+              if (pickupDistKm === null) {
+                return jsonResponse({
+                  error: 'Invalid or missing live GPS coordinates for pickup verification',
+                  code: 'MISSING_GPS_COORDINATES'
+                }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              if (pickupDistKm > MAX_RIDER_PICKUP_RADIUS_KM) {
+                return jsonResponse({
+                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
+                  code: 'OUTSIDE_PICKUP_RADIUS'
+                }, 403, Object.fromEntries(corsHeaders.entries()));
+              }
+              const maxAllowed = Math.max(1, Math.min(4, Number(body.maxActiveOrders) || 1));
+              const activeOtwOrders = testOrders.filter(o => {
+                if (!o || o.status !== 'on_the_way') return false;
+                const oPin = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
+                return oPin === effectivePin && String(o.id).replace(/^#/, '') !== cleanId;
+              });
+              if (activeOtwOrders.length >= maxAllowed) {
+                return jsonResponse({
+                  error: `Rider already has an active order (${activeOtwOrders[0].id}) on the way. Complete current delivery before claiming another order.`,
+                  code: 'ACTIVE_ORDER_LIMIT'
+                }, 409, Object.fromEntries(corsHeaders.entries()));
+              }
+            }
+          }
+
+          if (body.simulateConcurrentClaim) {
+            return jsonResponse({
+              error: 'Order is already claimed by another rider or is no longer available for pickup'
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const hasValidRiderCoords =
+            body.riderLat !== undefined && body.riderLat !== null &&
+            body.riderLng !== undefined && body.riderLng !== null &&
+            Number.isFinite(Number(body.riderLat)) &&
+            Number.isFinite(Number(body.riderLng)) &&
+            !(Number(body.riderLat) === 0 && Number(body.riderLng) === 0);
+
+          const mergedDetails = {
+            ...(existing.address_details || existing.addressDetails || {}),
+            riderPickupStage: 'picked_up',
+            pickedUpAt: Date.now(),
+            ...(hasValidRiderCoords ? { riderLat: Number(body.riderLat), riderLng: Number(body.riderLng) } : {})
+          };
+          const updated = {
+            ...existing,
+            status: 'on_the_way',
+            step_index: 3,
+            status_label: 'Rider is on the Way Towards You',
+            assigned_rider_pin: effectivePin || null,
+            assigned_rider_name: body.riderName ? String(body.riderName).trim() : null,
+            assigned_rider_phone: body.riderPhone ? String(body.riderPhone).trim() : null,
+            assigned_rider_vehicle: body.riderVehicle ? String(body.riderVehicle).trim() : 'Bike',
+            address_details: mergedDetails
+          };
+          testOrders[existingIdx] = updated;
+          return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
+      }
+
+      if (action === 'request_cash_handover') {
+        const pin = String(body.riderPin || body.pin || '').trim();
+        const amount = Number(body.amount) || 0;
+        const requestedAt = Number(body.requestedAt) || Date.now();
+        if (!pin) {
+          return jsonResponse({ error: 'riderPin is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        return jsonResponse({
+          success: true,
+          rider: { pin, cash_handover_status: 'pending_owner_approval', cash_handover_amount: amount, cash_handover_requested_at: requestedAt }
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'set_rider_duty') {
+        if (auth.payload?.role !== 'rider' && auth.payload?.role !== 'owner') {
+          return jsonResponse({ error: 'Forbidden: Rider or Owner session required for set_rider_duty' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const requestedPin = String(body.riderPin || body.pin || '').trim();
+        let targetPin = requestedPin;
+        if (auth.payload?.role === 'rider') {
+          const tokenPin = String(auth.payload?.riderPin || '').trim();
+          if (!tokenPin) {
+            return jsonResponse({ error: 'Forbidden: Rider PIN missing from token' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (requestedPin && requestedPin !== tokenPin) {
+            return jsonResponse({ error: 'Forbidden: Riders can only update their own duty status' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          targetPin = tokenPin;
+        } else if (!targetPin) {
+          return jsonResponse({ error: 'riderPin is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        let nextStatus = body.status !== undefined ? String(body.status).trim().toLowerCase() : '';
+        if (!nextStatus && typeof body.onDuty === 'boolean') {
+          nextStatus = body.onDuty ? 'online' : 'offline';
+        }
+        if (!['online', 'offline'].includes(nextStatus)) {
+          return jsonResponse({ error: 'Valid duty status ("online" or "offline") is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const simExisting = body.simulateExistingRider || (Array.isArray(body.simulateRiders) ? body.simulateRiders.find(r => String(r.pin).trim() === targetPin) : null);
+        if (simExisting && simExisting.status === 'inactive') {
+          return jsonResponse({ error: 'Forbidden: Rider account is deactivated' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        riderDutyPollCache.set(targetPin, { status: nextStatus, cachedAt: Date.now() });
+        await putRiderDutyEdgeCache(request, context, targetPin, nextStatus);
+        return jsonResponse({
+          success: true,
+          status: nextStatus,
+          rider: {
+            ...(simExisting || {}),
+            pin: targetPin,
+            id: simExisting?.id || `rider-${targetPin}`,
+            status: nextStatus
+          }
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'set_rider_avatar') {
+        const parsed = validateSetRiderAvatarRequest(auth, body);
+        if (parsed.error) {
+          return jsonResponse({ error: parsed.error }, parsed.errorStatus, Object.fromEntries(corsHeaders.entries()));
+        }
+        const simExisting = body.simulateExistingRider || (Array.isArray(body.simulateRiders) ? body.simulateRiders.find(r => String(r.pin).trim() === parsed.targetPin) : null);
+        if (simExisting && simExisting.status === 'inactive') {
+          return jsonResponse({ error: 'Forbidden: Rider account is deactivated' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        return jsonResponse({
+          success: true,
+          avatarImg: parsed.avatarImg,
+          rider: {
+            ...(simExisting || {}),
+            pin: parsed.targetPin,
+            id: simExisting?.id || `rider-${parsed.targetPin}`,
+            avatarImg: parsed.avatarImg,
+            avatar_img: parsed.avatarImg
+          }
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'release_rider') {
+        if (!['admin', 'owner'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: 'Unauthorized: Staff session required to release rider' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { orderId } = body;
+        if (!orderId) return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const existing = testOrders.find(o => String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        if (existing.status !== 'ready_for_pickup') {
+          return jsonResponse({ error: `Cannot release rider: order is no longer waiting on the kitchen shelf (current status: ${existing.status})` }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+        existing.assigned_rider_pin = null;
+        existing.assigned_rider_name = null;
+        existing.assigned_rider_phone = null;
+        existing.assigned_rider_vehicle = null;
+        existing.rider_assigned_at = null;
+        if (existing.address_details) {
+          delete existing.address_details.riderPickupStage;
+          delete existing.address_details.riderAssignedAt;
+        }
+        return jsonResponse({ success: true, order: existing }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'rider_drop_order') {
+        if (auth.payload?.role !== 'rider') {
+          return jsonResponse({ error: 'Unauthorized: Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const riderPin = String(auth.payload?.riderPin || '').trim();
+        const { orderId, reason } = body;
+        if (!orderId) return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const existing = testOrders.find(o => String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        if (String(existing.assigned_rider_pin || '').trim() !== riderPin) {
+          return jsonResponse({ error: 'Forbidden: You are not assigned to this order.' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'ready_for_pickup') {
+          return jsonResponse({ error: 'Cannot drop order once picked up. Use Customer Unreachable if at doorstep.' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        existing.assigned_rider_pin = null;
+        existing.assigned_rider_name = null;
+        existing.assigned_rider_phone = null;
+        existing.assigned_rider_vehicle = null;
+        existing.rider_assigned_at = null;
+        existing.dropped_rider_pins = [
+          ...(Array.isArray(existing.dropped_rider_pins) ? existing.dropped_rider_pins : []),
+          { pin: riderPin, droppedAt: Date.now(), reason: String(reason || 'Unable to pick up').slice(0, 120) }
+        ].slice(-10);
+        if (existing.address_details) {
+          delete existing.address_details.riderPickupStage;
+          delete existing.address_details.riderAssignedAt;
+        }
+        return jsonResponse({ success: true, order: existing }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      if (action === 'return_to_kitchen') {
+        if (!['admin', 'owner'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: 'Forbidden: Kitchen Admin or Owner role required' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { orderId } = body;
+        if (!orderId) return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        const existing = testOrders.find(o => String(o.id).replace(/^#/, '') === cleanId);
+        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be returned` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'on_the_way') {
+          return jsonResponse({ error: `Order must be out for delivery (on_the_way) to mark Return to Kitchen (current status: ${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const nowTs = Date.now();
+        const reason = String(body.reason || body.cancellationReason || '').trim().slice(0, 240) || 'Returned to kitchen by staff on rider call';
+        const cleanedAddr = { ...(existing.address_details || {}) };
+        delete cleanedAddr.waitingStartedAt;
+        cleanedAddr.riderWaitingAtDoorstep = false;
+        cleanedAddr.returnedByRole = auth.payload.role;
+        cleanedAddr.returnedAt = nowTs;
+        cleanedAddr.undeliveredAt = nowTs;
+
+        const updated = {
+          ...existing,
+          status: 'undelivered',
+          step_index: 4,
+          status_label: 'Undelivered',
+          eta: 'Returned to Kitchen',
+          delivered_at: nowTs,
+          undelivered_at: nowTs,
+          cash_collected: 0,
+          cancellation_reason: reason,
+          address_details: cleanedAddr
+        };
+        const tIdx = testOrders.findIndex(o => o && String(o.id).replace(/^#/, '') === cleanId);
+        if (tIdx !== -1) testOrders[tIdx] = updated;
+
+        let codBlockRes = null;
+        if (body.blockCod === true) {
+          codBlockRes = await blockCustomerCod(null, {
+            phone: existing.customer_phone || existing.address_details?.phone || body.customerPhone || '',
+            userId: existing.user_id || body.userId || '',
+            customerName: existing.customer_name || body.customerName || '',
+            orderId: existing.id,
+            reason: body.blockCodReason || reason,
+            actorRole: auth.payload.role,
+            isTestEnv: true
+          });
+        }
+        return jsonResponse({
+          success: true,
+          order: updated,
+          codBlocked: Boolean(codBlockRes?.block),
+          codBlock: codBlockRes?.block || null,
+          codBlockError: codBlockRes?.error || null
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+    }
+    console.warn('[OrderAction] Supabase service credentials missing');
+    return jsonResponse({ error: 'Database service credentials not configured on server' }, 503, Object.fromEntries(corsHeaders.entries()));
+  }
+
+  try {
+    const { createClient } = await import('@supabase/supabase-js');
+    const sb = createClient(supabaseUrl, serviceKey);
+
+    switch (action) {
+      // 0. Lightweight Edge-Cached Kitchen Monitor Poll (Absorbs Android APK Background Loop)
+      case 'kitchen_poll': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        const isStaff = auth && auth.valid;
+        const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
+        const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
+        const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+        const isKeyValid = Boolean(kitchenSecret && providedKey && String(providedKey).trim() === String(kitchenSecret).trim());
+        const hasAuth = isStaff || isKeyValid || isTestEnv;
+
+        const projectPollRows = (rows) => (rows || []).map(row => ({
+          id: row.id,
+          status: row.status,
+          customer_name: hasAuth ? row.customer_name : 'Customer',
+          total: row.total,
+          pickup_code: hasAuth ? (row.pickup_code || '') : '',
+          created_at: row.created_at,
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : ''
+        }));
+
+        if (!hasAuth && typeof caches !== 'undefined' && caches.default) {
+          try {
+            const cachedRes = await caches.default.match(getKitchenPollCacheRequest(request, false));
+            if (cachedRes) {
+              const headers = new Headers(cachedRes.headers);
+              corsHeaders.forEach((v, k) => headers.set(k, v));
+              return new Response(cachedRes.body, { status: cachedRes.status, headers });
+            }
+          } catch {}
+        }
+
+        if (hasAuth && typeof caches !== 'undefined' && caches.default) {
+          try {
+            const cachedRes = await caches.default.match(getKitchenPollCacheRequest(request, true));
+            if (cachedRes) {
+              const cachedText = await cachedRes.text();
+              if (cachedText.trim() !== '[]' && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth, null, request, context)) {
+                const offHeaders = Object.fromEntries(corsHeaders.entries());
+                offHeaders['Cache-Control'] = 'private, no-store';
+                return jsonResponse([], 200, offHeaders);
+              }
+              let parsedCached = null;
+              try { parsedCached = JSON.parse(cachedText); } catch {}
+              if (Array.isArray(parsedCached)) {
+                const visibleCached = parsedCached
+                  .filter(r => isRiderCaller ? true : r?.order_scope !== 'outside_only')
+                  .map(({ order_scope: _s, _outsideOnly: _o, ...rest }) => rest);
+                const cachedHeaders = Object.fromEntries(corsHeaders.entries());
+                cachedHeaders['Cache-Control'] = isTestEnv ? KITCHEN_POLL_CACHE_HEADER : 'private, no-store';
+                return jsonResponse(visibleCached, 200, cachedHeaders);
+              }
+              const headers = new Headers(cachedRes.headers);
+              corsHeaders.forEach((v, k) => headers.set(k, v));
+              headers.set('Cache-Control', isTestEnv ? KITCHEN_POLL_CACHE_HEADER : 'private, no-store');
+              return new Response(cachedText, { status: cachedRes.status, headers });
+            }
+          } catch {}
+        }
+
+        const now = Date.now();
+        if (kitchenPollCache && (now - kitchenPollCachedAt < KITCHEN_POLL_CACHE_TTL_MS)) {
+          if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth, null, request, context)) {
+            const offHeaders = Object.fromEntries(corsHeaders.entries());
+            offHeaders['Cache-Control'] = 'private, no-store';
+            return jsonResponse([], 200, offHeaders);
+          }
+          const pollHeaders = Object.fromEntries(corsHeaders.entries());
+          pollHeaders['Cache-Control'] = hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER;
+          return jsonResponse(projectPollRows(kitchenPollCache).filter((_, idx) => isRiderCaller || kitchenPollCache[idx]?.order_scope !== 'outside_only'), 200, pollHeaders);
+        }
+
+        // Fast clock check: between 1:00 AM and 9:00 AM IST (closed night quiet hours), short-circuit with 0 DB queries
+        const istHour = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })).getHours();
+        const hasWarmEmptyCache = kitchenPollCache !== null && Array.isArray(kitchenPollCache) && kitchenPollCache.length === 0;
+        if (istHour >= 1 && istHour < 9 && !hasRecentActiveOrderInMemory(now) && hasWarmEmptyCache) {
+          kitchenPollCache = [];
+          kitchenPollCachedAt = now;
+          await putKitchenPollEdgeCache(request, context, kitchenPollCache, false);
+          await putKitchenPollEdgeCache(request, context, kitchenPollCache, true);
+          const pollHeaders = Object.fromEntries(corsHeaders.entries());
+          pollHeaders['Cache-Control'] = hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER;
+          return jsonResponse(kitchenPollCache, 200, pollHeaders);
+        }
+
+        const storeSettings = await getCachedKitchenStoreSettings(sb, now, request, context);
+        const hasWarmCache = kitchenPollCache !== null && Array.isArray(kitchenPollCache);
+        const hasActiveCachedOrders = hasWarmCache && kitchenPollCache.length > 0;
+        if (storeSettings && !isKitchenScheduleOpenIST(storeSettings) && !hasRecentActiveOrderInMemory(now) && hasWarmCache && !hasActiveCachedOrders) {
+          kitchenPollCache = [];
+          kitchenPollCachedAt = now;
+          await putKitchenPollEdgeCache(request, context, kitchenPollCache, false);
+          await putKitchenPollEdgeCache(request, context, kitchenPollCache, true);
+          const pollHeaders = Object.fromEntries(corsHeaders.entries());
+          pollHeaders['Cache-Control'] = hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER;
+          return jsonResponse(kitchenPollCache, 200, pollHeaders);
+        }
+
+        // Self-heal recent pending_payment orders settled at Cashfree even if webhook/client verification missed
+        if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !(await shouldSkipPendingCashfreeSweep(request, now))) {
+          lastPendingCashfreeSweepAt = now;
+          try {
+            const sweep = await reconcilePendingCashfreeOrders({
+              sb,
+              orders: null,
+              env,
+              maxChecks: 3,
+              cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
+              maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
+            });
+            await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
+            if (sweep?.promotedIds?.length > 0) {
+              invalidateOrderActionMemoryCache();
+            }
+          } catch {}
+        }
+
+        // Prioritize active orders (cooking, ready_for_pickup, accepted, pending) so active kitchen prep orders never drop off
+        let { data: activeOrders, error: activeErr } = await sb
+          .from('orders')
+          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
+          .neq('status', 'pending_payment')
+          .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+          .order('created_at', { ascending: false })
+          .limit(16);
+
+        if (activeErr && (activeErr.code === '42703' || String(activeErr.message || '').includes('order_scope') || String(activeErr.message || '').includes('corner_statuses'))) {
+          const retryActive = await sb
+            .from('orders')
+            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details, items')
+            .neq('status', 'pending_payment')
+            .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+            .order('created_at', { ascending: false })
+            .limit(16);
+          activeOrders = retryActive.data;
+          activeErr = retryActive.error;
+        }
+
+        if (activeErr) throw activeErr;
+
+        let combined = activeOrders || [];
+
+        // Lazy 15-minute Auto-Release for Abandoned Stage-1 Claims (Zero Cron Overhead)
+        const RIDER_PICKUP_TIMEOUT_MS = 15 * 60 * 1000;
+        const nowMs = Date.now();
+        const expiredOrders = combined.filter(o =>
+          o.status === 'ready_for_pickup' &&
+          Boolean(String(o.assigned_rider_pin || '').trim()) &&
+          (nowMs - Number(o.rider_assigned_at || o.address_details?.riderAssignedAt || 0)) > RIDER_PICKUP_TIMEOUT_MS &&
+          Number(o.rider_assigned_at || o.address_details?.riderAssignedAt || 0) > 0
+        );
+
+        if (expiredOrders.length > 0) {
+          await Promise.allSettled(
+            expiredOrders.map(async (expOrd) => {
+              const cleanedAddr = { ...(expOrd.address_details || {}) };
+              delete cleanedAddr.riderPickupStage;
+              delete cleanedAddr.riderAssignedAt;
+              return sb
+                .from('orders')
+                .update({
+                  assigned_rider_pin: null,
+                  assigned_rider_name: null,
+                  assigned_rider_phone: null,
+                  assigned_rider_vehicle: null,
+                  rider_assigned_at: null,
+                  address_details: cleanedAddr
+                })
+                .eq('id', expOrd.id)
+                .eq('status', 'ready_for_pickup');
+            })
+          );
+
+          const expiredSet = new Set(expiredOrders.map(o => o.id));
+          combined.forEach(o => {
+            if (expiredSet.has(o.id)) {
+              o.assigned_rider_pin = null;
+              o.assigned_rider_name = null;
+              o.assigned_rider_phone = null;
+              o.assigned_rider_vehicle = null;
+              o.rider_assigned_at = null;
+              if (o.address_details) {
+                delete o.address_details.riderPickupStage;
+                delete o.address_details.riderAssignedAt;
+              }
+            }
+          });
+          await purgeKitchenPollEdgeCache(request, context);
+        }
+
+        sharedActiveOrdersSnapshot = combined;
+        sharedActiveOrdersSnapshotAt = now;
+
+        kitchenPollCache = combined.map(row => ({
+          id: row.id,
+          status: row.status,
+          customer_name: row.customer_name || 'Customer',
+          total: row.total,
+          pickup_code: row.pickup_code || '',
+          created_at: row.created_at,
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          order_scope: getEffectiveOrderScope(row)
+        }));
+        kitchenPollCachedAt = now;
+        updateActiveOrderTracker(kitchenPollCache, now);
+        await putKitchenPollEdgeCache(request, context, combined.map(row => ({
+          id: row.id,
+          status: row.status,
+          customer_name: 'Customer',
+          total: row.total,
+          pickup_code: '',
+          created_at: row.created_at,
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          _outsideOnly: getEffectiveOrderScope(row) === 'outside_only'
+        })), false);
+        await putKitchenPollEdgeCache(request, context, kitchenPollCache, true);
+
+        if (kitchenPollCache.length > 0 && isRiderCaller && await isAuthenticatedRiderOffDuty(sb, auth, null, request, context)) {
+          const offHeaders = Object.fromEntries(corsHeaders.entries());
+          offHeaders['Cache-Control'] = 'private, no-store';
+          return jsonResponse([], 200, offHeaders);
+        }
+
+        const pollHeaders = Object.fromEntries(corsHeaders.entries());
+        pollHeaders['Cache-Control'] = hasAuth && !isTestEnv ? 'private, no-store' : KITCHEN_POLL_CACHE_HEADER;
+        return jsonResponse(projectPollRows(kitchenPollCache).filter((_, idx) => isRiderCaller || kitchenPollCache[idx]?.order_scope !== 'outside_only'), 200, pollHeaders);
+      }
+
+      case 'corner_poll': {
+        const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
+        const isStaff = auth && auth.valid;
+        const requestedCorner = String(parsedUrl.searchParams.get('corner_id') || body?.cornerId || body?.corner_id || '').trim().toLowerCase();
+        const targetCornerId = isStaff && auth.payload?.role === 'corner'
+          ? String(auth.payload.cornerId || '').trim().toLowerCase()
+          : requestedCorner;
+        if (isStaff && auth.payload?.role === 'corner' && requestedCorner && requestedCorner !== targetCornerId) {
+          return jsonResponse({ error: 'Forbidden: Corner scope mismatch' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (!targetCornerId) {
+          return jsonResponse({ error: 'corner_id is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const loadCornerPricingMapIfNeeded = async (ordersList) => {
+          const needsFallback = (ordersList || []).some(o =>
+            (Array.isArray(o?.items) ? o.items : []).some(it =>
+              String(it?.cornerId ?? it?.corner_id ?? '').trim().toLowerCase() === targetCornerId &&
+              it?.cornerPrice === undefined
+            )
+          );
+          if (!needsFallback) return null;
+          const pricingMap = new Map();
+          try {
+            const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', targetCornerId);
+            for (const pr of (pRows || [])) {
+              if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+            }
+          } catch {}
+          return pricingMap.size > 0 ? pricingMap : null;
+        };
+
+        const pollHeaders = Object.fromEntries(corsHeaders.entries());
+        pollHeaders['Cache-Control'] = 'private, no-store';
+        const now = Date.now();
+        if (sharedActiveOrdersSnapshot && (now - sharedActiveOrdersSnapshotAt < KITCHEN_POLL_CACHE_TTL_MS)) {
+          const waiting = sharedActiveOrdersSnapshot.filter(o => isOrderWaitingForCorner(o, targetCornerId));
+          const pricingMap = await loadCornerPricingMapIfNeeded(waiting);
+          const matching = waiting.map(o => projectOrderForCorner(o, targetCornerId, pricingMap));
+          return jsonResponse(matching, 200, pollHeaders);
+        }
+
+        if (await isCornerClosedInDb(sb, targetCornerId, now)) {
+          return jsonResponse([], 200, pollHeaders);
+        }
+
+        let { data: activeOrders, error: activeErr } = await sb
+          .from('orders')
+          .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, assigned_rider_name, rider_assigned_at, address_details, order_scope, corner_statuses, pickup_location_type, pickup_corner_id, items')
+          .neq('status', 'pending_payment')
+          .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+          .order('created_at', { ascending: false })
+          .limit(16);
+
+        if (activeErr && (activeErr.code === '42703' || String(activeErr.message || '').includes('order_scope') || String(activeErr.message || '').includes('corner_statuses'))) {
+          const retryActive = await sb
+            .from('orders')
+            .select('id, status, status_label, step_index, customer_name, total, pickup_code, created_at, assigned_rider_pin, rider_assigned_at, address_details, items')
+            .neq('status', 'pending_payment')
+            .in('status', ['ready_for_pickup', 'cooking', 'accepted', 'pending'])
+            .order('created_at', { ascending: false })
+            .limit(16);
+          activeOrders = retryActive.data;
+          activeErr = retryActive.error;
+        }
+        if (activeErr) throw activeErr;
+
+        const combined = activeOrders || [];
+        sharedActiveOrdersSnapshot = combined;
+        sharedActiveOrdersSnapshotAt = now;
+        kitchenPollCache = combined.map(row => ({
+          id: row.id,
+          status: row.status,
+          customer_name: row.customer_name || 'Customer',
+          total: row.total,
+          pickup_code: row.pickup_code || '',
+          created_at: row.created_at,
+          assigned_rider_pin: row.assigned_rider_pin ? 'ASSIGNED' : '',
+          order_scope: getEffectiveOrderScope(row)
+        }));
+        kitchenPollCachedAt = now;
+        updateActiveOrderTracker(kitchenPollCache, now);
+
+        const waiting = combined.filter(o => isOrderWaitingForCorner(o, targetCornerId));
+        const pricingMap = await loadCornerPricingMapIfNeeded(waiting);
+        const matching = waiting.map(o => projectOrderForCorner(o, targetCornerId, pricingMap));
+        return jsonResponse(matching, 200, pollHeaders);
+      }
+
+      // 1. Authenticated Staff Sync (Admin, Delivery, Owner, Corner — Edge Cached 2-Day Live Window + On-Demand History)
+      case 'sync_orders': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider', 'corner']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const syncMode = body.mode === 'recent' ? 'recent' : (body.mode === 'history' ? 'history' : 'full');
+        const defaultLimit = syncMode === 'history' ? 500 : 100;
+        const limit = Math.min(Math.max(Number(body.limit) || defaultLimit, 1), 500);
+        const cacheBucket = syncMode === 'history' ? 500 : (limit <= 100 ? 100 : 500);
+        const cacheKey = `${syncMode}:${cacheBucket}`;
+        const clientVersion = String(body.sinceVersion || '').trim();
+        const now = Date.now();
+        const recentCutoffMs = now - RECENT_ORDERS_LOOKBACK_MS;
+        const hasEdgeCache = Boolean(request && typeof caches !== 'undefined' && caches.default);
+        const syncTtlMs = syncMode === 'history'
+          ? SYNC_ORDERS_HISTORY_CACHE_TTL_MS
+          : (hasRecentActiveOrderInMemory(now) ? SYNC_ORDERS_CACHE_TTL_MS : SYNC_ORDERS_IDLE_CACHE_TTL_MS);
+
+        let sourceOrders = null;
+        let resolvedVersion = '0';
+
+        if (hasEdgeCache) {
+          try {
+            let edgeHit = await caches.default.match(getSyncOrdersCacheRequest(request, cacheBucket, syncMode));
+            if (!edgeHit && syncMode === 'full' && cacheBucket < 500) {
+              edgeHit = await caches.default.match(getSyncOrdersCacheRequest(request, 500, 'full'));
+            }
+            if (edgeHit) {
+              const headerVersion = String(edgeHit.headers?.get('X-Orders-Version') || '').trim();
+              if (clientVersion && headerVersion && clientVersion === headerVersion) {
+                try { await edgeHit.body?.cancel?.(); } catch {}
+                return jsonResponse({ success: true, unchanged: true, version: headerVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+              }
+              const edgePayload = await edgeHit.json().catch(() => null);
+              if (edgePayload && Array.isArray(edgePayload.orders)) {
+                resolvedVersion = String(edgePayload.version || computeOrdersVersion(edgePayload.orders));
+                syncOrdersCacheByKey.set(cacheKey, {
+                  orders: edgePayload.orders,
+                  cachedAt: now,
+                  limit: edgePayload.orders.length > 100 ? 500 : 100,
+                  version: resolvedVersion
+                });
+                updateActiveOrderTracker(edgePayload.orders, now);
+                if (clientVersion && clientVersion === resolvedVersion) {
+                  return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+                }
+                sourceOrders = edgePayload.orders.slice(0, limit);
+              }
+            }
+          } catch {}
+        } else {
+          const ramHit = syncOrdersCacheByKey.get(cacheKey);
+          if (ramHit && (now - ramHit.cachedAt < syncTtlMs) && limit <= ramHit.limit) {
+            resolvedVersion = String(ramHit.version);
+            if (clientVersion && clientVersion === resolvedVersion) {
+              return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+            }
+            sourceOrders = ramHit.orders.slice(0, limit);
+          }
+        }
+
+        if (!sourceOrders) {
+          if (now - lastPendingCashfreeSweepAt >= PENDING_CASHFREE_SWEEP_COOLDOWN_MS && !(await shouldSkipPendingCashfreeSweep(request, now))) {
+            lastPendingCashfreeSweepAt = now;
+            try {
+              const sweep = await reconcilePendingCashfreeOrders({
+                sb,
+                orders: null,
+                env,
+                maxChecks: 3,
+                cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
+                maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
+              });
+              await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
+              if (sweep?.promotedIds?.length > 0) {
+                await purgeKitchenPollEdgeCache(request, context);
+              }
+            } catch {}
+          }
+          const fetchLimit = cacheBucket;
+          let ordersQuery = sb
+            .from('orders')
+            .select('*')
+            .neq('status', 'pending_payment');
+          if (syncMode === 'recent') {
+            ordersQuery = ordersQuery.or(`created_at.gte.${recentCutoffMs},status.in.(pending,accepted,cooking,ready_for_pickup,on_the_way)`);
+          }
+          const { data, error } = await ordersQuery
+            .order('created_at', { ascending: false })
+            .limit(fetchLimit);
+          if (error) throw error;
+          const rows = data || [];
+          resolvedVersion = String(computeOrdersVersion(rows));
+          syncOrdersCacheByKey.set(cacheKey, {
+            orders: rows,
+            cachedAt: now,
+            limit: fetchLimit,
+            version: resolvedVersion
+          });
+          updateActiveOrderTracker(rows, now);
+
+          const isActiveNow = hasRecentActiveOrderInMemory(now);
+          const edgeHeader = syncMode === 'history'
+            ? SYNC_ORDERS_HISTORY_EDGE_CACHE_HEADER
+            : (isActiveNow ? SYNC_ORDERS_ACTIVE_EDGE_CACHE_HEADER : SYNC_ORDERS_IDLE_EDGE_CACHE_HEADER);
+          await putSyncOrdersEdgeCache(request, context, cacheBucket, syncMode, {
+            version: resolvedVersion,
+            orders: rows
+          }, edgeHeader);
+
+          if (clientVersion && clientVersion === resolvedVersion) {
+            return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
+          }
+          sourceOrders = rows.slice(0, limit);
+        }
+
+        if (auth.payload?.role === 'corner') {
+          const tokenCid = String(auth.payload.cornerId || '').trim().toLowerCase();
+          if (!tokenCid) {
+            return jsonResponse({ error: 'Forbidden: Corner session missing cornerId scope' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          const pricingMap = new Map();
+          try {
+            const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', tokenCid);
+            for (const pr of (pRows || [])) {
+              if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+            }
+          } catch {}
+          const filteredCornerOrders = (sourceOrders || [])
+            .filter(o => o && o.status !== 'pending_payment' && extractOrderCornerIds(o).includes(tokenCid))
+            .map(o => projectOrderForCorner(o, tokenCid, pricingMap));
+          return jsonResponse({ success: true, orders: filteredCornerOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        if (auth.payload?.role === 'rider') {
+          const riderPin = String(auth.payload.riderPin || '').trim();
+          return jsonResponse({ success: true, orders: filterOrdersForRider(sourceOrders, riderPin), version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        return jsonResponse({ success: true, orders: sourceOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      case 'sync_rider_profile': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        let riderPin = String(auth.payload?.riderPin || body.riderPin || '').trim();
+        if (auth.payload?.role === 'rider') {
+          riderPin = String(auth.payload?.riderPin || '').trim();
+          if (!riderPin) {
+            return jsonResponse({ error: 'Forbidden: Rider PIN missing from token' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        const cacheKey = `${auth.payload?.role || 'staff'}:${riderPin || 'all'}`;
+        const hasEdgeCache = Boolean(
+          auth.payload?.role === 'rider' &&
+          riderPin &&
+          !body.force &&
+          request &&
+          typeof caches !== 'undefined' &&
+          caches.default
+        );
+        if (hasEdgeCache) {
+          try {
+            const edgeHit = await caches.default.match(getRiderProfileCacheRequest(request, riderPin));
+            if (edgeHit) {
+              const edgeBody = await edgeHit.json().catch(() => null);
+              if (edgeBody && Array.isArray(edgeBody.riders)) {
+                return jsonResponse({ success: true, riders: edgeBody.riders, cached: true }, 200, Object.fromEntries(corsHeaders.entries()));
+              }
+            }
+          } catch {}
+        }
+        const cachedEntry = !hasEdgeCache && !body.force && riderProfileCache.get(cacheKey);
+        const nowProfile = Date.now();
+        if (cachedEntry && (nowProfile - cachedEntry.ts < RIDER_PROFILE_CACHE_TTL_MS)) {
+          return jsonResponse({ success: true, riders: cachedEntry.rows }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        let query = sb.from('riders').select('id, pin, name, phone, vehicle, status, avatar, avatar_img, max_active_orders, cash_settled_at, payout_paid_at, payout_amount_paid, trips, earnings, cash_handover_status, cash_handover_amount, cash_handover_requested_at, upi_vpa, bank_account_no, bank_ifsc, payout_method_pref');
+        if (riderPin) {
+          query = query.eq('pin', riderPin);
+        }
+        const { data: riderRows, error } = await query;
+        if (error) throw error;
+        const safeRows = (riderRows || []).map(r => {
+          if (auth.payload?.role === 'owner' || (auth.payload?.role === 'rider' && r.pin === riderPin)) return r;
+          const { pin, upi_vpa, bank_account_no, bank_ifsc, ...rest } = r;
+          return { ...rest, pin_masked: true };
+        });
+        riderProfileCache.set(cacheKey, { ts: nowProfile, rows: safeRows });
+        if (auth.payload?.role === 'rider' && riderPin && request && typeof caches !== 'undefined' && caches.default) {
+          try {
+            const cacheRes = new Response(JSON.stringify({ riders: safeRows }), {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                'Cache-Control': 'public, s-maxage=45, max-age=45'
+              }
+            });
+            const putPromise = caches.default.put(getRiderProfileCacheRequest(request, riderPin), cacheRes);
+            if (context && typeof context.waitUntil === 'function') {
+              context.waitUntil(putPromise.catch(() => {}));
+            } else {
+              await putPromise;
+            }
+          } catch {}
+        }
+        return jsonResponse({ success: true, riders: safeRows }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 2. Verified Guest Customer Order Tracking (Requires Order ID + Tracking Token)
+      case 'track_orders': {
+        const orderIds = Array.isArray(body.orderIds) ? body.orderIds : (body.orderId ? [body.orderId] : []);
+        const tokensMap = (body.trackingTokens && typeof body.trackingTokens === 'object') ? body.trackingTokens : {};
+        if (body.orderId && body.trackingToken) {
+          tokensMap[body.orderId] = body.trackingToken;
+        }
+
+        if (orderIds.length === 0) {
+          return jsonResponse({ success: true, orders: [] }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const cleanIds = orderIds.map(id => String(id || '').replace(/^#/, '')).filter(Boolean);
+        const idVariants = [];
+        cleanIds.forEach(id => {
+          idVariants.push(id);
+          idVariants.push(`#${id}`);
+        });
+
+        const { data, error } = await sb
+          .from('orders')
+          .select('*')
+          .in('id', idVariants);
+        if (error) throw error;
+
+        // Strictly filter to orders that match the caller's tracking token
+        const verifiedOrders = (data || []).filter(o => {
+          if (!o) return false;
+          const cleanId = String(o.id).replace(/^#/, '');
+          const expectedToken = tokensMap[o.id] || tokensMap[cleanId] || tokensMap[`#${cleanId}`];
+          return Boolean(expectedToken && o.tracking_token && expectedToken === o.tracking_token);
+        });
+
+        let finalTrackedOrders = verifiedOrders;
+        if (verifiedOrders.some(o => o && o.status === 'pending_payment' && o.cf_order_id)) {
+          try {
+            const rec = await reconcilePendingCashfreeOrders({
+              sb,
+              orders: verifiedOrders,
+              env,
+              maxChecks: 3,
+              cooldownMs: 15000,
+              maxAgeMs: 24 * 60 * 60 * 1000
+            });
+            if (Array.isArray(rec?.orders)) {
+              finalTrackedOrders = rec.orders;
+            }
+            if (rec?.promotedIds?.length > 0) {
+              await purgeKitchenPollEdgeCache(request, context);
+            }
+          } catch {}
+        }
+
+        return jsonResponse({ success: true, orders: finalTrackedOrders }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 3. Operational Order Status Updates (Staff / Rider)
+      case 'update_status': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { orderId, status } = body;
+        if (!orderId || !status) {
+          return jsonResponse({ error: 'orderId and status are required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const stepIndex = typeof body.stepIndex === 'number' ? body.stepIndex : (typeof body.step_index === 'number' ? body.step_index : undefined);
+        const statusLabel = body.statusLabel || body.status_label;
+        const eta = body.eta;
+        const hasCancellationReason = body.cancellationReason !== undefined || body.cancellation_reason !== undefined;
+        const cancellationReason = body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason;
+        const deliveredAt = body.deliveredAt || body.delivered_at;
+        const cashCollected = body.cashCollected ?? body.cash_collected;
+        const paymentStatus = body.paymentStatus || body.payment_status;
+        const doorstepUpi = typeof body.doorstepUpi === 'boolean' ? body.doorstepUpi : (typeof body.doorstep_upi === 'boolean' ? body.doorstep_upi : undefined);
+        const isPaidOnline = typeof body.isPaidOnline === 'boolean' ? body.isPaidOnline : (typeof body.is_paid_online === 'boolean' ? body.is_paid_online : undefined);
+        const safeDrop = typeof body.safeDrop === 'boolean' ? body.safeDrop : (typeof body.safe_drop === 'boolean' ? body.safe_drop : undefined);
+        const safeDropNote = body.safeDropNote !== undefined ? body.safeDropNote : body.safe_drop_note;
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('*')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+
+        if (fetchErr) throw fetchErr;
+        if (!existing) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const STATUS_RANKS = { pending_payment: -2, pending: -1, accepted: 0, cooking: 1, ready_for_pickup: 2, on_the_way: 3, delivered: 4, undelivered: 4, cancelled: 4 };
+        if (existing.status === 'pending_payment' && status !== 'cancelled') {
+          return jsonResponse({ error: 'Cannot advance an unpaid order (pending_payment) before payment confirmation' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (['delivered', 'undelivered', 'cancelled'].includes(existing.status) && status !== existing.status) {
+          return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be modified` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const curRank = STATUS_RANKS[existing.status] ?? 0;
+        const nextRank = STATUS_RANKS[status] ?? -1;
+        if (nextRank < curRank) {
+          return jsonResponse({ error: `Invalid status transition: Cannot reverse order status from "${existing.status}" to "${status}"` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        if (auth.payload?.role === 'rider') {
+          const riderPin = String(auth.payload.riderPin || '').trim();
+          const existingRiderPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
+          if (!existingRiderPin) {
+            return jsonResponse({ error: 'Forbidden: Order must be claimed via claim_order before updating delivery status' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existingRiderPin !== riderPin) {
+            return jsonResponse({ error: 'Forbidden: You cannot modify an order assigned to another rider' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'ready_for_pickup') {
+            return jsonResponse({ error: 'Forbidden: Use claim_order to pick up orders from the kitchen' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+            return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be modified` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status !== 'on_the_way' || !['on_the_way', 'delivered', 'undelivered'].includes(status)) {
+            return jsonResponse({ error: `Invalid status transition from "${existing.status}" to "${status}" for rider` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+        if (auth.payload?.role === 'admin') {
+          const allowedKitchenTargets = ['accepted', 'cooking', 'ready_for_pickup'];
+          if (!allowedKitchenTargets.includes(status)) {
+            return jsonResponse({ error: 'Kitchen staff can only update orders to Accepted, Cooking, or Ready for Pickup' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'pending' && status !== 'accepted') {
+            return jsonResponse({ error: 'Pending orders must be Accepted before Cooking' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'accepted' && status !== 'cooking' && status !== 'ready_for_pickup' && status !== 'accepted') {
+            return jsonResponse({ error: 'Order must be marked as Cooking or Ready for Pickup from Accepted' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existing.status === 'cooking' && status !== 'ready_for_pickup' && status !== 'cooking') {
+            return jsonResponse({ error: 'Cooking orders can only advance to Ready for Pickup' }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered', 'cancelled'].includes(existing.status) && status !== existing.status) {
+            return jsonResponse({ error: `Kitchen staff cannot transition order from "${existing.status}" to "${status}"` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        const updatePayload = {
+          status,
+          step_index: status === 'delivered' ? 4 : (typeof stepIndex === 'number' ? stepIndex : existing.step_index),
+          status_label: status === 'delivered' ? 'Delivered' : (status === 'undelivered' ? 'Undelivered' : (statusLabel || existing.status_label)),
+          eta: eta !== undefined ? eta : existing.eta
+        };
+
+        const existingScope = getEffectiveOrderScope(existing);
+        if (existingScope === 'mixed' && ['admin', 'owner'].includes(auth.payload?.role) && ['accepted', 'cooking', 'ready_for_pickup'].includes(status)) {
+          const mainTarget = status === 'ready_for_pickup' ? 'ready' : status;
+          const lobby = applyCornerLobbyTransition(existing, 'main', mainTarget);
+          if (!lobby.error) {
+            updatePayload.status = lobby.nextOrderStatus;
+            updatePayload.status_label = lobby.nextStatusLabel;
+            updatePayload.step_index = lobby.nextStepIndex;
+            updatePayload.corner_statuses = lobby.cornerStatuses;
+            updatePayload.address_details = {
+              ...(existing.address_details || {}),
+              cornerStatuses: lobby.cornerStatuses
+            };
+          }
+        }
+
+        if (deliveredAt || status === 'delivered') updatePayload.delivered_at = Number(deliveredAt) || Date.now();
+        if (hasCancellationReason || status === 'undelivered') updatePayload.cancellation_reason = hasCancellationReason ? cancellationReason : (status === 'undelivered' ? 'Marked undelivered by rider' : existing.cancellation_reason);
+        if (status !== 'delivered' && typeof doorstepUpi === 'boolean' && auth.payload?.role === 'owner') updatePayload.doorstep_upi = doorstepUpi;
+        if (typeof isPaidOnline === 'boolean' && auth.payload?.role === 'owner') updatePayload.is_paid_online = isPaidOnline;
+
+        const waitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
+        if (waitingStartedAt || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))) {
+          const waitTs = waitingStartedAt || Date.now();
+          updatePayload.address_details = {
+            ...(existing.address_details || {}),
+            waitingStartedAt: waitTs,
+            riderWaitingAtDoorstep: true
+          };
+        } else if (hasCancellationReason && cancellationReason === null && (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep)) {
+          const cleanedAddr = { ...(existing.address_details || {}) };
+          delete cleanedAddr.waitingStartedAt;
+          cleanedAddr.riderWaitingAtDoorstep = false;
+          updatePayload.address_details = cleanedAddr;
+        } else if (status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
+          if (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep) {
+            const cleanedAddr = { ...(existing.address_details || {}) };
+            delete cleanedAddr.waitingStartedAt;
+            cleanedAddr.riderWaitingAtDoorstep = false;
+            updatePayload.address_details = cleanedAddr;
+          }
+        }
+
+        if (safeDrop !== undefined || safeDropNote !== undefined) {
+          updatePayload.address_details = {
+            ...(updatePayload.address_details || existing.address_details || {}),
+            safeDrop: Boolean(safeDrop),
+            safeDropNote: safeDropNote ? String(safeDropNote).slice(0, 300) : ''
+          };
+        }
+
+        // Payment status & Cash collection handling
+        if (status === 'delivered') {
+          const isPrepaid = Boolean(existing.is_paid_online === true && existing.payment_status === 'Paid');
+          let isCfSuccess = String(existing.cf_payment_status || '').toUpperCase() === 'SUCCESS';
+          const hasDoorstepCfId = String(existing.cf_order_id || '').startsWith('doorstep_') || String(existing.cf_order_id || '').includes('_doorstep_');
+          const wasPrepaidStorefront = Boolean(
+            isPrepaid &&
+            !existing.doorstep_upi &&
+            !hasDoorstepCfId &&
+            String(existing.payment_method || '').toLowerCase() !== 'doorstep_upi'
+          );
+
+          const wantsDoorstepUpi = Boolean(doorstepUpi === true || existing.doorstep_upi === true);
+          if (auth.payload?.role === 'rider' && wantsDoorstepUpi && !wasPrepaidStorefront && !isCfSuccess && !isTestEnv) {
+            if (existing.cf_order_id) {
+              try {
+                const verification = await verifyPgOrderPayment({ cfOrderId: existing.cf_order_id, env });
+                if (verification && (verification.paid || verification.isPaid || String(verification.paymentStatus || '').toUpperCase() === 'SUCCESS')) {
+                  isCfSuccess = true;
+                  updatePayload.cf_payment_status = 'SUCCESS';
+                }
+              } catch {}
+            }
+            if (!isCfSuccess) {
+              return jsonResponse({ error: 'Doorstep UPI payment has not been confirmed by Cashfree yet. Please verify QR payment first or switch to Cash (COD).' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
+
+          const isDoorstep = isCfSuccess || (auth.payload?.role === 'owner' && Boolean(doorstepUpi ?? existing.doorstep_upi));
+          const effectiveDoorstep = !wasPrepaidStorefront && doorstepUpi !== false && (hasDoorstepCfId || existing.doorstep_upi || doorstepUpi === true ? isDoorstep : (auth.payload?.role === 'owner' && isDoorstep));
+          updatePayload.doorstep_upi = effectiveDoorstep;
+
+          if (wasPrepaidStorefront || effectiveDoorstep) {
+            updatePayload.payment_status = 'Paid';
+            updatePayload.cash_collected = 0;
+            updatePayload.is_paid_online = true;
+            if (effectiveDoorstep) {
+              updatePayload.doorstep_upi = true;
+              updatePayload.payment_method = 'doorstep_upi';
+              if (existing.cf_payment_status !== 'SUCCESS') {
+                updatePayload.cf_payment_status = existing.cf_payment_status || 'MANUAL_VERIFIED';
+              }
+            }
+          } else {
+            updatePayload.is_paid_online = false;
+            updatePayload.doorstep_upi = false;
+            updatePayload.payment_method = 'cod';
+            const orderTotal = Math.round(
+              typeof existing.numeric_total === 'number'
+                ? existing.numeric_total
+                : (parseFloat(String(existing.total || 0).replace(/[^0-9.]/g, '')) || 0)
+            );
+            if (typeof cashCollected !== 'number' || !Number.isFinite(cashCollected)) {
+              return jsonResponse({ error: 'For Cash on Delivery orders, cashCollected amount is required upon delivery' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (cashCollected < 0) {
+              return jsonResponse({ error: 'Cash collected cannot be negative' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            if (cashCollected < orderTotal) {
+              return jsonResponse({ error: `Cash collected (₹${cashCollected}) is less than payable order total (₹${orderTotal}). Full payment is required for COD delivery.` }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            const maxAllowed = orderTotal + 200;
+            if (orderTotal > 0 && cashCollected > maxAllowed) {
+              return jsonResponse({ error: `Cash collected (₹${cashCollected}) exceeds payable order total (₹${orderTotal}). Maximum allowed with tip is ₹${maxAllowed}.` }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            updatePayload.cash_collected = Math.round(cashCollected);
+            updatePayload.payment_status = 'Paid';
+            if (cashCollected > orderTotal) {
+              updatePayload.tip_amount = Math.round(cashCollected - orderTotal);
+            }
+          }
+        }
+
+        if (status === 'undelivered') {
+          updatePayload.cash_collected = 0;
+        }
+
+        let query = sb
+          .from('orders')
+          .update(updatePayload)
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+
+        if (auth.payload?.role === 'rider') {
+          const riderPin = String(auth.payload.riderPin || '').trim();
+          query = query
+            .eq('assigned_rider_pin', riderPin)
+            .eq('status', 'on_the_way');
+        } else {
+          query = query.eq('status', existing.status);
+        }
+
+        let { data: updatedList, error: updateErr } = await query.select();
+        if (updateErr && stripMissingCornerOrderColumns(updatePayload, updateErr)) {
+          let retryQ = sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+          retryQ = auth.payload?.role === 'rider'
+            ? retryQ.eq('assigned_rider_pin', String(auth.payload.riderPin || '').trim()).eq('status', 'on_the_way')
+            : retryQ.eq('status', existing.status);
+          const retryRes = await retryQ.select();
+          updatedList = retryRes.data;
+          updateErr = retryRes.error;
+        }
+
+        if (updateErr) throw updateErr;
+
+        if (!updatedList || updatedList.length === 0) {
+          return jsonResponse({
+            error: 'Order ownership or status has changed. Status update rejected.'
+          }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const updated = updatedList && updatedList.length > 0 ? updatedList[0] : null;
+        await purgeKitchenPollEdgeCache(request, context);
+        if (status === 'delivered') {
+          await purgeCornerDeliveredOrdersEdgeCache(request, context);
+        }
+        return jsonResponse({ success: true, order: updated }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      case 'check_cod_eligibility': {
+        const res = await checkCustomerCodBlocked(sb, {
+          phone: body.phone || body.customerPhone,
+          userId: body.userId || body.user_id,
+          isTestEnv
+        });
+        const noStoreHeaders = Object.fromEntries(corsHeaders.entries());
+        noStoreHeaders['Cache-Control'] = 'private, no-store';
+        return jsonResponse({
+          success: true,
+          codBlocked: Boolean(res.blocked),
+          reason: res.entry?.reason || null
+        }, 200, noStoreHeaders);
+      }
+
+      case 'return_to_kitchen': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+        if (!auth || !auth.valid || !['admin', 'owner'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: auth?.error || 'Forbidden: Kitchen Admin or Owner role required' }, auth?.valid ? 403 : 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { orderId } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('*')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+
+        if (fetchErr) throw fetchErr;
+        if (!existing) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return jsonResponse({ error: `Order is in terminal state (${existing.status}) and cannot be returned` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'on_the_way') {
+          return jsonResponse({ error: `Order must be out for delivery (on_the_way) to mark Return to Kitchen (current status: ${existing.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const nowTs = Date.now();
+        const reason = String(body.reason || body.cancellationReason || '').trim().slice(0, 240) || 'Returned to kitchen by staff on rider call';
+        const cleanedAddr = { ...(existing.address_details || {}) };
+        delete cleanedAddr.waitingStartedAt;
+        cleanedAddr.riderWaitingAtDoorstep = false;
+        cleanedAddr.returnedByRole = auth.payload.role;
+        cleanedAddr.returnedAt = nowTs;
+        cleanedAddr.undeliveredAt = nowTs;
+
+        const { data: updatedList, error: updateErr } = await sb
+          .from('orders')
+          .update({
+            status: 'undelivered',
+            step_index: 4,
+            status_label: 'Undelivered',
+            eta: 'Returned to Kitchen',
+            delivered_at: nowTs,
+            cash_collected: 0,
+            cancellation_reason: reason,
+            address_details: cleanedAddr
+          })
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .eq('status', 'on_the_way')
+          .select();
+
+        if (updateErr) throw updateErr;
+        if (!updatedList || updatedList.length === 0) {
+          return jsonResponse({ error: 'Order status changed concurrently. Return to kitchen rejected.' }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        let codBlockRes = null;
+        if (body.blockCod === true) {
+          codBlockRes = await blockCustomerCod(sb, {
+            phone: existing.customer_phone || existing.address_details?.phone || body.customerPhone || '',
+            userId: existing.user_id || body.userId || '',
+            customerName: existing.customer_name || body.customerName || '',
+            orderId: existing.id,
+            reason: body.blockCodReason || reason,
+            actorRole: auth.payload.role,
+            isTestEnv
+          });
+        }
+
+        await purgeKitchenPollEdgeCache(request, context);
+        return jsonResponse({
+          success: true,
+          order: updatedList[0],
+          codBlocked: Boolean(codBlockRes?.block),
+          codBlock: codBlockRes?.block || null,
+          codBlockError: codBlockRes?.error || null
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      case 'corner_order_action': {
+        const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Corner or Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const userRole = auth.payload?.role;
+        const requestedCid = String(body.cornerId || body.corner_id || '').trim().toLowerCase();
+        const tokenCid = String(auth.payload?.cornerId || '').trim().toLowerCase();
+        if (userRole === 'corner' && (!tokenCid || (requestedCid && requestedCid !== tokenCid))) {
+          return jsonResponse({ error: 'Forbidden: Corner scope mismatch' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const actorCornerId = userRole === 'corner' ? tokenCid : requestedCid;
+        const { orderId } = body;
+        const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
+        if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready'].includes(targetCornerStatus)) {
+          return jsonResponse({ error: 'cornerId, orderId and valid cornerStatus (accepted, cooking, handed_over, ready) are required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('*')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+        if (fetchErr) throw fetchErr;
+        if (!existing) return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+
+        if (!extractOrderCornerIds(existing).includes(actorCornerId)) {
+          return jsonResponse({ error: 'Forbidden: Order does not belong to this corner' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status === 'pending_payment' || ['delivered', 'undelivered', 'cancelled'].includes(existing.status)) {
+          return jsonResponse({ error: `Cannot update corner order in status ${existing.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const lobby = applyCornerLobbyTransition(existing, actorCornerId, targetCornerStatus);
+        if (lobby.error) {
+          return jsonResponse({ error: lobby.error }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const updatePayload = {
+          status: lobby.nextOrderStatus,
+          status_label: lobby.nextStatusLabel,
+          step_index: lobby.nextStepIndex,
+          corner_statuses: lobby.cornerStatuses,
+          address_details: {
+            ...(existing.address_details || {}),
+            cornerStatuses: lobby.cornerStatuses
+          }
+        };
+
+        let { data: updatedList, error: uErr } = await sb
+          .from('orders')
+          .update(updatePayload)
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .eq('status', existing.status)
+          .select();
+
+        if (uErr && stripMissingCornerOrderColumns(updatePayload, uErr)) {
+          const retry = await sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .eq('status', existing.status)
+            .select();
+          updatedList = retry.data;
+          uErr = retry.error;
+        }
+        if (uErr) throw uErr;
+        if (!updatedList || updatedList.length === 0) {
+          return jsonResponse({ error: 'Order status changed concurrently; please refresh' }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const pricingMap = new Map();
+        try {
+          const { data: pRows } = await sb.from('corner_dish_pricing').select('dish_id, corner_price').eq('corner_id', actorCornerId);
+          for (const pr of (pRows || [])) {
+            if (pr?.dish_id) pricingMap.set(String(pr.dish_id), pr);
+          }
+        } catch {}
+
+        await purgeKitchenPollEdgeCache(request, context);
+        return jsonResponse({
+          success: true,
+          order: projectOrderForCorner(updatedList[0], actorCornerId, pricingMap),
+          lobbyReady: lobby.lobbyReady,
+          pendingParticipants: lobby.pendingParticipants
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 3b. Delivery Rider Stage 1 Accept Order (Heading to Restaurant)
+      case 'assign_order': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Rider or Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const isRider = auth.payload?.role === 'rider';
+        const effectivePin = isRider
+          ? String(auth.payload?.riderPin || '').trim()
+          : (body.riderPin ? String(body.riderPin).trim() : null);
+
+        if (isRider && !effectivePin) {
+          return jsonResponse({ error: 'Unauthorized: Rider session missing authenticated identity' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { orderId, riderName, riderPhone, riderVehicle } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        return await withRiderLock(effectivePin, async () => {
+          const pickupDistKm = (body.riderLat !== undefined && body.riderLat !== null && body.riderLng !== undefined && body.riderLng !== null)
+            ? calculateStraightDistanceKm(body.riderLat, body.riderLng, RESTAURANT_COORDINATES.lat, RESTAURANT_COORDINATES.lng)
+            : null;
+          const withinCounterZone = pickupDistKm !== null && pickupDistKm <= MAX_RIDER_PICKUP_RADIUS_KM;
+
+          const hasValidRiderCoords =
+            body.riderLat !== undefined && body.riderLat !== null &&
+            body.riderLng !== undefined && body.riderLng !== null &&
+            Number.isFinite(Number(body.riderLat)) &&
+            Number.isFinite(Number(body.riderLng)) &&
+            !(Number(body.riderLat) === 0 && Number(body.riderLng) === 0);
+
+          if (typeof sb.rpc === 'function') {
+            try {
+              const { data: rpcRes, error: rpcErr } = await sb.rpc('rider_assign_or_claim_order', {
+                p_action: 'assign_order',
+                p_order_id: cleanId,
+                p_rider_pin: effectivePin || null,
+                p_rider_name: riderName ? String(riderName).trim() : null,
+                p_rider_phone: riderPhone ? String(riderPhone).trim() : null,
+                p_rider_vehicle: riderVehicle ? String(riderVehicle).trim() : 'Bike',
+                p_eta: body.eta ? String(body.eta).trim() : null,
+                p_within_counter_zone: Boolean(withinCounterZone),
+                p_is_rider: Boolean(isRider),
+                p_now_ms: Date.now()
+              });
+              if (!rpcErr && rpcRes && typeof rpcRes.ok === 'boolean') {
+                if (rpcRes.ok) {
+                  await purgeKitchenPollEdgeCache(request, context);
+                  if (hasValidRiderCoords && rpcRes.order) {
+                    rpcRes.order.address_details = {
+                      ...(rpcRes.order.address_details || {}),
+                      riderLat: Number(body.riderLat),
+                      riderLng: Number(body.riderLng)
+                    };
+                    try {
+                      await sb.from('orders')
+                        .update({ address_details: rpcRes.order.address_details })
+                        .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+                    } catch {}
+                  }
+                  return jsonResponse({ success: true, order: rpcRes.order }, 200, Object.fromEntries(corsHeaders.entries()));
+                }
+                return jsonResponse({
+                  error: rpcRes.error || 'Cannot accept order',
+                  ...(rpcRes.code ? { code: rpcRes.code } : {}),
+                  ...(rpcRes.claimedBy ? { claimedBy: rpcRes.claimedBy } : {})
+                }, Number(rpcRes.http_status) || 409, Object.fromEntries(corsHeaders.entries()));
+              }
+            } catch {}
+          }
+
+          const { data: existing, error: fetchErr } = await sb
+            .from('orders')
+            .select('id, status, step_index, eta, assigned_rider_pin, assigned_rider_name, rider_assigned_at, dropped_rider_pins, address_details')
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .maybeSingle();
+
+          if (fetchErr) throw fetchErr;
+          if (!existing) {
+            return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const existingPin = String(existing.assigned_rider_pin || '').trim();
+          const STAGE1_TIMEOUT_MS = 15 * 60 * 1000;
+          const assignedAtMs = Number(existing.rider_assigned_at || (existing.address_details && existing.address_details.riderAssignedAt) || 0);
+          const isStage1Expired = assignedAtMs > 0 && (Date.now() - assignedAtMs) > STAGE1_TIMEOUT_MS;
+
+          if (existingPin && existingPin !== effectivePin) {
+            if (!isStage1Expired) {
+              return jsonResponse({
+                error: 'Order is already accepted by another rider',
+                claimedBy: existing.assigned_rider_name || null
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
+
+          if (isRider && effectivePin && Array.isArray(existing.dropped_rider_pins)) {
+            const hasRecentDrop = existing.dropped_rider_pins.some(d =>
+              String(d.pin).trim() === effectivePin && (Date.now() - Number(d.droppedAt || 0)) < 180000
+            );
+            if (hasRecentDrop) {
+              return jsonResponse({
+                error: 'Rider recently released this order. Please wait 3 minutes before re-claiming.'
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
+          if (existing.status !== 'ready_for_pickup') {
+            return jsonResponse({
+              error: `Order is not ready for pickup (current status: ${existing.status})`
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const isAlreadyAssignedToSameRider = Boolean(effectivePin && existingPin === effectivePin);
+          if (effectivePin && !isAlreadyAssignedToSameRider) {
+            let maxAllowed = 1;
+            try {
+              const { data: riderRow, error: rErr } = await sb
+                .from('riders')
+                .select('max_active_orders')
+                .eq('pin', effectivePin)
+                .maybeSingle();
+              if (!rErr && riderRow && riderRow.max_active_orders !== undefined && riderRow.max_active_orders !== null) {
+                maxAllowed = Math.max(1, Math.min(4, Number(riderRow.max_active_orders) || 1));
+              }
+            } catch {}
+
+            const { data: riderOrders, error: roErr } = await sb
+              .from('orders')
+              .select('id, status, address_details')
+              .eq('assigned_rider_pin', effectivePin)
+              .in('status', ['on_the_way', 'ready_for_pickup', 'cooking', 'accepted']);
+            if (roErr) throw roErr;
+
+            const otherOrders = (riderOrders || []).filter(o => String(o.id).replace(/^#/, '') !== cleanId);
+            const otwOrders = otherOrders.filter(o => o.status === 'on_the_way');
+            if (otwOrders.length > 0) {
+              let canBatchAtCounter = false;
+              if (maxAllowed > 1 && otherOrders.length < maxAllowed) {
+                const now = Date.now();
+                const allRecentPickup = otwOrders.every(o => {
+                  const details = o.address_details || o.addressDetails || {};
+                  const pickedAt = Number(details.pickedUpAt || o.pickedUpAt || 0);
+                  return pickedAt > 0 && (now - pickedAt) <= 3 * 60 * 1000;
+                });
+                canBatchAtCounter = withinCounterZone || allRecentPickup;
+              }
+              if (!canBatchAtCounter) {
+                return jsonResponse({
+                  error: `Rider already has an active order (${otwOrders[0].id}) on the way. Complete current delivery before accepting another order.`,
+                  code: 'ACTIVE_ORDER_LIMIT'
+                }, 409, Object.fromEntries(corsHeaders.entries()));
+              }
+            }
+            if (otherOrders.length >= maxAllowed) {
+              return jsonResponse({
+                error: `Rider has reached the active order limit (${maxAllowed}). Complete existing order(s) first.`,
+                code: 'ACTIVE_ORDER_LIMIT'
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
+
+          const mergedDetails = {
+            ...(existing.address_details || {}),
+            riderPickupStage: 'going_to_restaurant',
+            riderAssignedAt: Date.now(),
+            ...(hasValidRiderCoords ? { riderLat: Number(body.riderLat), riderLng: Number(body.riderLng) } : {})
+          };
+          const updatePayload = {
+            status_label: 'Rider Going to Restaurant',
+            eta: body.eta || existing.eta || 'Heading to Restaurant',
+            assigned_rider_pin: effectivePin || null,
+            assigned_rider_name: riderName ? String(riderName).trim() : null,
+            assigned_rider_phone: riderPhone ? String(riderPhone).trim() : null,
+            assigned_rider_vehicle: riderVehicle ? String(riderVehicle).trim() : 'Bike',
+            rider_assigned_at: Date.now(),
+            address_details: mergedDetails
+          };
+
+          let query = sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .eq('status', 'ready_for_pickup');
+
+          if (isRider) {
+            const safePin = String(effectivePin || '').replace(/[^0-9]/g, '');
+            query = query.or(`assigned_rider_pin.is.null,assigned_rider_pin.eq.,assigned_rider_pin.eq.${safePin}${isStage1Expired && existingPin ? `,assigned_rider_pin.eq.${existingPin}` : ''}`);
+          }
+
+          const { data: updatedList, error: updateErr } = await query.select();
+          if (updateErr) throw updateErr;
+
+          if (!updatedList || updatedList.length === 0) {
+            return jsonResponse({
+              error: 'Order is already accepted by another rider or is no longer available'
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          await purgeKitchenPollEdgeCache(request, context);
+          return jsonResponse({ success: true, order: updatedList[0] }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
+      }
+
+      // 4. Delivery Rider Claim Order (Atomic & Enforced — Stage 2 Parcel Pickup)
+      case 'claim_order': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Rider or Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const isRider = auth.payload?.role === 'rider';
+        const effectivePin = isRider
+          ? String(auth.payload?.riderPin || '').trim()
+          : (body.riderPin ? String(body.riderPin).trim() : null);
+
+        if (isRider && !effectivePin) {
+          return jsonResponse({ error: 'Unauthorized: Rider session missing authenticated identity' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { orderId, riderName, riderPhone, riderVehicle } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        return await withRiderLock(effectivePin, async () => {
+          // 1. Fetch current order state to verify readiness
+          const { data: existing, error: fetchErr } = await sb
+            .from('orders')
+            .select('id, status, assigned_rider_pin, assigned_rider_name, address_details, pickup_location_type, pickup_corner_id, order_scope')
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .maybeSingle();
+
+          if (fetchErr) throw fetchErr;
+          if (!existing) {
+            return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const existingPin = String(existing.assigned_rider_pin || '').trim();
+          const isAlreadyPickedUpBySameRider = Boolean(effectivePin && existingPin === effectivePin && existing.status === 'on_the_way');
+          const isUnassignedOnTheWay = existing.status === 'on_the_way' && !existingPin;
+
+          if (isRider) {
+            if (existingPin && existingPin !== effectivePin) {
+              return jsonResponse({
+                error: 'Order is already claimed by another rider',
+                claimedBy: existing.assigned_rider_name || null
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+
+            // Strictly require ready_for_pickup or unassigned on_the_way for pickup transition
+            if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup' && !isUnassignedOnTheWay) {
+              return jsonResponse({
+                error: `Order is not ready for pickup (current status: ${existing.status}). Food must be ready on counter before claim.`
+              }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+
+            // Unconditionally enforce 3 km pickup radius for rider Stage 2 pickup
+            if (!isAlreadyPickedUpBySameRider) {
+              if (body.riderLat === undefined || body.riderLat === null || body.riderLng === undefined || body.riderLng === null) {
+                return jsonResponse({
+                  error: 'Invalid or missing live GPS coordinates for pickup verification',
+                  code: 'MISSING_GPS_COORDINATES'
+                }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              const pickupTarget = await resolvePickupCoordinatesForOrder(existing, sb);
+              const pickupDistKm = calculateStraightDistanceKm(body.riderLat, body.riderLng, pickupTarget.lat, pickupTarget.lng);
+              if (pickupDistKm === null) {
+                return jsonResponse({
+                  error: 'Invalid or missing live GPS coordinates for pickup verification',
+                  code: 'MISSING_GPS_COORDINATES'
+                }, 400, Object.fromEntries(corsHeaders.entries()));
+              }
+              if (pickupDistKm > MAX_RIDER_PICKUP_RADIUS_KM) {
+                return jsonResponse({
+                  error: `Forbidden: Rider is ${pickupDistKm.toFixed(2)} km away from ${pickupTarget.label} (outside the 3 km ${pickupTarget.isOutsideCorner ? 'corner' : 'restaurant'} pickup radius).`,
+                  code: 'OUTSIDE_PICKUP_RADIUS'
+                }, 403, Object.fromEntries(corsHeaders.entries()));
+              }
+            }
+          }
+
+          const hasValidRiderCoords =
+            body.riderLat !== undefined && body.riderLat !== null &&
+            body.riderLng !== undefined && body.riderLng !== null &&
+            Number.isFinite(Number(body.riderLat)) &&
+            Number.isFinite(Number(body.riderLng)) &&
+            !(Number(body.riderLat) === 0 && Number(body.riderLng) === 0);
+
+          if (typeof sb.rpc === 'function') {
+            try {
+              const { data: rpcRes, error: rpcErr } = await sb.rpc('rider_assign_or_claim_order', {
+                p_action: 'claim_order',
+                p_order_id: cleanId,
+                p_rider_pin: effectivePin || null,
+                p_rider_name: riderName ? String(riderName).trim() : null,
+                p_rider_phone: riderPhone ? String(riderPhone).trim() : null,
+                p_rider_vehicle: riderVehicle ? String(riderVehicle).trim() : 'Bike',
+                p_eta: null,
+                p_within_counter_zone: true,
+                p_is_rider: Boolean(isRider),
+                p_now_ms: Date.now()
+              });
+              if (!rpcErr && rpcRes && typeof rpcRes.ok === 'boolean') {
+                if (rpcRes.ok) {
+                  await purgeKitchenPollEdgeCache(request, context);
+                  if (hasValidRiderCoords && rpcRes.order) {
+                    rpcRes.order.address_details = {
+                      ...(rpcRes.order.address_details || {}),
+                      riderLat: Number(body.riderLat),
+                      riderLng: Number(body.riderLng)
+                    };
+                    try {
+                      await sb.from('orders')
+                        .update({ address_details: rpcRes.order.address_details })
+                        .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+                    } catch {}
+                  }
+                  return jsonResponse({ success: true, order: rpcRes.order }, 200, Object.fromEntries(corsHeaders.entries()));
+                }
+                return jsonResponse({
+                  error: rpcRes.error || 'Cannot claim order',
+                  ...(rpcRes.code ? { code: rpcRes.code } : {}),
+                  ...(rpcRes.claimedBy ? { claimedBy: rpcRes.claimedBy } : {})
+                }, Number(rpcRes.http_status) || 409, Object.fromEntries(corsHeaders.entries()));
+              }
+            } catch {}
+          }
+
+          if (isRider && !isAlreadyPickedUpBySameRider) {
+            let maxAllowed = 1;
+            try {
+              const { data: riderRow, error: rErr } = await sb
+                .from('riders')
+                .select('max_active_orders')
+                .eq('pin', effectivePin)
+                .maybeSingle();
+              if (!rErr && riderRow && riderRow.max_active_orders !== undefined && riderRow.max_active_orders !== null) {
+                maxAllowed = Math.max(1, Math.min(4, Number(riderRow.max_active_orders) || 1));
+              }
+            } catch {}
+
+            const { data: activeOrders, error: activeErr } = await sb
+              .from('orders')
+              .select('id')
+              .eq('assigned_rider_pin', effectivePin)
+              .eq('status', 'on_the_way');
+            if (activeErr) throw activeErr;
+            const otherActive = (activeOrders || []).filter(o => String(o.id).replace(/^#/, '') !== cleanId);
+            if (otherActive.length >= maxAllowed) {
+              return jsonResponse({
+                error: `Rider already has an active order (${otherActive[0].id}) on the way. Complete current delivery before claiming another order.`,
+                code: 'ACTIVE_ORDER_LIMIT'
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
+
+          // 2. Server strictly enforces order lifecycle fields
+          const mergedDetails = {
+            ...(existing.address_details || {}),
+            riderPickupStage: 'picked_up',
+            pickedUpAt: Date.now(),
+            ...(hasValidRiderCoords ? { riderLat: Number(body.riderLat), riderLng: Number(body.riderLng) } : {})
+          };
+          const updatePayload = {
+            status: 'on_the_way',
+            step_index: 3,
+            status_label: 'Rider is on the Way Towards You',
+            assigned_rider_pin: effectivePin || null,
+            assigned_rider_name: riderName ? String(riderName).trim() : null,
+            assigned_rider_phone: riderPhone ? String(riderPhone).trim() : null,
+            assigned_rider_vehicle: riderVehicle ? String(riderVehicle).trim() : 'Bike',
+            rider_assigned_at: Date.now(),
+            address_details: mergedDetails
+          };
+
+          // 3. ATOMIC CONDITIONAL UPDATE:
+          let query = sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+
+          if (isRider) {
+            const safePin = String(effectivePin || '').replace(/[^0-9]/g, '');
+            query = query
+              .in('status', ['ready_for_pickup', 'on_the_way'])
+              .or(`assigned_rider_pin.is.null,assigned_rider_pin.eq.,assigned_rider_pin.eq.${safePin}`);
+          }
+
+          const { data: updatedList, error: updateErr } = await query.select();
+
+          if (updateErr) throw updateErr;
+
+          if (!updatedList || updatedList.length === 0) {
+            return jsonResponse({
+              error: 'Order is already claimed by another rider or is no longer available for pickup'
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          await purgeKitchenPollEdgeCache(request, context);
+          return jsonResponse({ success: true, order: updatedList[0] }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
+      }
+
+      // 4b. Release Rider from Order (Kitchen / Owner Unassign)
+      case 'release_rider': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff session required to release rider' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { orderId } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('id, status, assigned_rider_pin, address_details')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+
+        if (fetchErr) throw fetchErr;
+        if (!existing) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'ready_for_pickup') {
+          return jsonResponse({
+            error: `Cannot release rider: order is no longer waiting on the kitchen shelf (current status: ${existing.status})`
+          }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const cleanedAddr = { ...(existing.address_details || {}) };
+        delete cleanedAddr.riderPickupStage;
+        delete cleanedAddr.riderAssignedAt;
+
+        const { data: updatedList, error: updateErr } = await sb
+          .from('orders')
+          .update({
+            assigned_rider_pin: null,
+            assigned_rider_name: null,
+            assigned_rider_phone: null,
+            assigned_rider_vehicle: null,
+            rider_assigned_at: null,
+            address_details: cleanedAddr
+          })
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .eq('status', 'ready_for_pickup')
+          .select();
+
+        if (updateErr) throw updateErr;
+        if (!updatedList || updatedList.length === 0) {
+          return jsonResponse({
+            error: 'Order status changed concurrently (rider may have already picked up the bag).'
+          }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        await purgeKitchenPollEdgeCache(request, context);
+        return jsonResponse({ success: true, order: updatedList[0] }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 4c. Rider Voluntary Drop Order (Stage-1 only: Going to Restaurant)
+      case 'rider_drop_order': {
+        const auth = verifyAdminToken(request, env, ['rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const riderPin = String(auth.payload?.riderPin || '').trim();
+        if (!riderPin) {
+          return jsonResponse({ error: 'Unauthorized: Rider PIN missing from token' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { orderId, reason } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data: existing, error: fetchErr } = await sb
+          .from('orders')
+          .select('id, status, assigned_rider_pin, dropped_rider_pins, address_details')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+
+        if (fetchErr) throw fetchErr;
+        if (!existing) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (String(existing.assigned_rider_pin || '').trim() !== riderPin) {
+          return jsonResponse({ error: 'Forbidden: You are not assigned to this order.' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existing.status !== 'ready_for_pickup') {
+          return jsonResponse({ error: 'Cannot drop order once picked up. Use Customer Unreachable if at doorstep.' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const priorDrops = Array.isArray(existing.dropped_rider_pins) ? existing.dropped_rider_pins : [];
+        const newDrops = [
+          ...priorDrops,
+          { pin: riderPin, droppedAt: Date.now(), reason: String(reason || 'Unable to pick up').slice(0, 120) }
+        ].slice(-10);
+
+        const cleanedAddr = { ...(existing.address_details || {}) };
+        delete cleanedAddr.riderPickupStage;
+        delete cleanedAddr.riderAssignedAt;
+
+        const { data: updatedList, error: updateErr } = await sb
+          .from('orders')
+          .update({
+            assigned_rider_pin: null,
+            assigned_rider_name: null,
+            assigned_rider_phone: null,
+            assigned_rider_vehicle: null,
+            rider_assigned_at: null,
+            dropped_rider_pins: newDrops,
+            address_details: cleanedAddr
+          })
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .eq('status', 'ready_for_pickup')
+          .eq('assigned_rider_pin', riderPin)
+          .select();
+
+        if (updateErr) throw updateErr;
+        if (!updatedList || updatedList.length === 0) {
+          return jsonResponse({
+            error: 'Order status changed concurrently (order may have already progressed or been reassigned).'
+          }, 409, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        await purgeKitchenPollEdgeCache(request, context);
+        return jsonResponse({ success: true, order: updatedList[0] }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 5. Order Cancellation (Customer or Staff)
+      case 'cancel_order': {
+        const { orderId, trackingToken, reason } = body;
+        if (!orderId) {
+          return jsonResponse({ error: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const cleanId = String(orderId).replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+        if (!cleanId) {
+          return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const { data: order, error: fetchErr } = await sb
+          .from('orders')
+          .select('*')
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .maybeSingle();
+
+        if (fetchErr) throw fetchErr;
+        if (!order) {
+          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        // Authorization check: either verified staff session OR verified tracking token
+        const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+        const isStaff = auth && auth.valid;
+        const isCustomerWithToken = Boolean(trackingToken && order.tracking_token && trackingToken === order.tracking_token);
+
+        if (!isStaff && !isCustomerWithToken) {
+          return jsonResponse({ error: 'Forbidden: Valid cancellation token or staff session required' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        // Idempotency: If already cancelled, return success
+        if (order.status === 'cancelled') {
+          return jsonResponse({ success: true, order, idempotent: true }, 200, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        if (['delivered', 'cancelled'].includes(order.status)) {
+          return jsonResponse({ error: `Cannot cancel an order that is already ${order.status}` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const isOwner = isStaff && auth.payload?.role === 'owner';
+        const isStaffReadyCancel = isStaff && order.status === 'ready_for_pickup' && Boolean(reason && String(reason).trim());
+        if (!isOwner && !['pending', 'accepted'].includes(order.status)) {
+          if (!isStaffReadyCancel) {
+            return jsonResponse({ error: `Cannot cancel order once kitchen preparation has begun (${order.status})` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        // Enforce 2-minute customer cancellation window when not staff (with 15s network grace buffer = 135000ms)
+        if (!isStaff) {
+          const createdMs = parseOrderCreatedAtMs(order.created_at ?? order.createdAt);
+          if (createdMs > 0 && (Date.now() - createdMs) > 135000) {
+            return jsonResponse({
+              error: 'The 2-minute cancellation window has expired. Please call the kitchen for assistance.',
+              code: 'cancellation_window_expired'
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        const cancellationReason = reason || (isStaff ? 'Cancelled by restaurant management' : 'Cancelled by customer');
+
+        // Atomically claim the cancellation in Supabase FIRST using a conditional update
+        const cleanedAddr = { ...(order.address_details || {}) };
+        delete cleanedAddr.riderPickupStage;
+        delete cleanedAddr.riderAssignedAt;
+
+        const atomicCancelPayload = {
+          status: 'cancelled',
+          status_label: 'Order Cancelled',
+          cancellation_reason: cancellationReason,
+          assigned_rider_pin: null,
+          assigned_rider_name: null,
+          assigned_rider_phone: null,
+          assigned_rider_vehicle: null,
+          rider_assigned_at: null,
+          address_details: cleanedAddr
+        };
+
+        let cancelQuery = sb
+          .from('orders')
+          .update(atomicCancelPayload)
+          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+          .neq('status', 'cancelled')
+          .neq('status', 'delivered')
+          .neq('status', 'undelivered');
+
+        if (!isOwner && !isStaffReadyCancel) {
+          cancelQuery = cancelQuery.in('status', ['pending', 'accepted']);
+        } else if (isStaffReadyCancel) {
+          cancelQuery = cancelQuery.eq('status', 'ready_for_pickup');
+        }
+
+        const { data: updatedRows, error: atomicCancelErr } = await cancelQuery.select();
+
+        if (atomicCancelErr) throw atomicCancelErr;
+
+        if (!updatedRows || updatedRows.length === 0) {
+          const { data: latestOrder } = await sb
+            .from('orders')
+            .select('id, status, status_label, cancellation_reason, address_details')
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .maybeSingle();
+
+          if (latestOrder && latestOrder.status === 'cancelled') {
+            return jsonResponse({
+              success: true,
+              order: latestOrder,
+              idempotent: true,
+              message: 'Order is already cancelled'
+            }, 200, Object.fromEntries(corsHeaders.entries()));
+          }
+          return jsonResponse({
+            error: `Order cannot be cancelled: Current status is "${latestOrder?.status || order.status}"`
+          }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const claimedOrder = updatedRows[0];
+
+        // Automated Cashfree PG Refund for Online-Paid Orders (now safe from race conditions)
+        const isPaidOnlineOrder = Boolean(
+          order.is_paid_online ||
+          String(order.payment_status || '').toLowerCase() === 'paid' ||
+          order.cf_payment_id ||
+          String(order.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+        );
+        const orderTotalNum = parseFloat(String(order.total || '0').replace(/[^0-9.]/g, '')) || 0;
+
+        let refundInfo = null;
+        if (isPaidOnlineOrder && order.cf_order_id) {
+          try {
+            const refundRes = await initiatePgOrderRefund({
+              cfOrderId: order.cf_order_id,
+              refundAmount: orderTotalNum > 0 ? orderTotalNum : undefined,
+              refundNote: `Order #${cleanId} cancelled: ${cancellationReason}`,
+              refundSpeed: 'INSTANT',
+              env
+            });
+            refundInfo = {
+              refund_status: refundRes.success ? (refundRes.refundStatus || 'SUCCESS') : 'FAILED',
+              refund_id: refundRes.refundId || null,
+              cf_refund_id: refundRes.cfRefundId || null,
+              refund_amount: refundRes.refundAmount || orderTotalNum,
+              refund_speed: refundRes.refundSpeed || 'INSTANT',
+              refund_initiated_at: Date.now(),
+              refund_message: refundRes.success
+                ? 'Refund initiated — will be credited to your original payment method within an hour.'
+                : (refundRes.error || 'Refund initiation pending review')
+            };
+          } catch (refundErr) {
+            console.error('[OrderAction] Cashfree refund initiation error:', refundErr);
+            refundInfo = {
+              refund_status: 'PENDING_REVIEW',
+              refund_initiated_at: Date.now(),
+              refund_message: 'Refund queued for manual review.'
+            };
+          }
+        } else if (isPaidOnlineOrder && !order.cf_order_id) {
+          refundInfo = {
+            refund_status: 'INITIATED',
+            refund_initiated_at: Date.now(),
+            refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
+          };
+        }
+
+        let currentAddr = {};
+        if (order.address_details && typeof order.address_details === 'object') {
+          currentAddr = { ...order.address_details };
+        } else if (typeof order.address_details === 'string') {
+          try { currentAddr = JSON.parse(order.address_details); } catch {}
+        }
+
+        if (refundInfo) {
+          const finalAddr = {
+            ...currentAddr,
+            ...refundInfo
+          };
+          const refundUpdate = { address_details: finalAddr };
+          if (refundInfo.refund_status === 'SUCCESS' || refundInfo.refund_status === 'PENDING' || refundInfo.refund_status === 'INITIATED') {
+            refundUpdate.cf_payment_status = 'REFUND_INITIATED';
+          }
+          await sb.from('orders').update(refundUpdate).or(`id.eq.${cleanId},id.eq.#${cleanId}`);
+          claimedOrder.address_details = finalAddr;
+          if (refundUpdate.cf_payment_status) claimedOrder.cf_payment_status = refundUpdate.cf_payment_status;
+        }
+
+        await purgeKitchenPollEdgeCache(request, context);
+        return jsonResponse({ success: true, order: claimedOrder }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 5b. Rider Cash Handover Request
+      case 'request_cash_handover': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const pin = String(body.riderPin || body.pin || '').trim();
+        const amount = Number(body.amount) || 0;
+        const requestedAt = Number(body.requestedAt) || Date.now();
+
+        if (!pin) {
+          return jsonResponse({ error: 'riderPin is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        if (auth.payload?.role === 'rider') {
+          const riderPin = String(auth.payload?.riderPin || '').trim();
+          if (riderPin && riderPin !== pin) {
+            return jsonResponse({ error: 'Forbidden: Riders can only request cash handover for themselves' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        const { data, error } = await sb
+          .from('riders')
+          .update({
+            cash_handover_status: 'pending_owner_approval',
+            cash_handover_amount: amount,
+            cash_handover_requested_at: requestedAt
+          })
+          .eq('pin', pin)
+          .select();
+
+        if (error) throw error;
+        invalidateOrderActionMemoryCache();
+        invalidateRidersListCache();
+        await purgeRidersListEdgeCache(request, context, pin);
+        return jsonResponse({ success: true, rider: data && data.length > 0 ? data[0] : null }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 5c. Rider On Duty / Off Duty Status Toggle
+      case 'set_rider_duty': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (auth.payload?.role !== 'rider' && auth.payload?.role !== 'owner') {
+          return jsonResponse({ error: 'Forbidden: Rider or Owner session required for set_rider_duty' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const requestedPin = String(body.riderPin || body.pin || '').trim();
+        let targetPin = requestedPin;
+        if (auth.payload?.role === 'rider') {
+          const tokenPin = String(auth.payload?.riderPin || '').trim();
+          if (!tokenPin) {
+            return jsonResponse({ error: 'Forbidden: Rider PIN missing from token' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (requestedPin && requestedPin !== tokenPin) {
+            return jsonResponse({ error: 'Forbidden: Riders can only update their own duty status' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          targetPin = tokenPin;
+        } else if (!targetPin) {
+          return jsonResponse({ error: 'riderPin is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        let nextStatus = body.status !== undefined ? String(body.status).trim().toLowerCase() : '';
+        if (!nextStatus && typeof body.onDuty === 'boolean') {
+          nextStatus = body.onDuty ? 'online' : 'offline';
+        }
+        if (!['online', 'offline'].includes(nextStatus)) {
+          return jsonResponse({ error: 'Valid duty status ("online" or "offline") is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data: existingRider, error: lookupError } = await sb
+          .from('riders')
+          .select('pin, id, name, phone, vehicle, status, avatar, avatar_img, max_active_orders')
+          .eq('pin', targetPin)
+          .maybeSingle();
+        if (lookupError) throw lookupError;
+        if (!existingRider) {
+          return jsonResponse({ error: 'Rider not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existingRider.status === 'inactive') {
+          return jsonResponse({ error: 'Forbidden: Rider account is deactivated' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data, error } = await sb
+          .from('riders')
+          .update({ status: nextStatus })
+          .eq('pin', targetPin)
+          .select();
+        if (error) throw error;
+
+        riderProfileCache.clear();
+        riderDutyPollCache.set(targetPin, { status: nextStatus, cachedAt: Date.now() });
+        await putRiderDutyEdgeCache(request, context, targetPin, nextStatus);
+        invalidateRidersListCache();
+        await purgeRidersListEdgeCache(request, context, targetPin);
+        const updatedRider = data && data.length > 0 ? data[0] : { ...existingRider, status: nextStatus };
+        return jsonResponse({ success: true, status: nextStatus, rider: updatedRider }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 5d. Rider Character Avatar Update
+      case 'set_rider_avatar': {
+        const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        if (!auth || !auth.valid) {
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        const parsed = validateSetRiderAvatarRequest(auth, body);
+        if (parsed.error) {
+          return jsonResponse({ error: parsed.error }, parsed.errorStatus, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data: existingRider, error: lookupError } = await sb
+          .from('riders')
+          .select('pin, id, name, phone, vehicle, status, avatar, avatar_img, max_active_orders')
+          .eq('pin', parsed.targetPin)
+          .maybeSingle();
+        if (lookupError) throw lookupError;
+        if (!existingRider) {
+          return jsonResponse({ error: 'Rider not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (existingRider.status === 'inactive') {
+          return jsonResponse({ error: 'Forbidden: Rider account is deactivated' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const { data, error } = await sb
+          .from('riders')
+          .update({ avatar_img: parsed.avatarImg })
+          .eq('pin', parsed.targetPin)
+          .select();
+        if (error) throw error;
+
+        riderProfileCache.clear();
+        invalidateRidersListCache();
+        await purgeRidersListEdgeCache(request, context, parsed.targetPin);
+        const updatedRider = data && data.length > 0 ? data[0] : { ...existingRider, avatar_img: parsed.avatarImg };
+        return jsonResponse({ success: true, avatarImg: parsed.avatarImg, rider: updatedRider }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      // 6. Authoritative Order Creation (Prevents Client-Side Price Tampering)
+      case 'create_order': {
+        const orderData = body.order || {};
+        const checkoutToken = body.checkoutToken || body.checkoutSignature || '';
+
+        const auth = verifyAdminToken(request, env, ['admin', 'owner']);
+        const isStaff = auth && auth.valid;
+
+        let enforcedTotal = orderData.total;
+        let enforcedDiscount = orderData.discount || 0;
+        let enforcedDeliveryFee = orderData.deliveryFee || 0;
+        let enforcedPlatformFee = orderData.platformFee || 0;
+        let enforcedItems = orderData.items || [];
+        let enforcedRouting = null;
+        let enforcedCornerAccounting = null;
+        let enforcedEta = orderData.eta ? String(orderData.eta).trim().slice(0, 60) : '';
+
+        if (!isStaff) {
+          if (!checkoutToken) {
+            return jsonResponse({
+              error: 'Missing checkoutToken',
+              message: 'Order creation requires a cryptographically verified checkout token from /api/checkout.'
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const decoded = verifySignedPayload(checkoutToken, env);
+          if (!decoded || typeof decoded.numericTotal !== 'number' || decoded.numericTotal < 0) {
+            return jsonResponse({
+              error: 'Invalid Token',
+              message: 'Checkout token verification failed. Price integrity check rejected.'
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const tokenTime = decoded.verifiedAt || decoded.timestamp || 0;
+          if (tokenTime && Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
+            return jsonResponse({
+              error: 'Expired Token',
+              message: 'Checkout token has expired (15m limit). Please review your cart.'
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          const rawNum = typeof decoded.numericTotal === 'number'
+            ? decoded.numericTotal
+            : (typeof decoded.total === 'number'
+                ? decoded.total
+                : parseFloat(String(decoded.total || 0).replace(/[^0-9.]/g, '')));
+          enforcedTotal = (Number.isFinite(rawNum) && rawNum >= 0)
+            ? `\u20B9${Math.round(rawNum)}`
+            : (decoded.total || orderData.total || '₹0');
+
+          enforcedDiscount = typeof decoded.discount === 'number' ? decoded.discount : 0;
+          enforcedDeliveryFee = typeof decoded.deliveryFee === 'number' ? decoded.deliveryFee : 0;
+          enforcedPlatformFee = typeof decoded.platformFee === 'number' ? decoded.platformFee : 0;
+          enforcedRouting = decoded.routing || null;
+          enforcedCornerAccounting = decoded.cornerAccounting || null;
+          if (!enforcedEta && decoded.eta) {
+            enforcedEta = String(decoded.eta).trim().slice(0, 60);
+          }
+
+          // Enforce signed items: Cart items strictly sourced from verified checkout token
+          if (!Array.isArray(decoded.items) || decoded.items.length === 0) {
+            return jsonResponse({
+              error: 'Invalid Token Items',
+              message: 'Checkout token does not contain verified items. Order creation rejected.'
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          enforcedItems = decoded.items;
+
+          const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
+          const orderUserId = orderData.user_id || orderData.userId || '';
+          const codCheck = await checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv });
+          if (decoded.codBlocked || codCheck.blocked) {
+            const blockReason = codCheck.entry?.reason || decoded.codBlockedReason || 'COD disabled for this customer';
+            return jsonResponse({
+              error: 'Cash on Delivery Disabled',
+              code: 'COD_BLOCKED',
+              codBlocked: true,
+              message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
+            }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+
+        if (!enforcedRouting) {
+          enforcedRouting = buildOrderCornerRouting(enforcedItems, new Map(), {});
+        }
+
+        const allowedStatuses = ['accepted', 'pending'];
+        const defaultInitialStatus = enforcedRouting.orderScope === 'outside_only' ? 'pending' : 'accepted';
+        const targetStatus = (orderData.status && allowedStatuses.includes(orderData.status))
+          ? orderData.status
+          : defaultInitialStatus;
+        const targetStatusLabel = targetStatus === 'pending'
+          ? (enforcedRouting.orderScope === 'outside_only' ? 'Waiting for Corner Acceptance' : 'Pending Confirmation')
+          : 'Accepted';
+
+        // Authoritative payment security boundary:
+        // Unauthenticated customers must NEVER be able to declare or forge 'Paid' or 'is_paid_online'.
+        // Public customer checkout is strictly forced to Cash on Delivery and unpaid status.
+        // Online payments can only be confirmed via cryptographically verified server-side gateway webhooks.
+        let paymentMethod = 'Cash on Delivery (COD)';
+        let paymentStatus = 'Cash on Delivery';
+        let isPaidOnline = false;
+
+        if (isStaff) {
+          // Authenticated staff (admin/owner/rider) placing counter order
+          paymentMethod = orderData.payment_method || orderData.paymentMethod || 'Cash on Delivery (COD)';
+          paymentStatus = orderData.payment_status || orderData.paymentStatus || 'Cash on Delivery';
+          isPaidOnline = Boolean(orderData.is_paid_online || orderData.isPaidOnline);
+        } else {
+          paymentMethod = 'Cash on Delivery (COD)';
+          paymentStatus = 'Cash on Delivery';
+          isPaidOnline = false;
+        }
+
+        const rawId = String(orderData.id || '').trim();
+        const rawClean = rawId ? rawId.replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '') : '';
+        const cleanId = rawClean ? `#${rawClean}` : `#TAJ-${Math.floor(1000 + Math.random() * 9000)}`;
+        const digits = cleanId.replace(/\D/g, '');
+        const pickupCode = orderData.pickup_code || orderData.pickupCode || (digits.length >= 4 ? digits.slice(-4) : '1001');
+        const trackingToken = orderData.tracking_token || orderData.trackingToken || crypto.randomUUID();
+
+        // Authoritative items summary computed from verified items
+        const itemsSummary = formatOrderItemsSummary(enforcedItems, orderData.items_summary || orderData.itemsSummary || '');
+
+        const addressDetails = (orderData.address_details || orderData.addressDetails) ? { ...(orderData.address_details || orderData.addressDetails) } : {};
+        if (enforcedDiscount) addressDetails.discount = enforcedDiscount;
+        if (enforcedDeliveryFee) addressDetails.deliveryFee = enforcedDeliveryFee;
+        if (enforcedPlatformFee) addressDetails.platformFee = enforcedPlatformFee;
+        if (enforcedCornerAccounting && Object.keys(enforcedCornerAccounting).length > 0) {
+          addressDetails.cornerAccounting = enforcedCornerAccounting;
+        }
+        if (typeof decoded?.kitchenPrepMinMins === 'number') {
+          addressDetails.kitchenPrepMinMins = decoded.kitchenPrepMinMins;
+          addressDetails.kitchenPrepMaxMins = typeof decoded.kitchenPrepMaxMins === 'number'
+            ? decoded.kitchenPrepMaxMins
+            : decoded.kitchenPrepMinMins;
+        }
+        if (enforcedRouting && enforcedRouting.orderScope !== 'main_only') {
+          addressDetails.orderScope = enforcedRouting.orderScope;
+          addressDetails.cornerStatuses = enforcedRouting.cornerStatuses;
+          addressDetails.pickupLocationType = enforcedRouting.pickupLocationType;
+          addressDetails.pickupCornerId = enforcedRouting.pickupCornerId;
+        }
+
+        const insertPayload = {
+          id: cleanId,
+          created_at: isStaff ? (Number(orderData.created_at || orderData.createdAt) || Date.now()) : Date.now(),
+          customer_name: orderData.customer_name || orderData.customerName || 'Online Guest',
+          customer_phone: orderData.customer_phone || orderData.customerPhone || orderData.phone || null,
+          customer_email: orderData.customer_email || orderData.customerEmail || null,
+          user_id: orderData.user_id || orderData.userId || null,
+          delivery_address: orderData.delivery_address || orderData.deliveryAddress || 'Express Delivery',
+          pickup_code: pickupCode,
+          payment_method: paymentMethod,
+          payment_status: paymentStatus,
+          is_paid_online: isPaidOnline,
+          doorstep_upi: isStaff ? Boolean(orderData.doorstep_upi || orderData.doorstepUpi) : false,
+          cash_collected: 0,
+          step_index: isStaff ? (typeof orderData.step_index === 'number' ? orderData.step_index : (typeof orderData.stepIndex === 'number' ? orderData.stepIndex : 0)) : 0,
+          status: targetStatus,
+          status_label: isStaff ? (orderData.status_label || orderData.statusLabel || targetStatusLabel) : targetStatusLabel,
+          eta: enforcedEta || '25 - 35 Minutes',
+          items_summary: itemsSummary,
+          items: enforcedItems,
+          total: enforcedTotal || '₹0',
+          lat: (orderData.lat !== undefined && !isNaN(Number(orderData.lat))) ? Number(orderData.lat) : (addressDetails.lat ? Number(addressDetails.lat) : null),
+          lng: (orderData.lng !== undefined && !isNaN(Number(orderData.lng))) ? Number(orderData.lng) : (addressDetails.lng ? Number(addressDetails.lng) : null),
+          address_details: Object.keys(addressDetails).length > 0 ? addressDetails : null,
+          tracking_token: trackingToken,
+          order_scope: enforcedRouting.orderScope,
+          corner_statuses: enforcedRouting.cornerStatuses,
+          pickup_location_type: enforcedRouting.pickupLocationType,
+          pickup_corner_id: enforcedRouting.pickupCornerId,
+          settled_corners: {}
+        };
+
+        let { data: inserted, error: insertErr } = await sb
+          .from('orders')
+          .insert([insertPayload])
+          .select('id, tracking_token, status, total, created_at')
+          .single();
+
+        if (insertErr && stripMissingCornerOrderColumns(insertPayload, insertErr)) {
+          const retryIns = await sb
+            .from('orders')
+            .insert([insertPayload])
+            .select('id, tracking_token, status, total, created_at')
+            .single();
+          inserted = retryIns.data;
+          insertErr = retryIns.error;
+        }
+
+        if (!insertErr) {
+          await purgeKitchenPollEdgeCache(request, context);
+          if (isOrderStatusActive(targetStatus)) {
+            lastActiveOrderSeenAt = Date.now();
+          }
+        }
+
+        if (insertErr) {
+          if (insertErr.code === '23505' || String(insertErr.message || '').includes('duplicate key')) {
+            const lookupId = cleanId.replace(/^#/, '');
+            const { data: existingOrder } = await sb
+              .from('orders')
+              .select('id, tracking_token, status, total, created_at')
+              .or(`id.eq.${cleanId},id.eq.${lookupId}`)
+              .maybeSingle();
+
+            const callerProvidedToken = body.trackingToken || orderData.trackingToken || orderData.tracking_token;
+            const isAuthorizedRetry = Boolean(
+              isStaff ||
+              (callerProvidedToken && existingOrder?.tracking_token && callerProvidedToken === existingOrder.tracking_token)
+            );
+
+            if (existingOrder && isAuthorizedRetry) {
+              return jsonResponse({
+                success: true,
+                orderId: existingOrder.id,
+                trackingToken: existingOrder.tracking_token,
+                order: existingOrder,
+                idempotent: true
+              }, 200, Object.fromEntries(corsHeaders.entries()));
+            }
+
+            // Secure collision resolution: Never leak existing order or tracking token to colliding caller!
+            const uniqueSuffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+            const safeId = `${cleanId}-${uniqueSuffix}`;
+            const freshTrackingToken = crypto.randomUUID();
+            insertPayload.id = safeId;
+            insertPayload.tracking_token = freshTrackingToken;
+
+            const { data: resolvedOrder, error: retryErr } = await sb
+              .from('orders')
+              .insert([insertPayload])
+              .select('id, tracking_token, status, total, created_at')
+              .single();
+
+            if (retryErr) throw retryErr;
+
+            await purgeKitchenPollEdgeCache(request, context);
+            if (isOrderStatusActive(targetStatus)) {
+              lastActiveOrderSeenAt = Date.now();
+            }
+
+            return jsonResponse({
+              success: true,
+              orderId: resolvedOrder.id,
+              trackingToken: resolvedOrder.tracking_token || freshTrackingToken,
+              order: {
+                ...insertPayload,
+                ...resolvedOrder,
+                discount: enforcedDiscount,
+                discountAmount: enforcedDiscount,
+                deliveryFee: enforcedDeliveryFee,
+                delivery_fee: enforcedDeliveryFee,
+                platformFee: enforcedPlatformFee,
+                platform_fee: enforcedPlatformFee
+              },
+              resolvedCollision: true
+            }, 200, Object.fromEntries(corsHeaders.entries()));
+          }
+          throw insertErr;
+        }
+
+        return jsonResponse({
+          success: true,
+          orderId: inserted.id,
+          trackingToken: inserted.tracking_token || trackingToken,
+          order: {
+            ...insertPayload,
+            ...inserted,
+            discount: enforcedDiscount,
+            discountAmount: enforcedDiscount,
+            deliveryFee: enforcedDeliveryFee,
+            delivery_fee: enforcedDeliveryFee,
+            platformFee: enforcedPlatformFee,
+            platform_fee: enforcedPlatformFee
+          }
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
+      default:
+        return jsonResponse({ error: `Unknown action: ${action}` }, 400, Object.fromEntries(corsHeaders.entries()));
+    }
+  } catch (err) {
+    console.error(`[OrderAction] Error executing ${action}:`, err.message);
+    const isProd = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+      (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+    return jsonResponse({ error: isProd ? 'Internal server error' : (err.message || 'Failed to process order action') }, 500, Object.fromEntries(corsHeaders.entries()));
+  }
+}

@@ -1,0 +1,124 @@
+/**
+ * Cloudflare Worker Entrypoint for SMM Taj Imperia (Ramanagara)
+ * Routes /api/* to server handlers, maps clean portal/compliance URLs, and serves static assets via env.ASSETS.
+ */
+import { onRequest as adminAuth } from './functions/api/admin-auth.js';
+import { onRequest as adminStore } from './functions/api/admin-store.js';
+import { onRequest as cashfreeCreateOrder } from './functions/api/cashfree-create-order.js';
+import { onRequest as cashfreeGenerateQr } from './functions/api/cashfree-generate-qr.js';
+import { onRequest as cashfreePayout } from './functions/api/cashfree-payout.js';
+import { onRequest as cashfreeWebhook } from './functions/api/cashfree-webhook.js';
+import { onRequest as checkout } from './functions/api/checkout.js';
+import { onRequest as olaMaps } from './functions/api/ola-maps.js';
+import { onRequest as orderAction } from './functions/api/order-action.js';
+import { onRequest as r2Audio } from './functions/api/r2-audio.js';
+import { onRequest as r2Delete } from './functions/api/r2-delete.js';
+import { onRequest as r2Image } from './functions/api/r2-image.js';
+import { onRequest as r2List } from './functions/api/r2-list.js';
+import { onRequest as r2Upload } from './functions/api/r2-upload.js';
+import { onRequest as r2Video } from './functions/api/r2-video.js';
+
+const API_ROUTES = {
+  '/api/admin-auth': adminAuth,
+  '/api/admin-store': adminStore,
+  '/api/cashfree-create-order': cashfreeCreateOrder,
+  '/api/cashfree-generate-qr': cashfreeGenerateQr,
+  '/api/cashfree-payout': cashfreePayout,
+  '/api/cashfree-webhook': cashfreeWebhook,
+  '/api/checkout': checkout,
+  '/api/ola-maps': olaMaps,
+  '/api/order-action': orderAction,
+  '/api/r2-audio': r2Audio,
+  '/api/r2-delete': r2Delete,
+  '/api/r2-image': r2Image,
+  '/api/r2-list': r2List,
+  '/api/r2-upload': r2Upload,
+  '/api/r2-video': r2Video
+};
+
+const CLEAN_HTML_ROUTES = {
+  '/admin': '/admin.html',
+  '/owner': '/owner.html',
+  '/delivery': '/delivery.html',
+  '/corner': '/corner.html',
+  '/about': '/about.html',
+  '/contact': '/contact.html',
+  '/pricing': '/pricing.html',
+  '/terms': '/terms.html',
+  '/privacy': '/privacy.html',
+  '/refund': '/refund.html',
+  '/shipping': '/shipping.html',
+  '/poster': '/qr-standee.html',
+  '/rider-qr': '/rider-qr-standee.html',
+  '/rider-apk': '/rider-qr-standee.html'
+};
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
+    const handler = API_ROUTES[cleanPath];
+
+    if (handler) {
+      const response = await handler({
+        request,
+        env,
+        ctx,
+        waitUntil: (promise) => {
+          if (ctx && typeof ctx.waitUntil === 'function') {
+            ctx.waitUntil(promise);
+          }
+        },
+        next: () => (env?.ASSETS ? env.ASSETS.fetch(request) : new Response('Not found', { status: 404 }))
+      });
+
+      const cloned = new Response(response.body, response);
+      cloned.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return cloned;
+    }
+
+    if (cleanPath.startsWith('/api/')) {
+      return new Response(JSON.stringify({ error: `API route not found: ${cleanPath}` }), {
+        status: 404,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Robots-Tag': 'noindex, nofollow'
+        }
+      });
+    }
+
+    if (url.pathname.startsWith('/menu/')) {
+      const r2Base = String(env?.VITE_R2_PUBLIC_URL || env?.R2_PUBLIC_URL || 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev').replace(/\/+$/, '');
+      const r2Res = await fetch(`${r2Base}${url.pathname}${url.search}`, {
+        headers: { 'User-Agent': 'SMMTajWorker/1.0' }
+      }).catch(() => null);
+      if (r2Res && r2Res.ok) {
+        return new Response(r2Res.body, r2Res);
+      }
+      if (env && env.ASSETS) {
+        const assetUrl = new URL(url.toString());
+        assetUrl.pathname = `/images/${url.pathname.slice('/menu/'.length)}`;
+        const localAssetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+        if (localAssetRes.ok) return localAssetRes;
+      }
+    }
+
+    if (env && env.ASSETS) {
+      const mappedHtml = CLEAN_HTML_ROUTES[cleanPath];
+      if (mappedHtml) {
+        const mappedUrl = new URL(url.toString());
+        mappedUrl.pathname = mappedHtml;
+        const assetRes = await env.ASSETS.fetch(new Request(mappedUrl.toString(), request));
+        if (['/admin', '/owner', '/delivery', '/corner'].includes(cleanPath)) {
+          const out = new Response(assetRes.body, assetRes);
+          out.headers.set('X-Robots-Tag', 'noindex, nofollow');
+          return out;
+        }
+        return assetRes;
+      }
+      return env.ASSETS.fetch(request);
+    }
+
+    return new Response('Assets binding not configured', { status: 404 });
+  }
+};

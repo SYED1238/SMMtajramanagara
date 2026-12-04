@@ -13,11 +13,11 @@ export function MyOrdersModal({
 
   if (!open) return null;
 
-  const activeCount = orders.filter((o) => o.status !== 'Delivered').length;
+  const activeCount = orders.filter((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status)).length;
   const deliveredCount = orders.filter((o) => o.status === 'Delivered').length;
 
   const filtered = orders.filter((o) => {
-    if (filter === 'active') return o.status !== 'Delivered';
+    if (filter === 'active') return !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status);
     if (filter === 'delivered') return o.status === 'Delivered';
     return true;
   });
@@ -99,7 +99,7 @@ export function MyOrdersModal({
             </div>
           ) : (
             filtered.map((ord) => {
-              const isLive = ord.status !== 'Delivered';
+              const isLive = !['Delivered', 'Cancelled', 'Undelivered'].includes(ord.status);
               return (
                 <div key={ord.id} className="taj-surface rounded-[20px] p-3.5 space-y-2">
                   <div className="flex items-center justify-between">
@@ -124,7 +124,7 @@ export function MyOrdersModal({
                   </p>
                   <div className="pt-2 border-t border-[var(--taj-border)] flex items-center justify-between gap-2">
                     <span className="text-[13px] font-black text-[var(--taj-ink)] tabular-nums">
-                      ₹{ord.total.toFixed(0)}
+                      ₹{Number(ord.total || 0).toFixed(0)}
                     </span>
                     <div className="flex items-center gap-2">
                       {isLive && (

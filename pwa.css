@@ -1,0 +1,1112 @@
+/* ==========================================================================
+   SMM Taj Imperia - Universal PWA & Download Button Styles
+   Shared across: Customer Storefront, Admin Portal, Delivery Rider Portal
+   ========================================================================== */
+
+/* Compact Animated App Download Button - Pill Button With Visible "Get Web App" */
+.btn-app-download-compact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 36px;
+  padding: 0 12px 0 4px;
+  border-radius: 9999px;
+  background: #FFFFFF;
+  border: 1.5px solid rgba(255, 90, 38, 0.45);
+  box-shadow: 0 2px 10px rgba(255, 90, 38, 0.16);
+  cursor: pointer;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 800;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease, border-color 0.2s ease;
+  user-select: none;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 10;
+  text-decoration: none;
+  line-height: 1;
+  gap: 6px;
+}
+
+.btn-app-download-compact:hover {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(255, 90, 38, 0.65);
+  box-shadow: 0 6px 20px rgba(255, 90, 38, 0.24), inset 0 1px 2px #FFFFFF;
+  transform: translateY(-1px);
+}
+
+.btn-app-download-compact:active {
+  transform: translateY(0) scale(0.97);
+}
+
+/* Distinct Vibrant App Badge inside the glass pill so it never looks like a plain white ball */
+.btn-app-download-compact .pwa-badge-icon,
+.btn-app-download-compact .pwa-icon-glow {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  color: #FFFFFF !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 2px 7px rgba(255, 90, 38, 0.45);
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.btn-app-download-compact .pwa-badge-icon svg,
+.btn-app-download-compact .pwa-icon-glow svg {
+  width: 14px;
+  height: 14px;
+  stroke: #FFFFFF;
+  display: block;
+}
+
+.btn-app-download-compact .pwa-icon-glow i {
+  color: #FFFFFF !important;
+  font-size: 0.82rem;
+}
+
+.btn-app-download-compact:hover .pwa-badge-icon,
+.btn-app-download-compact:hover .pwa-icon-glow {
+  transform: scale(1.06);
+  box-shadow: 0 3px 10px rgba(255, 90, 38, 0.6);
+}
+
+/* High-Visibility Label ("Get Web App") - Always clearly visible and styled */
+.btn-app-download-compact .pwa-animated-label {
+  display: inline-block !important;
+  opacity: 1 !important;
+  max-width: none !important;
+  transform: none !important;
+  animation: none !important;
+  color: #FF5A26 !important;
+  font-weight: 800 !important;
+  font-size: 0.80rem !important;
+  letter-spacing: -0.2px;
+  white-space: nowrap !important;
+  margin-left: 2px !important;
+  padding-right: 0 !important;
+}
+
+/* Admin Kitchen Hub Glass Variant */
+.admin-pwa-btn {
+  background: rgba(255, 255, 255, 0.94) !important;
+  border: 1.5px solid rgba(15, 23, 42, 0.22) !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1) !important;
+}
+
+.admin-pwa-btn .pwa-icon-glow {
+  background: linear-gradient(135deg, #0F172A, #334155) !important;
+  color: #F8FAFC !important;
+  box-shadow: 0 2px 7px rgba(15, 23, 42, 0.45) !important;
+}
+
+.admin-pwa-btn .pwa-animated-label {
+  color: #0F172A !important;
+}
+
+.admin-pwa-btn:hover {
+  background: #FFFFFF !important;
+  border-color: #0F172A !important;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.2) !important;
+}
+
+/* Delivery Rider Portal Glass Variant (Dark Header) */
+.rider-pwa-btn {
+  background: rgba(255, 255, 255, 0.12) !important;
+  backdrop-filter: blur(16px) !important;
+  -webkit-backdrop-filter: blur(16px) !important;
+  border: 1.5px solid rgba(16, 185, 129, 0.35) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25), inset 0 1px 1px rgba(255, 255, 255, 0.18) !important;
+}
+
+.rider-pwa-btn .pwa-icon-glow {
+  background: linear-gradient(135deg, #059669, #10B981) !important;
+  color: #FFFFFF !important;
+  box-shadow: 0 2px 7px rgba(5, 150, 105, 0.45) !important;
+}
+
+.rider-pwa-btn .pwa-animated-label {
+  color: #FFFFFF !important;
+}
+
+.rider-pwa-btn:hover {
+  background: rgba(255, 255, 255, 0.2) !important;
+  border-color: #10B981 !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), inset 0 1px 1px rgba(255, 255, 255, 0.28) !important;
+}
+
+/* ==========================================================================
+   Header Docks - Positions download button so other buttons NEVER get disturbed
+   ========================================================================== */
+.header-pwa-dock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 140px;
+  flex-shrink: 0;
+  pointer-events: auto;
+}
+
+.rider-pwa-dock,
+.admin-pwa-dock {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  pointer-events: auto;
+}
+
+/* On mobile (<= 768px): Clean inline circular icon button beside login/profile */
+@media (max-width: 768px) {
+  .header-pwa-dock {
+    position: relative !important;
+    top: auto !important;
+    right: auto !important;
+    min-width: unset !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+    order: -1;
+    z-index: 10 !important;
+  }
+
+  .header-pwa-dock .btn-app-download-compact {
+    width: auto !important;
+    min-width: unset !important;
+    max-width: none !important;
+    height: 34px !important;
+    padding: 0 10px 0 3px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    border-radius: 9999px !important;
+    gap: 5px !important;
+    overflow: visible !important;
+  }
+
+  .header-pwa-dock .btn-app-download-compact .pwa-icon-glow {
+    width: 26px !important;
+    height: 26px !important;
+  }
+
+  .header-pwa-dock .btn-app-download-compact .pwa-animated-label,
+  .header-pwa-dock .btn-app-download-compact:hover .pwa-animated-label,
+  .header-pwa-dock .btn-app-download-compact:focus-visible .pwa-animated-label,
+  .header-pwa-dock .btn-app-download-compact:active .pwa-animated-label {
+    display: inline-block !important;
+    max-width: none !important;
+    opacity: 1 !important;
+    color: #FF5A26 !important;
+    font-size: 0.76rem !important;
+    font-weight: 800 !important;
+    white-space: nowrap !important;
+    animation: none !important;
+    margin-left: 2px !important;
+    padding-right: 0 !important;
+  }
+}
+
+/* ==========================================================================
+   PORTAL-SCOPED SUPPRESSION: Each app ONLY hides its own button in standalone mode
+   ========================================================================== */
+html.pwa-customer-installed .header-pwa-dock,
+body.pwa-customer-installed .header-pwa-dock,
+html.pwa-customer-installed #btn-download-app,
+body.pwa-customer-installed #btn-download-app,
+html.pwa-customer-installed #btn-mobile-download-app,
+body.pwa-customer-installed #btn-mobile-download-app,
+html.pwa-customer-installed .mobile-download-item,
+body.pwa-customer-installed .mobile-download-item {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+
+html.pwa-admin-installed .admin-pwa-dock,
+body.pwa-admin-installed .admin-pwa-dock,
+html.pwa-admin-installed #btn-admin-download-app,
+body.pwa-admin-installed #btn-admin-download-app {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+
+html.pwa-rider-installed .rider-pwa-dock,
+body.pwa-rider-installed .rider-pwa-dock,
+html.pwa-rider-installed #btn-rider-download-app,
+body.pwa-rider-installed #btn-rider-download-app {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  opacity: 0 !important;
+}
+
+/* PWA Install Guide Modal */
+.pwa-install-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 99999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.pwa-install-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pwa-install-modal {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  background: #181512;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 24px;
+  padding: 28px 24px;
+  box-shadow: 0 25px 60px rgba(0, 0, 0, 0.6), 0 0 40px rgba(255, 90, 38, 0.15);
+  color: #FFF;
+  animation: pwa-modal-pop 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+  box-sizing: border-box;
+}
+
+@keyframes pwa-modal-pop {
+  from { transform: scale(0.92) translateY(14px); opacity: 0; }
+  to { transform: scale(1) translateY(0); opacity: 1; }
+}
+
+.pwa-modal-close {
+  position: absolute;
+  top: 18px;
+  right: 18px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #FFF;
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.pwa-modal-close:hover {
+  background: rgba(255, 255, 255, 0.2);
+  transform: rotate(90deg);
+}
+
+.pwa-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.pwa-app-icon-wrap {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  border-radius: 16px;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: 0 8px 20px rgba(255, 90, 38, 0.35);
+}
+
+.pwa-modal-app-icon {
+  width: 100%;
+  height: 100%;
+  border-radius: 16px;
+  object-fit: cover;
+  display: block;
+}
+
+.pwa-verified-badge {
+  position: absolute;
+  bottom: -4px;
+  right: -4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #10B981;
+  color: #FFF;
+  font-size: 0.7rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #181512;
+}
+
+.pwa-modal-title-group h3 {
+  font-size: 1.25rem;
+  font-weight: 800;
+  margin: 0 0 4px 0;
+  color: #FFF;
+}
+
+.pwa-modal-subtitle {
+  font-size: 0.82rem;
+  color: rgba(255, 255, 255, 0.65);
+  margin: 0;
+  line-height: 1.35;
+}
+
+.pwa-features-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin-bottom: 20px;
+}
+
+.pwa-feature-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.pwa-install-steps {
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  padding: 16px;
+  margin-bottom: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.install-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  color: #FFF;
+  font-size: 0.75rem;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.step-desc {
+  font-size: 0.85rem;
+  color: rgba(255, 255, 255, 0.85);
+  line-height: 1.4;
+}
+
+.step-desc strong {
+  color: #FFF;
+}
+
+.pwa-modal-footer {
+  display: flex;
+  justify-content: stretch;
+}
+
+.btn-pwa-primary {
+  width: 100%;
+  padding: 14px 20px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  color: #FFF;
+  font-size: 0.95rem;
+  font-weight: 800;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  box-shadow: 0 8px 24px rgba(255, 90, 38, 0.4);
+  transition: all 0.25s ease;
+}
+
+.btn-pwa-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 30px rgba(255, 90, 38, 0.55);
+}
+
+/* Real Native App Notification Prompt Floating Banner */
+.app-notification-prompt-banner {
+  position: fixed;
+  bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%) translateY(140%);
+  width: calc(100% - 32px);
+  max-width: 480px;
+  background: rgba(24, 21, 18, 0.94);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1.5px solid rgba(255, 90, 38, 0.4);
+  border-radius: 20px;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  z-index: 99999;
+  transition: transform 0.4s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-notification-prompt-banner.show {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.app-notification-prompt-banner .prompt-icon-ring {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  color: #FFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.25rem;
+  flex-shrink: 0;
+  box-shadow: 0 4px 14px rgba(255, 90, 38, 0.45);
+  animation: prompt-bell-ring 2.8s infinite ease-in-out;
+}
+
+@keyframes prompt-bell-ring {
+  0%, 100% { transform: scale(1) rotate(0); }
+  10%, 20% { transform: scale(1.08) rotate(-12deg); }
+  15%, 25% { transform: scale(1.08) rotate(12deg); }
+  30% { transform: scale(1) rotate(0); }
+}
+
+.app-notification-prompt-banner .prompt-text-group {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-notification-prompt-banner .prompt-text-group h4 {
+  margin: 0 0 2px 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  letter-spacing: -0.2px;
+}
+
+.app-notification-prompt-banner .prompt-text-group p {
+  margin: 0;
+  font-size: 0.78rem;
+  color: rgba(255, 255, 255, 0.75);
+  line-height: 1.35;
+}
+
+.app-notification-prompt-banner .prompt-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.app-notification-prompt-banner .btn-prompt-enable {
+  padding: 8px 14px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  color: #FFF;
+  border: none;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(255, 90, 38, 0.35);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  white-space: nowrap;
+}
+
+.app-notification-prompt-banner .btn-prompt-enable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(255, 90, 38, 0.5);
+}
+
+.app-notification-prompt-banner .btn-prompt-dismiss {
+  background: transparent;
+  border: none;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 0.95rem;
+  padding: 6px 8px;
+  cursor: pointer;
+  border-radius: 50%;
+  line-height: 1;
+  transition: color 0.2s ease;
+}
+
+.app-notification-prompt-banner .btn-prompt-dismiss:hover {
+  color: #FFF;
+}
+
+/* ==========================================================================
+   Universal PWA Install Flow Styles (iOS Smart Guide + Chrome Auto-Install)
+   ========================================================================== */
+
+/* Bottom Sheet Drag Handle */
+.pwa-sheet-drag-handle {
+  width: 44px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  margin: 0 auto 16px;
+  display: block;
+}
+
+/* iOS Step Visual Badges */
+.ios-share-badge,
+.ios-plus-badge,
+.ios-compass-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 0.8rem;
+  vertical-align: middle;
+  line-height: 1.2;
+}
+
+.ios-share-badge svg,
+.ios-plus-badge svg,
+.ios-compass-badge svg {
+  width: 14px;
+  height: 14px;
+  stroke: #FF5A26;
+  display: block;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   PWA Downloading Animation & Interactive Progress UI
+   ========================================================================== */
+.pwa-downloading-section {
+  margin: 12px 0 16px 0;
+  background: rgba(255, 90, 38, 0.08);
+  border: 1px solid rgba(255, 90, 38, 0.28);
+  border-radius: 16px;
+  padding: 14px 16px;
+  transition: all 0.3s ease;
+}
+
+.pwa-downloading-section.is-ready {
+  background: rgba(16, 185, 129, 0.09);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.pwa-downloading-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.pwa-downloading-icon-wrap {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pwa-download-arrow-wrap {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #FF5A26, #F97316);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FFFFFF;
+  box-shadow: 0 3px 10px rgba(255, 90, 38, 0.4);
+  z-index: 2;
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+
+.pwa-downloading-section.is-ready .pwa-download-arrow-wrap {
+  background: linear-gradient(135deg, #10B981, #059669);
+  box-shadow: 0 3px 10px rgba(16, 185, 129, 0.4);
+}
+
+.pwa-download-arrow-icon {
+  width: 18px;
+  height: 18px;
+  stroke: #FFFFFF;
+  animation: pwa-download-bounce 1s infinite ease-in-out;
+}
+
+.pwa-downloading-section.is-ready .pwa-download-arrow-icon {
+  animation: none;
+}
+
+@keyframes pwa-download-bounce {
+  0%, 100% { transform: translateY(-2px); }
+  50% { transform: translateY(2px); }
+}
+
+.pwa-download-spinner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(255, 90, 38, 0.2);
+  border-top-color: #FF5A26;
+  animation: pwa-spin 0.9s linear infinite;
+  z-index: 1;
+}
+
+.pwa-downloading-section.is-ready .pwa-download-spinner {
+  border-color: rgba(16, 185, 129, 0.2);
+  border-top-color: #10B981;
+  animation: none;
+}
+
+@keyframes pwa-spin {
+  to { transform: rotate(360deg); }
+}
+
+.pwa-downloading-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.pwa-downloading-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.pwa-downloading-title {
+  font-size: 0.94rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.pwa-downloading-section.is-ready .pwa-downloading-title {
+  color: #34D399;
+}
+
+.pwa-downloading-percent {
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: #FF5A26;
+  font-variant-numeric: tabular-nums;
+}
+
+.pwa-downloading-section.is-ready .pwa-downloading-percent {
+  color: #34D399;
+}
+
+.pwa-downloading-caption {
+  margin: 0 0 8px 0;
+  font-size: 0.76rem;
+  color: rgba(255, 255, 255, 0.65);
+  line-height: 1.25;
+}
+
+.pwa-progress-track {
+  width: 100%;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+  overflow: hidden;
+  position: relative;
+}
+
+.pwa-downloading-section.is-ready .pwa-progress-track {
+  background: rgba(16, 185, 129, 0.2);
+}
+
+.pwa-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #FF5A26, #FF8A00);
+  border-radius: 9999px;
+  transition: width 0.12s linear;
+}
+
+.pwa-progress-bar.is-finished {
+  background: linear-gradient(90deg, #10B981, #059669);
+}
+
+/* Card Ready Banner (appears at 100% inside the card) */
+.pwa-card-ready-banner {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(16, 185, 129, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  animation: pwa-banner-fade-in 0.3s ease-out;
+}
+
+.ready-banner-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #10B981;
+  color: #FFFFFF;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.ready-banner-text {
+  font-size: 0.74rem;
+  color: #A7F3D0;
+  font-weight: 600;
+  text-align: right;
+}
+
+/* Prominent Step 2 Bouncing Pointer (appears at 100% between card and button) */
+.pwa-install-pointer-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 10px 0 6px 0;
+  padding: 10px 14px;
+  background: linear-gradient(135deg, rgba(255, 90, 38, 0.18), rgba(249, 115, 22, 0.28));
+  border: 1.5px solid rgba(255, 90, 38, 0.55);
+  border-radius: 14px;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(255, 90, 38, 0.25);
+  animation: pwa-pointer-banner-glow 1.5s infinite ease-in-out;
+  user-select: none;
+}
+
+.pwa-install-pointer-banner:active {
+  transform: scale(0.98);
+}
+
+.pointer-bounce-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #FF5A26;
+  animation: pwa-arrow-bounce-down 0.85s infinite cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.pointer-bounce-arrow svg {
+  width: 22px;
+  height: 22px;
+  stroke: #FF5A26;
+  filter: drop-shadow(0 2px 4px rgba(255, 90, 38, 0.6));
+}
+
+.pointer-text-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.pointer-step-badge {
+  font-size: 0.68rem;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  color: #FF8A00;
+  text-transform: uppercase;
+}
+
+.pointer-instruction {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  letter-spacing: 0.3px;
+  text-align: center;
+}
+
+@keyframes pwa-arrow-bounce-down {
+  0%, 100% {
+    transform: translateY(-2px);
+  }
+  50% {
+    transform: translateY(3px);
+  }
+}
+
+@keyframes pwa-pointer-banner-glow {
+  0%, 100% {
+    box-shadow: 0 4px 16px rgba(255, 90, 38, 0.25);
+    border-color: rgba(255, 90, 38, 0.55);
+  }
+  50% {
+    box-shadow: 0 6px 24px rgba(255, 90, 38, 0.5), 0 0 0 2px rgba(255, 90, 38, 0.2);
+    border-color: #FF5A26;
+  }
+}
+
+@keyframes pwa-banner-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pwa-modal-actions {
+  margin: 12px 0 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pwa-btn-install {
+  width: 100%;
+  font-size: 0.96rem;
+  font-weight: 800;
+}
+
+.pwa-btn-install.pwa-btn-pulse {
+  animation: pwa-pulse-glow 2s infinite;
+}
+
+.pwa-btn-install.pwa-btn-ready-urgent {
+  background: linear-gradient(135deg, #FF4500, #FF5A26, #FF8A00);
+  background-size: 200% 200%;
+  animation: pwa-btn-urgent-glow 1.4s infinite ease-in-out;
+  box-shadow: 0 10px 30px rgba(255, 90, 38, 0.65), 0 0 0 3px rgba(255, 90, 38, 0.35);
+  font-size: 1rem;
+  letter-spacing: 0.2px;
+}
+
+@keyframes pwa-btn-urgent-glow {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 8px 24px rgba(255, 90, 38, 0.5);
+  }
+  50% {
+    transform: scale(1.025);
+    box-shadow: 0 12px 35px rgba(255, 90, 38, 0.85), 0 0 0 5px rgba(255, 90, 38, 0.35);
+  }
+}
+
+@keyframes pwa-pulse-glow {
+  0%, 100% { box-shadow: 0 8px 24px rgba(255, 90, 38, 0.4); }
+  50% { box-shadow: 0 10px 30px rgba(255, 90, 38, 0.7), 0 0 0 4px rgba(255, 90, 38, 0.25); }
+}
+
+.pwa-install-subtext {
+  text-align: center;
+  font-size: 0.74rem;
+  color: rgba(255, 255, 255, 0.6);
+  margin: 4px 0 0 0;
+  transition: all 0.2s ease;
+}
+
+.subtext-highlight {
+  color: #FF8A00 !important;
+  font-size: 0.8rem !important;
+  font-weight: 700 !important;
+}
+
+.subtext-highlight strong {
+  color: #FFFFFF !important;
+}
+
+/* Chrome Auto-Install Prominent Bottom Sheet / Toast Banner */
+.pwa-autoinstall-sheet {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 100000;
+  display: flex;
+  justify-content: center;
+  padding: 16px 16px max(16px, calc(12px + env(safe-area-inset-bottom, 0px)));
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(100%);
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+}
+
+.pwa-autoinstall-sheet.show {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.pwa-autoinstall-card {
+  position: relative;
+  width: 100%;
+  max-width: 480px;
+  background: #181512;
+  border: 1.5px solid #FF5A26;
+  border-radius: 24px;
+  padding: 20px 22px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 0 35px rgba(255, 90, 38, 0.28);
+  color: #FFFFFF;
+}
+
+.pwa-autoinstall-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #FFF;
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.pwa-autoinstall-close:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.pwa-autoinstall-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 16px;
+  padding-right: 28px;
+}
+
+.pwa-autoinstall-info h4 {
+  margin: 0 0 4px 0;
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  letter-spacing: -0.2px;
+}
+
+.pwa-autoinstall-info p {
+  margin: 0;
+  font-size: 0.8rem;
+  color: rgba(255, 255, 255, 0.75);
+  line-height: 1.35;
+}
+
+.pwa-autoinstall-btn {
+  width: 100%;
+}
+
+/* Mobile Bottom Sheet Modal Transition */
+@media (max-width: 640px) {
+  .pwa-install-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .pwa-install-modal {
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    max-width: 100%;
+    width: 100%;
+    padding: 20px 20px max(24px, env(safe-area-inset-bottom, 24px));
+    animation: pwa-sheet-slideup 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+    max-height: 88vh;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  @keyframes pwa-sheet-slideup {
+    from { transform: translateY(100%); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+}
+
+@media (max-width: 480px) {
+  .app-notification-prompt-banner {
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+    width: calc(100% - 24px);
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .app-notification-prompt-banner .prompt-icon-ring {
+    width: 36px;
+    height: 36px;
+    font-size: 1.05rem;
+  }
+  .app-notification-prompt-banner .prompt-text-group h4 {
+    font-size: 0.85rem;
+  }
+  .app-notification-prompt-banner .prompt-text-group p {
+    font-size: 0.72rem;
+  }
+  .app-notification-prompt-banner .btn-prompt-enable {
+    padding: 7px 11px;
+    font-size: 0.75rem;
+  }
+}
+
+/* ==========================================================================
+   Native App Viewport & Zoom Lock (Prevents webpage pinch/double-tap zoom inside WebView & PWA)
+   Leaflet map containers retain touch-action: none so map pinch/pan still works inside frames.
+   ========================================================================== */
+html,
+body {
+  touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  touch-action: manipulation;
+}
