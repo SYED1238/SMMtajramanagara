@@ -208,13 +208,22 @@ export function normalizeOrderFromDb(row) {
 }
 
 function parseHourMinute(str, fallback) {
-  const m = String(str || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!str) return fallback;
+  const m = String(str).trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
   if (!m) return fallback;
-  return Number(m[1]) * 60 + Number(m[2]);
+  let h = parseInt(m[1], 10);
+  const min = parseInt(m[2] || '0', 10);
+  const mod = (m[3] || '').toUpperCase();
+  if (mod === 'PM' && h < 12) h += 12;
+  if (mod === 'AM' && h === 12) h = 0;
+  if (!Number.isFinite(h) || !Number.isFinite(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return fallback;
+  }
+  return h * 60 + min;
 }
 
 /**
- * Computes effective kitchen status mode ('open', 'busy', 'closed') and IST schedule state.
+ * Computes effective kitchen status mode ('open', 'rush', 'closed') and IST schedule state.
  */
 export function resolveStoreStatusMode(settings = null) {
   if (!settings || typeof settings !== 'object') return 'open';
@@ -224,16 +233,20 @@ export function resolveStoreStatusMode(settings = null) {
   const istDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   const minsNow = istDate.getHours() * 60 + istDate.getMinutes();
 
-  const openMins = parseHourMinute(settings.storeOpenTime, 11 * 60);
-  const closeMins = parseHourMinute(settings.storeCloseTime, 23 * 60 + 30);
+  const rawOpen = settings.openTime ?? settings.storeOpenTime ?? '11:00 AM';
+  const rawClose = settings.closeTime ?? settings.storeCloseTime ?? '11:30 PM';
+  const openMins = parseHourMinute(rawOpen, 11 * 60);
+  const closeMins = parseHourMinute(rawClose, 23 * 60 + 30);
 
-  if (closeMins >= openMins) {
+  if (openMins < closeMins) {
     if (minsNow < openMins || minsNow >= closeMins) return 'closed';
-  } else {
+  } else if (openMins > closeMins) {
     if (minsNow < openMins && minsNow >= closeMins) return 'closed';
   }
 
-  if (settings.kitchenBusyMode || settings.statusMode === 'busy') return 'busy';
+  const pauseUntil = Number(settings.pauseUntil || 0);
+  if (settings.isRushPaused && pauseUntil > Date.now()) return 'rush';
+  if (settings.kitchenBusyMode || settings.statusMode === 'busy') return 'rush';
   return 'open';
 }
 

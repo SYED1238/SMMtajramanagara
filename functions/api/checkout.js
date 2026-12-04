@@ -137,6 +137,11 @@ let authoritativeDishesCachedAt = 0;
 let authoritativeSettingsCache = null;
 let authoritativeSettingsCachedAt = 0;
 
+export function invalidateCheckoutSettingsCache() {
+  authoritativeSettingsCache = null;
+  authoritativeSettingsCachedAt = 0;
+}
+
 async function fetchAuthoritativeSettings(env = null) {
   const now = Date.now();
   if (authoritativeSettingsCache && (now - authoritativeSettingsCachedAt < 5000)) {
@@ -641,8 +646,8 @@ export async function onRequest(context) {
         return h * 60 + min;
       };
 
-      const openStr = (storeSettings.openTime || '11:00 AM').trim();
-      const closeStr = (storeSettings.closeTime || '11:00 PM').trim();
+      const openStr = (storeSettings.openTime || storeSettings.storeOpenTime || '11:00 AM').trim();
+      const closeStr = (storeSettings.closeTime || storeSettings.storeCloseTime || '11:30 PM').trim();
       const openMinutes = parseTimeToMinutes(openStr, 660);
       const closeMinutes = parseTimeToMinutes(closeStr, 1380);
 

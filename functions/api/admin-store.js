@@ -36,6 +36,7 @@ import {
 } from './_corners.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 import { listCodBlocks, blockCustomerCod, unblockCustomerCod } from './_codBlock.js';
+import { invalidateCheckoutSettingsCache } from './checkout.js';
 
 const PUBLIC_CORNERS_CACHE_TTL_MS = 60000;
 let publicCornersCache = null;
@@ -336,9 +337,9 @@ async function getDeliveredOrdersForCornerLedger(sb, request, context, { bypassC
   return { data: rows, error: null };
 }
 
-const STORE_SETTINGS_CACHE_TTL_MS = 120000;
+const STORE_SETTINGS_CACHE_TTL_MS = 5000;
 const STORE_SETTINGS_CACHE_HEADER = 'no-cache, no-store, must-revalidate, max-age=0';
-const STORE_SETTINGS_EDGE_CACHE_HEADER = 'public, s-maxage=120, max-age=120';
+const STORE_SETTINGS_EDGE_CACHE_HEADER = 'public, s-maxage=5, max-age=5';
 let storeSettingsCache = null;
 let storeSettingsCachedAt = 0;
 
@@ -1698,6 +1699,7 @@ export async function onRequest(context) {
           { id: 'main_settings', settings, updated_at: now }
         ], { onConflict: 'id' }).select();
         if (error) throw error;
+        invalidateCheckoutSettingsCache();
         await purgePublicCornersEdgeCache(request, context);
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
         await purgeKitchenStoreSettingsEdgeCache(request, context);

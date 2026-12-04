@@ -7,6 +7,7 @@ import {
 } from './data/tajData';
 import {
   fetchPublicMenu,
+  fetchStoreSettings,
   resolveEffectiveDishInStock,
   resolveStoreStatusMode,
   loadTrackedOrderLookups,
@@ -170,8 +171,27 @@ export default function App({ onNavigatePath }) {
         setStoreSettings(data.settings);
         const liveMode = resolveStoreStatusMode(data.settings);
         setStatusMode(liveMode === 'busy' ? 'rush' : liveMode);
+        if ((liveMode === 'rush' || liveMode === 'busy') && Number(data.settings.pauseUntil) > Date.now()) {
+          setRushRemainingSeconds(Math.max(1, Math.ceil((Number(data.settings.pauseUntil) - Date.now()) / 1000)));
+        }
       }
     } catch {}
+  }, []);
+
+  const refreshLiveSettings = useCallback(async () => {
+    try {
+      const liveCfg = await fetchStoreSettings({ bypassCache: true });
+      if (liveCfg && Object.keys(liveCfg).length > 0) {
+        setStoreSettings(liveCfg);
+        const liveMode = resolveStoreStatusMode(liveCfg);
+        setStatusMode(liveMode === 'busy' ? 'rush' : liveMode);
+        if ((liveMode === 'rush' || liveMode === 'busy') && Number(liveCfg.pauseUntil) > Date.now()) {
+          setRushRemainingSeconds(Math.max(1, Math.ceil((Number(liveCfg.pauseUntil) - Date.now()) / 1000)));
+        }
+        return liveCfg;
+      }
+    } catch {}
+    return null;
   }, []);
 
   useEffect(() => {
@@ -202,14 +222,37 @@ export default function App({ onNavigatePath }) {
     const stopCats = subscribeTableRealtime('store-cats', 'categories', () => refreshLiveMenu(true));
     const stopSettings = subscribeTableRealtime('store-settings', 'store_settings', () => refreshLiveMenu(true));
     const stopOrders = subscribeTableRealtime('store-orders', 'orders', () => refreshTrackedOrders());
+
+    const onVisibilityOrFocus = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        refreshLiveSettings();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onVisibilityOrFocus);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    }
+    const settingsPollIv = setInterval(() => {
+      refreshLiveSettings();
+    }, 25000);
+
     return () => {
       stopAuth();
       stopDishes();
       stopCats();
       stopSettings();
       stopOrders();
+      clearInterval(settingsPollIv);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onVisibilityOrFocus);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      }
     };
-  }, [refreshLiveMenu, refreshTrackedOrders]);
+  }, [refreshLiveMenu, refreshLiveSettings, refreshTrackedOrders]);
 
   useEffect(() => {
     try {
@@ -243,20 +286,40 @@ export default function App({ onNavigatePath }) {
     }
   }, [theme]);
 
+  // Keep storefront open/closed/rush synced continuously with IST clock & Admin kitchen timings
+  useEffect(() => {
+    const syncClock = () => {
+      if (storeSettings && Object.keys(storeSettings).length > 0) {
+        const liveMode = resolveStoreStatusMode(storeSettings);
+        const normalized = liveMode === 'busy' ? 'rush' : liveMode;
+        setStatusMode(normalized);
+        if (normalized === 'rush' && Number(storeSettings.pauseUntil) > Date.now()) {
+          setRushRemainingSeconds(Math.max(1, Math.ceil((Number(storeSettings.pauseUntil) - Date.now()) / 1000)));
+        }
+      }
+    };
+    syncClock();
+    const clockIv = setInterval(syncClock, 15000);
+    return () => clearInterval(clockIv);
+  }, [storeSettings]);
+
   // Live rush timer countdown matching kitchen working status behavior
   useEffect(() => {
     if (statusMode !== 'rush') return undefined;
     const timer = setInterval(() => {
       setRushRemainingSeconds((prev) => {
         if (prev <= 1) {
-          setStatusMode('open');
-          return 1200;
+          const liveMode = storeSettings && Object.keys(storeSettings).length > 0
+            ? resolveStoreStatusMode({ ...storeSettings, isRushPaused: false, pauseUntil: 0 })
+            : 'open';
+          setStatusMode(liveMode === 'busy' ? 'rush' : liveMode);
+          return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [statusMode]);
+  }, [statusMode, storeSettings]);
 
   const hasActiveOrder = useMemo(
     () => orders.some((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status)),
@@ -279,15 +342,24 @@ export default function App({ onNavigatePath }) {
     }, 2200);
   };
 
-  const handleSelectStatusMode = (nextMode) => {
-    setStatusMode(nextMode);
-    if (nextMode === 'rush') {
-      setRushRemainingSeconds(1200);
-      showToast('⚡ Previewing High Kitchen Rush status (20m timer)');
-    } else if (nextMode === 'closed') {
-      showToast('🌙 Previewing Kitchen Closed browsing-only mode');
+  const effectiveOpenTime = storeSettings.openTime || storeSettings.storeOpenTime || OPEN_TIME;
+  const effectiveCloseTime = storeSettings.closeTime || storeSettings.storeCloseTime || CLOSE_TIME;
+
+  const handleRefreshKitchenStatus = async () => {
+    const cfg = (await refreshLiveSettings()) || storeSettings;
+    const liveMode = cfg && Object.keys(cfg).length > 0 ? resolveStoreStatusMode(cfg) : statusMode;
+    const openStr = cfg?.openTime || cfg?.storeOpenTime || effectiveOpenTime;
+    const closeStr = cfg?.closeTime || cfg?.storeCloseTime || effectiveCloseTime;
+    if (liveMode === 'rush' || liveMode === 'busy') {
+      showToast(`⚡ High Kitchen Rush • Hours: ${openStr} – ${closeStr}`);
+    } else if (liveMode === 'closed') {
+      showToast(
+        cfg?.storeOpen === false
+          ? `🌙 Store Closed by Kitchen • Reopens ${openStr}`
+          : `🕒 Kitchen Closed • Hours: ${openStr} – ${closeStr}`
+      );
     } else {
-      showToast('🟢 Kitchen Open Now — ready for orders');
+      showToast(`🟢 Kitchen Open Now • ${openStr} – ${closeStr}`);
     }
   };
 
@@ -309,9 +381,7 @@ export default function App({ onNavigatePath }) {
   };
 
   const handleCycleStatusMode = () => {
-    const order = ['open', 'rush', 'closed'];
-    const next = order[(order.indexOf(statusMode) + 1) % order.length];
-    handleSelectStatusMode(next);
+    handleRefreshKitchenStatus();
   };
 
   const handleSelectTheme = (nextTheme) => {
@@ -447,8 +517,8 @@ export default function App({ onNavigatePath }) {
       <StoreStatusBanner
         statusMode={statusMode}
         rushRemainingSeconds={rushRemainingSeconds}
-        openTime={storeSettings.storeOpenTime || OPEN_TIME}
-        closeTime={storeSettings.storeCloseTime || CLOSE_TIME}
+        openTime={effectiveOpenTime}
+        closeTime={effectiveCloseTime}
       />
 
       {/* Top Navigation Bar */}
@@ -491,8 +561,8 @@ export default function App({ onNavigatePath }) {
             <HeroBanner
               statusMode={statusMode}
               rushRemainingSeconds={rushRemainingSeconds}
-              openTime={storeSettings.storeOpenTime || OPEN_TIME}
-              closeTime={storeSettings.storeCloseTime || CLOSE_TIME}
+              openTime={effectiveOpenTime}
+              closeTime={effectiveCloseTime}
               onOrderFeatured={(id) => {
                 const match = menuItems.find((m) => m.id === id) || menuItems[0];
                 if (match) setSelectedDish(match);
@@ -530,8 +600,8 @@ export default function App({ onNavigatePath }) {
             <StoreFooter
               selectedBranch={selectedBranch}
               statusMode={statusMode}
-              openTime={storeSettings.storeOpenTime || OPEN_TIME}
-              closeTime={storeSettings.storeCloseTime || CLOSE_TIME}
+              openTime={effectiveOpenTime}
+              closeTime={effectiveCloseTime}
               onNavigate={setActiveTab}
               onNavigatePath={onNavigatePath}
             />
@@ -578,7 +648,7 @@ export default function App({ onNavigatePath }) {
             upsellItems={upsellItems}
             statusMode={statusMode}
             rushRemainingSeconds={rushRemainingSeconds}
-            openTime={storeSettings.storeOpenTime || OPEN_TIME}
+            openTime={effectiveOpenTime}
             onUpdateQty={handleUpdateQty}
             onRemoveItem={handleRemoveItem}
             onQuickAdd={handleQuickAdd}
@@ -629,7 +699,9 @@ export default function App({ onNavigatePath }) {
             theme={theme}
             onSelectTheme={handleSelectTheme}
             statusMode={statusMode}
-            onSetStatusMode={handleSelectStatusMode}
+            openTime={effectiveOpenTime}
+            closeTime={effectiveCloseTime}
+            onRefreshStatus={handleRefreshKitchenStatus}
           />
         )}
       </main>

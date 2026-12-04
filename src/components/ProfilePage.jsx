@@ -23,6 +23,7 @@ import {
   Leaf,
   Moon,
   Radio,
+  RefreshCw,
 } from 'lucide-react';
 import { MENU_ITEMS } from '../data/tajData';
 
@@ -76,7 +77,9 @@ export function ProfilePage({
   theme,
   onSelectTheme,
   statusMode,
-  onSetStatusMode,
+  openTime = '11:00 AM',
+  closeTime = '11:30 PM',
+  onRefreshStatus,
 }) {
   const [openSection, setOpenSection] = useState(null);
   const [newAddressText, setNewAddressText] = useState('');
@@ -391,44 +394,44 @@ export function ProfilePage({
               Preferences &amp; Store Status
             </h4>
             <div className="taj-surface rounded-[20px] overflow-hidden divide-y divide-[var(--taj-border)]">
-              {/* Savera Working Status Previewer */}
-              <div className="px-3.5 py-3 space-y-2.5">
-                <div className="flex items-center gap-3">
-                  <span className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#15803D] flex items-center justify-center shrink-0">
+              {/* Live Kitchen Working Status (Synced with Admin Kitchen Hours) */}
+              <div className="px-3.5 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <span
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      statusMode === 'open'
+                        ? 'bg-[#ECFDF5] text-[#15803D]'
+                        : statusMode === 'rush'
+                        ? 'bg-[#FEF3C7] text-[#B45309]'
+                        : 'bg-[#F1F5F9] text-[#475569]'
+                    }`}
+                  >
                     <Radio className="w-4 h-4" />
                   </span>
-                  <div>
-                    <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">
-                      Kitchen Working Status (Live Sync)
+                  <div className="min-w-0">
+                    <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)] truncate">
+                      Kitchen Status:{' '}
+                      {statusMode === 'open'
+                        ? 'Open Now'
+                        : statusMode === 'rush'
+                        ? 'High Rush'
+                        : 'Closed'}
                     </p>
-                    <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
-                      Test Savera-style Open, High Rush Countdown &amp; Closed storefront states
+                    <p className="text-[10.5px] text-[var(--taj-ink-muted)] truncate">
+                      Operating Hours: {openTime} – {closeTime}
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {[
-                    { id: 'open', label: 'Open Now' },
-                    { id: 'rush', label: 'High Rush' },
-                    { id: 'closed', label: 'Closed' },
-                  ].map((st) => {
-                    const active = statusMode === st.id;
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        onClick={() => onSetStatusMode(st.id)}
-                        className={`py-1.5 px-2.5 rounded-full text-[11px] font-extrabold transition cursor-pointer ${
-                          active
-                            ? 'bg-[var(--taj-pine)] text-white shadow-sm'
-                            : 'bg-[var(--taj-bg)] text-[var(--taj-ink-muted)] border border-[var(--taj-border)]'
-                        }`}
-                      >
-                        {st.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                {onRefreshStatus && (
+                  <button
+                    type="button"
+                    onClick={onRefreshStatus}
+                    className="px-3 py-1.5 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[11px] font-extrabold text-[var(--taj-ink)] hover:border-[var(--taj-pine)] transition flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Sync</span>
+                  </button>
+                )}
               </div>
 
               {/* Saved Delivery Addresses */}
