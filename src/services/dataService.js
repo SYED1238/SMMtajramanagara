@@ -649,36 +649,232 @@ export async function cancelGuestOrder({ orderId, trackingToken, reason = 'Cance
   });
 }
 
-export async function olaAutocomplete(input) {
-  if (!input || String(input).trim().length < 2) return [];
-  const data = await apiRequest(`/api/ola-maps?action=autocomplete&input=${encodeURIComponent(String(input).trim())}`);
-  return Array.isArray(data?.predictions) ? data.predictions : [];
+export async function olaAutocomplete(input, anchor = RESTAURANT_ANCHOR) {
+  const cleanInput = String(input || '').trim();
+  if (cleanInput.length < 2) return [];
+
+  try {
+    const data = await apiRequest(`/api/ola-maps?action=autocomplete&input=${encodeURIComponent(cleanInput)}`);
+    const preds = Array.isArray(data?.predictions) ? data.predictions : [];
+    const mapped = preds
+      .map((p, idx) => {
+        const lat = Number(p?.geometry?.location?.lat);
+        const lng = Number(p?.geometry?.location?.lng);
+        const title = String(p?.structured_formatting?.main_text || p?.description || 'Location').trim();
+        const subtitle = String(p?.structured_formatting?.secondary_text || '').trim();
+        return {
+          ...p,
+          place_id: p?.place_id || `ola_${idx}`,
+          title,
+          subtitle,
+          description: String(p?.description || [title, subtitle].filter(Boolean).join(', ')).trim(),
+          geometry: { location: { lat, lng } },
+          source: 'ola'
+        };
+      })
+      .filter((item) => Number.isFinite(item.geometry.location.lat) && Number.isFinite(item.geometry.location.lng));
+    if (mapped.length > 0) return mapped;
+  } catch {}
+
+  // Fallback to Photon/Komoot geocoder anchored around the kitchen
+  try {
+    const anchorLat = Number(anchor?.lat) || RESTAURANT_ANCHOR.lat;
+    const anchorLng = Number(anchor?.lng) || RESTAURANT_ANCHOR.lng;
+    const res = await fetch(
+      `https://photon.komoot.io/api/?q=${encodeURIComponent(cleanInput)}&lat=${encodeURIComponent(anchorLat)}&lon=${encodeURIComponent(anchorLng)}&limit=5`,
+      { signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(5000) : undefined }
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const features = Array.isArray(data?.features) ? data.features : [];
+    return features
+      .map((item, idx) => {
+        const p = item?.properties || {};
+        const coords = Array.isArray(item?.geometry?.coordinates) ? item.geometry.coordinates : [];
+        const lng = Number(coords[0]);
+        const lat = Number(coords[1]);
+        const title = String(p.name || p.street || p.district || p.city || 'Location').trim();
+        const subtitle = [p.street !== title ? p.street : '', p.district, p.city, p.state, p.postcode]
+          .filter(Boolean)
+          .join(', ');
+        const description = [title, p.street !== title ? p.street : '', p.district, p.city, p.postcode]
+          .filter(Boolean)
+          .join(', ');
+        return {
+          place_id: `photon_${idx}_${lat}_${lng}`,
+          title,
+          subtitle,
+          description: description || title,
+          structured_formatting: { main_text: title, secondary_text: subtitle },
+          geometry: { location: { lat, lng } },
+          source: 'photon'
+        };
+      })
+      .filter((item) => Number.isFinite(item.geometry.location.lat) && Number.isFinite(item.geometry.location.lng));
+  } catch {
+    return [];
+  }
 }
 
-export async function olaReverseGeocode(lat, lng) {
-  const data = await apiRequest(`/api/ola-maps?action=reverse&lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`);
-  const first = Array.isArray(data?.results) ? data.results[0] : null;
-  const formattedAddress = String(first?.formatted_address || data?.formattedAddress || '').trim();
-  const name = String(first?.name || '').trim();
-  const comps = Array.isArray(first?.address_components) ? first.address_components : [];
-  let pincode = '';
-  let city = '';
-  let area = '';
-  for (const c of comps) {
-    const types = Array.isArray(c?.types) ? c.types : [];
-    if (!pincode && types.includes('postal_code')) pincode = c.long_name || c.short_name || '';
-    if (!city && (types.includes('locality') || types.includes('administrative_area_level_2'))) city = c.long_name || '';
-    if (!area && (types.includes('sublocality') || types.includes('sublocality_level_1') || types.includes('neighborhood'))) area = c.long_name || '';
+export async function olaReverseGeocode(lat, lng, { signal = undefined } = {}) {
+  const numLat = Number(lat);
+  const numLng = Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng)) {
+    return {
+      formattedAddress: 'Ramanagara',
+      flatNo: 'Pinned Doorstep',
+      area: 'Ramanagara',
+      city: 'Ramanagara',
+      pincode: '',
+      name: '',
+      lat: RESTAURANT_ANCHOR.lat,
+      lng: RESTAURANT_ANCHOR.lng,
+      source: 'fallback'
+    };
   }
+
+  // 1. Primary: Secure Serverless Ola Maps Proxy
+  try {
+    const res = await fetch(
+      `/api/ola-maps?action=reverse&lat=${encodeURIComponent(numLat)}&lng=${encodeURIComponent(numLng)}`,
+      {
+        headers: { Accept: 'application/json' },
+        signal: signal || ((typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(6000) : undefined)
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.status === 'ok' && Array.isArray(data.results) && data.results.length > 0) {
+        const first = data.results[0];
+        const comps = Array.isArray(first?.address_components) ? first.address_components : [];
+        let locality = '';
+        let district = '';
+        let sublocality = '';
+        let neighborhood = '';
+        let postalCode = '';
+        let streetAddress = '';
+
+        for (const c of comps) {
+          const types = Array.isArray(c?.types) ? c.types : [];
+          if (types.includes('postal_code')) postalCode = c.long_name || c.short_name || postalCode;
+          else if (types.includes('neighborhood')) neighborhood = c.long_name || neighborhood;
+          else if (types.includes('sublocality') || types.includes('sublocality_level_1')) sublocality = c.long_name || sublocality;
+          else if (types.includes('locality')) locality = c.long_name || locality;
+          else if (types.includes('administrative_area_level_2')) district = c.long_name || district;
+          else if (types.includes('street_address') || types.includes('route')) streetAddress = c.long_name || streetAddress;
+        }
+
+        const premiseName = (first?.name && first.name !== locality && first.name !== district) ? String(first.name).trim() : '';
+        const areaParts = [...new Set([streetAddress, neighborhood, sublocality].filter(Boolean))];
+        const areaText = areaParts.length > 0 ? areaParts.join(', ') : (neighborhood || sublocality || premiseName || 'Ramanagara');
+        const cityText = locality || district || 'Ramanagara';
+        let formattedAddress = String(first?.formatted_address || [premiseName, areaText, cityText, postalCode].filter(Boolean).join(', ')).trim();
+        formattedAddress = formattedAddress.replace(/, India$/i, '').trim();
+
+        return {
+          ...data,
+          formattedAddress,
+          flatNo: premiseName || 'Pinned Doorstep',
+          name: premiseName,
+          area: areaText,
+          city: cityText,
+          pincode: postalCode,
+          lat: numLat,
+          lng: numLng,
+          source: 'ola'
+        };
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  // 2. Secondary: OpenStreetMap Nominatim high-precision fallback
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(numLat)}&lon=${encodeURIComponent(numLng)}&zoom=18&addressdetails=1`,
+      {
+        headers: { 'Accept-Language': 'en' },
+        signal: signal || ((typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(5500) : undefined)
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.address) {
+        const addr = data.address;
+        const houseNo = addr.house_number || addr.building || '';
+        const road = addr.road || addr.residential || addr.street || '';
+        const suburb = addr.suburb || addr.neighbourhood || addr.quarter || addr.subdistrict || '';
+        const city = addr.city || addr.town || addr.municipality || addr.village || addr.county || 'Ramanagara';
+        const pincode = addr.postcode || '';
+        const areaParts = [...new Set([houseNo, road, suburb].filter(Boolean))];
+        const areaText = areaParts.length > 0 ? areaParts.join(', ') : (suburb || road || 'Doorstep Area');
+        const formattedAddress = [areaText, city, pincode].filter(Boolean).join(', ');
+        return {
+          formattedAddress,
+          flatNo: houseNo ? `House #${houseNo}` : 'Pinned Doorstep',
+          name: road || suburb || '',
+          area: areaText,
+          city,
+          pincode,
+          lat: numLat,
+          lng: numLng,
+          source: 'nominatim'
+        };
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
+  // 3. Tertiary: BigDataCloud client reverse geocoding
+  try {
+    const res = await fetch(
+      `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(numLat)}&longitude=${encodeURIComponent(numLng)}&localityLanguage=en`,
+      { signal }
+    );
+    if (res.ok) {
+      const bdc = await res.json();
+      const locality = bdc?.locality || bdc?.principalSubdivision || '';
+      const city = bdc?.city || bdc?.locality || 'Ramanagara';
+      const pincode = bdc?.postcode || '';
+      const formattedAddress = [locality, city, pincode].filter(Boolean).join(', ');
+      if (formattedAddress) {
+        return {
+          formattedAddress,
+          flatNo: 'Pinned Doorstep',
+          name: locality,
+          area: locality || 'Doorstep Area',
+          city,
+          pincode,
+          lat: numLat,
+          lng: numLng,
+          source: 'bigdatacloud'
+        };
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+  }
+
   return {
-    ...data,
-    formattedAddress,
-    name,
-    pincode,
-    city: city || 'Ramanagara',
-    area: area || name || '',
-    lat: Number(lat),
-    lng: Number(lng)
+    formattedAddress: `Pinned Doorstep (${numLat.toFixed(5)}, ${numLng.toFixed(5)})`,
+    flatNo: 'Pinned Doorstep',
+    name: 'Ramanagara',
+    area: 'Ramanagara',
+    city: 'Ramanagara',
+    pincode: '',
+    lat: numLat,
+    lng: numLng,
+    source: 'fallback'
   };
 }
 
@@ -804,6 +1000,56 @@ function getAddressBucketKey(user, phone) {
   return digits || 'guest';
 }
 
+export function composeFullAddress({ houseNo = '', area = '', city = '', pincode = '', fullText = '' } = {}) {
+  const cleanHouse = String(houseNo || '').trim();
+  const effectiveHouse = cleanHouse && cleanHouse.toLowerCase() !== 'pinned doorstep' ? cleanHouse : '';
+  const cleanFull = String(fullText || '').trim();
+  if (cleanFull) {
+    if (effectiveHouse && !cleanFull.toLowerCase().startsWith(effectiveHouse.toLowerCase())) {
+      return `${effectiveHouse}, ${cleanFull}`.slice(0, 240);
+    }
+    return cleanFull.slice(0, 240);
+  }
+  const parts = [];
+  for (const part of [effectiveHouse, area, city, pincode]) {
+    const trimmed = String(part || '').trim();
+    if (!trimmed) continue;
+    if (!parts.some((existing) => existing.toLowerCase().includes(trimmed.toLowerCase()))) {
+      parts.push(trimmed);
+    }
+  }
+  return (parts.join(', ') || 'Ramanagara').slice(0, 240);
+}
+
+export function formatAddressTagLabel(tag) {
+  const raw = String(tag || 'Home').trim();
+  const lower = raw.toLowerCase();
+  if (lower === 'home') return 'House';
+  if (lower === 'work') return 'Office';
+  return raw || 'House';
+}
+
+export function formatShortAddressDisplay(addr) {
+  if (!addr || typeof addr !== 'object') return '';
+  const house = String(addr.houseNo || addr.street || addr.flatNo || '').trim();
+  const cleanHouse = house.toLowerCase() === 'pinned doorstep' ? '' : house;
+  const areaRaw = String(addr.area || addr.landmark || '').trim();
+  const isGenericArea = !areaRaw || areaRaw.toLowerCase() === 'doorstep area';
+
+  if (cleanHouse && areaRaw && !isGenericArea) {
+    if (cleanHouse.toLowerCase().includes(areaRaw.toLowerCase())) {
+      return cleanHouse;
+    }
+    if (areaRaw.toLowerCase().startsWith(cleanHouse.toLowerCase())) {
+      return areaRaw;
+    }
+    return `${cleanHouse}, ${areaRaw}`;
+  }
+  if (cleanHouse) return cleanHouse;
+  if (areaRaw && !isGenericArea) return areaRaw;
+  return String(addr.address || 'Saved Address').trim();
+}
+
 export function loadSavedAddresses(phone = 'guest', user = null) {
   if (typeof window === 'undefined') return [];
   const key = getAddressBucketKey(user, phone);
@@ -823,18 +1069,40 @@ export function saveCustomerAddress(phone = 'guest', addrObj, user = null) {
   const lat = Number(addrObj.lat);
   const lng = Number(addrObj.lng);
   const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
+  const anchorLat = Number.isFinite(Number(addrObj.storeLat)) ? Number(addrObj.storeLat) : RESTAURANT_ANCHOR.lat;
+  const anchorLng = Number.isFinite(Number(addrObj.storeLng)) ? Number(addrObj.storeLng) : RESTAURANT_ANCHOR.lng;
+  const tagVal = String(addrObj.tag || addrObj.label || 'Home').trim().slice(0, 30) || 'Home';
+  const houseNo = String(addrObj.houseNo || addrObj.street || addrObj.flatNo || '').trim().slice(0, 100);
+  const area = String(addrObj.area || addrObj.landmark || '').trim().slice(0, 160);
+  const city = String(addrObj.city || 'Ramanagara').trim().slice(0, 80);
+  const pincode = String(addrObj.pincode || '').trim().slice(0, 20);
+  const fullAddress = composeFullAddress({
+    houseNo,
+    area,
+    city,
+    pincode,
+    fullText: addrObj.address || addrObj.fullText || ''
+  });
+
   const clean = {
     id: addrObj.id || `addr-${Date.now()}`,
-    label: String(addrObj.label || addrObj.tag || 'Home').trim().slice(0, 30),
-    tag: String(addrObj.tag || addrObj.label || 'Home').trim().slice(0, 30),
-    houseNo: String(addrObj.houseNo || addrObj.flatNo || '').trim().slice(0, 80),
-    landmark: String(addrObj.landmark || addrObj.area || '').trim().slice(0, 100),
-    address: String(addrObj.address || '').trim().slice(0, 240),
+    label: tagVal,
+    tag: tagVal,
+    houseNo,
+    street: houseNo,
+    area,
+    landmark: area || fullAddress,
+    city,
+    pincode,
+    instructions: String(addrObj.instructions || '').trim().slice(0, 180),
+    address: fullAddress,
     name: String(addrObj.name || '').trim().slice(0, 80),
     phone: String(addrObj.phone || phone || '').replace(/\D/g, '').slice(-10),
     lat: hasCoords ? lat : null,
     lng: hasCoords ? lng : null,
-    distanceKm: hasCoords ? computeRoadDistanceKm(RESTAURANT_ANCHOR.lat, RESTAURANT_ANCHOR.lng, lat, lng) : null,
+    distanceKm: addrObj.distanceKm !== undefined && addrObj.distanceKm !== null && Number.isFinite(Number(addrObj.distanceKm))
+      ? Number(addrObj.distanceKm)
+      : (hasCoords ? computeRoadDistanceKm(anchorLat, anchorLng, lat, lng) : null),
     isDefault: Boolean(addrObj.isDefault),
     updatedAt: Date.now()
   };
@@ -850,15 +1118,29 @@ function normalizeDbAddressRow(row) {
   const lat = Number(row.lat);
   const lng = Number(row.lng);
   const hasCoords = Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0);
-  const flat = String(row.flat_no || '').trim();
-  const area = String(row.area || '').trim();
-  const full = [flat && flat !== 'Pinned Doorstep' ? flat : '', area].filter(Boolean).join(', ') || area || flat;
+  const flatRaw = String(row.flat_no || '').trim();
+  const houseNo = flatRaw === 'Pinned Doorstep' ? '' : flatRaw;
+  const areaRaw = String(row.area || '').trim();
+  const city = String(row.city || 'Ramanagara').trim();
+  const pincode = String(row.pincode || '').trim();
+  const areaClean = (houseNo && areaRaw.toLowerCase() === houseNo.toLowerCase()) ? city : areaRaw;
+  const full = composeFullAddress({
+    houseNo,
+    area: areaClean,
+    city,
+    pincode
+  });
   return {
     id: String(row.id),
     label: String(row.tag || 'Home'),
     tag: String(row.tag || 'Home'),
-    houseNo: flat === 'Pinned Doorstep' ? '' : flat,
-    landmark: area,
+    houseNo,
+    street: houseNo,
+    area: areaClean,
+    landmark: areaClean,
+    city,
+    pincode,
+    instructions: '',
     address: full,
     name: String(row.name || ''),
     phone: String(row.phone || ''),
@@ -895,9 +1177,18 @@ export async function loadCustomerAddresses({ user = null, phone = 'guest' } = {
       .order('is_default', { ascending: false })
       .order('created_at', { ascending: false });
     if (error || !Array.isArray(data)) return local;
+    const localById = new Map(local.map((l) => [l.id, l]));
     const remote = data.map(normalizeDbAddressRow).filter(Boolean);
     const byId = new Map();
-    for (const r of remote) byId.set(r.id, r);
+    for (const r of remote) {
+      const localMatch = localById.get(r.id);
+      byId.set(r.id, {
+        ...r,
+        instructions: localMatch?.instructions || r.instructions || '',
+        city: r.city || localMatch?.city || 'Ramanagara',
+        pincode: r.pincode || localMatch?.pincode || ''
+      });
+    }
     for (const l of local) {
       if (!byId.has(l.id)) byId.set(l.id, l);
     }
@@ -943,9 +1234,9 @@ export async function saveCustomerAddressRecord({ user = null, phone = 'guest', 
         phone: savedItem.phone || String(phone || '').replace(/\D/g, '').slice(-10) || '',
         tag: savedItem.label || savedItem.tag || 'Home',
         flat_no: (savedItem.houseNo || 'Pinned Doorstep').slice(0, 100),
-        area: (savedItem.address || savedItem.landmark || 'Ramanagara').slice(0, 240),
-        city: 'Ramanagara',
-        pincode: '',
+        area: (savedItem.area || savedItem.landmark || savedItem.address || 'Ramanagara').slice(0, 240),
+        city: (savedItem.city || 'Ramanagara').slice(0, 80),
+        pincode: (savedItem.pincode || '').slice(0, 20),
         lat: savedItem.lat ?? null,
         lng: savedItem.lng ?? null,
         distance_km: savedItem.distanceKm ?? null,

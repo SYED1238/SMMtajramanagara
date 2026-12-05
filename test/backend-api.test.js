@@ -14,6 +14,8 @@ import {
   computeDishAvailability,
   resolveStoreBranch,
   computeLoyaltyPoints,
+  composeFullAddress,
+  formatShortAddressDisplay,
 } from '../src/services/dataService.js';
 import { CATEGORIES, MENU_ITEMS, MENU_POLICIES } from '../src/data/tajData.js';
 
@@ -354,5 +356,39 @@ describe('SMM Taj Imperia Backend Security & Logic', () => {
     assert.equal(quote.items[1].portionLabel, 'Large');
     assert.equal(quote.items[2].price, 2200);
     assert.equal(quote.items[2].comboItems.length, 4);
+  });
+
+  it('composes and formats customer delivery addresses cleanly without duplicate segments', () => {
+    const composed = composeFullAddress({
+      houseNo: '#42, 2nd Cross',
+      area: 'Ijur',
+      city: 'Ramanagara',
+      pincode: '562159',
+      fullText: 'Ijur, Ramanagara, 562159',
+    });
+    assert.equal(composed, '#42, 2nd Cross, Ijur, Ramanagara, 562159');
+
+    const noDup = composeFullAddress({
+      houseNo: '#42, 2nd Cross',
+      fullText: '#42, 2nd Cross, Ijur, Ramanagara',
+    });
+    assert.equal(noDup, '#42, 2nd Cross, Ijur, Ramanagara');
+
+    const skippedPinned = composeFullAddress({
+      houseNo: 'Pinned Doorstep',
+      area: 'Old B.M. Road',
+      city: 'Ramanagara',
+      pincode: '562159',
+    });
+    assert.equal(skippedPinned, 'Old B.M. Road, Ramanagara, 562159');
+
+    assert.equal(
+      formatShortAddressDisplay({ houseNo: '#42, 2nd Cross', area: 'Ijur, Ramanagara' }),
+      '#42, 2nd Cross, Ijur, Ramanagara'
+    );
+    assert.equal(
+      formatShortAddressDisplay({ houseNo: 'Pinned Doorstep', area: 'Old B.M. Road' }),
+      'Old B.M. Road'
+    );
   });
 });

@@ -12,14 +12,6 @@ import {
   ArrowRight,
   Sparkles,
   AlertTriangle,
-  Navigation,
-  Phone,
-  User,
-  Wallet,
-  CreditCard,
-  Loader2,
-  Map as MapIcon,
-  BookmarkCheck,
 } from 'lucide-react';
 import {
   RESTAURANT_ANCHOR,
@@ -31,14 +23,12 @@ import {
   getCashfreeStatus,
   createCashfreeOrder,
   launchCashfreeCheckout,
-  olaAutocomplete,
-  olaReverseGeocode,
   saveTrackedOrderLookup,
   normalizeOrderFromDb,
   executeTurnstileToken,
 } from '../services/dataService';
-import { DeliveryMapPicker } from './DeliveryMapPicker';
 import { DishImage } from './DishImage';
+import { CheckoutModal } from './CheckoutModal';
 
 function sanitizePhone(val) {
   return String(val || '').replace(/\D/g, '').slice(-10);
@@ -56,6 +46,10 @@ export function CartPage({
   selectedAddress = null,
   onSaveAddress,
   onSelectAddress,
+  onOpenAddressModal,
+  onEditAddressModal,
+  resumeCheckoutNonce = 0,
+  onNotify,
   activeOrdersCount = 0,
   includeCutlery = true,
   onUpdatePhone,
@@ -108,18 +102,14 @@ export function CartPage({
     }
     return { lat: null, lng: null };
   });
-  const [addressQuery, setAddressQuery] = useState('');
-  const [addressSuggestions, setAddressSuggestions] = useState([]);
-  const [locatingGps, setLocatingGps] = useState(false);
-  const [showMapPicker, setShowMapPicker] = useState(false);
-  const [addressSavedJustNow, setAddressSavedJustNow] = useState(false);
 
   const [paymentMethod, setPaymentMethod] = useState('cod');
   const [cashfreeStatus, setCashfreeStatus] = useState({ configured: false, env: 'TEST' });
   const [codEligibility, setCodEligibility] = useState({ blocked: false, reason: null });
   const [checkoutError, setCheckoutError] = useState('');
   const [placingOrder, setPlacingOrder] = useState(false);
-  const [deliveryNote, setDeliveryNote] = useState('');
+  const [deliveryNote, setDeliveryNote] = useState(() => selectedAddress?.instructions || '');
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   const cleanPhone = sanitizePhone(phoneInput);
 
@@ -137,13 +127,43 @@ export function CartPage({
   }, [userPhone]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!deliveryAddress && selectedAddress?.address) {
-      setDeliveryAddress(selectedAddress.address);
-      if (Number.isFinite(Number(selectedAddress.lat)) && Number.isFinite(Number(selectedAddress.lng))) {
-        setDeliveryCoords({ lat: Number(selectedAddress.lat), lng: Number(selectedAddress.lng) });
+    if (!selectedAddress) {
+      if (savedAddresses.length === 0) {
+        setDeliveryAddress('');
+        setDeliveryCoords({ lat: null, lng: null });
       }
+      return;
     }
-  }, [selectedAddress]); // eslint-disable-line react-hooks/exhaustive-deps
+    setDeliveryAddress(selectedAddress.address || '');
+    if (
+      Number.isFinite(Number(selectedAddress.lat)) &&
+      Number.isFinite(Number(selectedAddress.lng)) &&
+      (Number(selectedAddress.lat) !== 0 || Number(selectedAddress.lng) !== 0)
+    ) {
+      setDeliveryCoords({ lat: Number(selectedAddress.lat), lng: Number(selectedAddress.lng) });
+    } else {
+      setDeliveryCoords({ lat: null, lng: null });
+    }
+    if (selectedAddress.name) {
+      setCustomerName(selectedAddress.name);
+    }
+    if (selectedAddress.phone) {
+      setPhoneInput(selectedAddress.phone);
+    }
+    if (selectedAddress.instructions) {
+      setDeliveryNote((prev) => prev || selectedAddress.instructions);
+    }
+  }, [
+    selectedAddress,
+    savedAddresses.length,
+  ]);
+
+  useEffect(() => {
+    if (resumeCheckoutNonce > 0 && cart.length > 0 && savedAddresses.length > 0) {
+      setCheckoutError('');
+      setCheckoutOpen(true);
+    }
+  }, [resumeCheckoutNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     getCashfreeStatus().then(setCashfreeStatus).catch(() => {});
@@ -240,83 +260,6 @@ export function CartPage({
   const mins = Math.floor(Math.max(0, rushRemainingSeconds) / 60);
   const secs = Math.max(0, rushRemainingSeconds) % 60;
 
-  // Fetch Ola Maps autocomplete suggestions
-  useEffect(() => {
-    const q = addressQuery.trim();
-    if (q.length < 3) {
-      setAddressSuggestions([]);
-      return undefined;
-    }
-    let active = true;
-    const t = setTimeout(async () => {
-      try {
-        const list = await olaAutocomplete(q);
-        if (active) setAddressSuggestions(list.slice(0, 5));
-      } catch {
-        if (active) setAddressSuggestions([]);
-      }
-    }, 300);
-    return () => {
-      active = false;
-      clearTimeout(t);
-    };
-  }, [addressQuery]);
-
-  const handlePinCoordsPicked = async ({ lat, lng }) => {
-    setDeliveryCoords({ lat, lng });
-    setCheckoutError('');
-    try {
-      const rev = await olaReverseGeocode(lat, lng);
-      if (rev?.formattedAddress) {
-        setDeliveryAddress(rev.formattedAddress);
-      }
-    } catch {}
-  };
-
-  const handleUseCurrentGps = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setCheckoutError('Location access is not supported in this browser.');
-      return;
-    }
-    setLocatingGps(true);
-    setCheckoutError('');
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        setDeliveryCoords({ lat, lng });
-        setShowMapPicker(true);
-        try {
-          const rev = await olaReverseGeocode(lat, lng);
-          if (rev?.formattedAddress) {
-            setDeliveryAddress(rev.formattedAddress);
-          }
-        } catch {}
-        setLocatingGps(false);
-      },
-      () => {
-        setLocatingGps(false);
-        setShowMapPicker(true);
-        setCheckoutError('Could not read GPS. Pick your address from search or tap the map.');
-      },
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  };
-
-  const handleSaveCurrentAddress = async () => {
-    if (!deliveryAddress.trim() || !hasDeliveryPin || !onSaveAddress) return;
-    await onSaveAddress({
-      label: 'Saved Pin',
-      address: deliveryAddress.trim(),
-      lat: deliveryCoords.lat,
-      lng: deliveryCoords.lng,
-      phone: cleanPhone,
-      name: customerName.trim(),
-    });
-    setAddressSavedJustNow(true);
-    setTimeout(() => setAddressSavedJustNow(false), 2000);
-  };
-
   const handleApplyPromo = (codeToTry) => {
     const clean = (codeToTry ?? promoCode).trim().toUpperCase();
     if (!clean || cart.length === 0) return;
@@ -393,6 +336,17 @@ export function CartPage({
     }
   };
 
+  const handleProceedToCheckout = () => {
+    if (isCheckoutBlocked || placingOrder) return;
+    setCheckoutError('');
+    if (savedAddresses.length === 0) {
+      onNotify?.('Pin your delivery location on the map to continue checkout');
+      onOpenAddressModal?.({ returnToCheckout: true, reopenOnCancel: false });
+      return;
+    }
+    setCheckoutOpen(true);
+  };
+
   const handlePlaceOrder = async () => {
     if (isCheckoutBlocked || placingOrder) return;
     setCheckoutError('');
@@ -407,13 +361,10 @@ export function CartPage({
       return;
     }
     const addrClean = deliveryAddress.trim();
-    if (addrClean.length < 5) {
-      setCheckoutError('Please enter or select your delivery address.');
-      return;
-    }
-    if (!hasDeliveryPin) {
-      setShowMapPicker(true);
-      setCheckoutError('Please tap GPS Pin, pick an address suggestion, or drop a pin on the map.');
+    if (addrClean.length < 5 || !hasDeliveryPin) {
+      setCheckoutError('Please pin your delivery address on the map before placing your order.');
+      setCheckoutOpen(false);
+      onOpenAddressModal?.({ returnToCheckout: true, reopenOnCancel: true });
       return;
     }
     if (isOutOfZone) {
@@ -434,12 +385,14 @@ export function CartPage({
       const quote = await runVerifiedCheckout();
 
       // Save customer's delivery address cleanly to backend/local storage
-      if (onSaveAddress) {
+      if (onSaveAddress && (!selectedAddress || selectedAddress.name !== nameClean || selectedAddress.phone !== cleanPhone)) {
         onSaveAddress({
+          ...selectedAddress,
           id: selectedAddress?.lat === deliveryCoords.lat && selectedAddress?.lng === deliveryCoords.lng
             ? selectedAddress.id
             : undefined,
-          label: selectedAddress?.label || 'Delivery Pin',
+          label: selectedAddress?.label || 'Home',
+          tag: selectedAddress?.tag || selectedAddress?.label || 'Home',
           address: addrClean,
           lat: deliveryCoords.lat,
           lng: deliveryCoords.lng,
@@ -556,6 +509,7 @@ export function CartPage({
         paymentStatus: normalizedOrder.paymentStatus,
         earnedPoints: Math.round(quote.numericTotal / 5),
       });
+      setCheckoutOpen(false);
       setOrderPlaced(true);
       onOrderCreated?.(normalizedOrder);
       onClearCart();
@@ -830,217 +784,8 @@ export function CartPage({
           )}
         </div>
 
-        {/* Right Column: Delivery Details + Map + Promo + Payment + Bill Summary */}
+        {/* Right Column: Offer Code + Bill Summary + Proceed to Checkout */}
         <div className="space-y-3.5 lg:col-span-5">
-          <div className="taj-surface rounded-[22px] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-[var(--taj-coral)]" />
-                <span className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">
-                  Delivery &amp; Contact Details
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setShowMapPicker((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full taj-pill text-[10.5px] font-bold text-[var(--taj-ink)] cursor-pointer"
-                >
-                  <MapIcon className="w-3 h-3 text-[var(--taj-coral)]" />
-                  <span>{showMapPicker ? 'Hide Map' : 'Map Pin'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleUseCurrentGps}
-                  disabled={locatingGps}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full taj-pill text-[10.5px] font-bold text-[var(--taj-pine)] cursor-pointer disabled:opacity-60"
-                >
-                  <Navigation className="w-3 h-3" />
-                  <span>{locatingGps ? 'Locating...' : 'GPS Pin'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div className="relative">
-                <User className="w-3.5 h-3.5 text-[var(--taj-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Your Full Name"
-                  className="w-full pl-8 pr-3 py-2 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[12px] font-semibold text-[var(--taj-ink)] focus:outline-none focus:border-[var(--taj-pine)]"
-                />
-              </div>
-              <div className="relative">
-                <Phone className="w-3.5 h-3.5 text-[var(--taj-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="tel"
-                  inputMode="numeric"
-                  value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="10-digit Mobile"
-                  className="w-full pl-8 pr-3 py-2 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[12px] font-semibold text-[var(--taj-ink)] focus:outline-none focus:border-[var(--taj-pine)]"
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5 relative">
-              <input
-                type="text"
-                value={deliveryAddress}
-                onChange={(e) => {
-                  setDeliveryAddress(e.target.value);
-                  setAddressQuery(e.target.value);
-                }}
-                placeholder="Search street, area or landmark in Ramanagara..."
-                className="w-full px-3.5 py-2 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[12px] font-semibold text-[var(--taj-ink)] focus:outline-none focus:border-[var(--taj-pine)]"
-              />
-              {addressSuggestions.length > 0 && (
-                <div className="rounded-2xl bg-[var(--taj-surface)] border border-[var(--taj-border)] shadow-lg overflow-hidden divide-y divide-[var(--taj-border)]">
-                  {addressSuggestions.map((sug, idx) => (
-                    <button
-                      key={sug.place_id || idx}
-                      type="button"
-                      onClick={() => {
-                        setDeliveryAddress(sug.description || deliveryAddress);
-                        setAddressQuery('');
-                        setAddressSuggestions([]);
-                        const lat = Number(sug.geometry?.location?.lat);
-                        const lng = Number(sug.geometry?.location?.lng);
-                        if (Number.isFinite(lat) && Number.isFinite(lng)) {
-                          setDeliveryCoords({ lat, lng });
-                          setShowMapPicker(true);
-                        }
-                      }}
-                      className="w-full px-3 py-2 text-left text-[11px] font-semibold text-[var(--taj-ink)] hover:bg-[var(--taj-surface-soft)] cursor-pointer"
-                    >
-                      {sug.description}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {savedAddresses.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-0.5">
-                  {savedAddresses.slice(0, 4).map((saved) => (
-                    <button
-                      key={saved.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectAddress?.(saved);
-                        setDeliveryAddress(saved.address);
-                        if (Number.isFinite(saved.lat) && Number.isFinite(saved.lng)) {
-                          setDeliveryCoords({ lat: saved.lat, lng: saved.lng });
-                        }
-                      }}
-                      className={`px-2.5 py-1 rounded-full text-[10px] font-bold cursor-pointer truncate max-w-[190px] border ${
-                        selectedAddress?.id === saved.id
-                          ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)] text-[var(--taj-ink)]'
-                          : 'taj-pill text-[var(--taj-ink-muted)] hover:text-[var(--taj-ink)]'
-                      }`}
-                    >
-                      📍 {saved.label ? `${saved.label}: ` : ''}{saved.address}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {showMapPicker && (
-                <div className="pt-1">
-                  <DeliveryMapPicker
-                    storeLat={storeLat}
-                    storeLng={storeLng}
-                    radiusKm={maxRadiusKm}
-                    lat={deliveryCoords.lat}
-                    lng={deliveryCoords.lng}
-                    onPickCoords={handlePinCoordsPicked}
-                  />
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                {hasDeliveryPin ? (
-                  <p className={`text-[10.5px] font-bold ${isOutOfZone ? 'text-[#DC2626]' : 'text-[#15803D]'}`}>
-                    {isOutOfZone
-                      ? `⚠️ ${roadDistanceKm} km away — outside ${maxRadiusKm} km delivery zone`
-                      : `✓ ${roadDistanceKm} km from SMM Taj Kitchen • Deliverable`}
-                  </p>
-                ) : (
-                  <p className="text-[10.5px] font-semibold text-[var(--taj-ink-muted)]">
-                    Drop a pin via GPS, Search, or Map to verify distance
-                  </p>
-                )}
-
-                {hasDeliveryPin && deliveryAddress.trim().length >= 5 && onSaveAddress && (
-                  <button
-                    type="button"
-                    onClick={handleSaveCurrentAddress}
-                    className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[var(--taj-pine)] hover:underline cursor-pointer shrink-0"
-                  >
-                    <BookmarkCheck className="w-3 h-3" />
-                    <span>{addressSavedJustNow ? 'Saved!' : 'Save Pin'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <input
-              type="text"
-              value={deliveryNote}
-              onChange={(e) => setDeliveryNote(e.target.value)}
-              placeholder="Optional cooking or doorstep delivery note..."
-              className="w-full px-3.5 py-2 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[11.5px] text-[var(--taj-ink)] focus:outline-none focus:border-[var(--taj-pine)]"
-            />
-
-            <div className="pt-1 space-y-1.5">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)]">
-                Payment Method
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('cod')}
-                  disabled={codEligibility.blocked}
-                  className={`px-3 py-2 rounded-2xl border text-left transition cursor-pointer ${
-                    paymentMethod === 'cod' && !codEligibility.blocked
-                      ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)]'
-                      : 'bg-[var(--taj-bg)] border-[var(--taj-border)]'
-                  } disabled:opacity-50`}
-                >
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-extrabold text-[var(--taj-ink)]">
-                    <Wallet className="w-3.5 h-3.5 text-[var(--taj-pine)]" />
-                    <span>Cash / UPI on Delivery</span>
-                  </div>
-                  <p className="text-[9.5px] text-[var(--taj-ink-muted)] mt-0.5">
-                    {codEligibility.blocked ? 'Blocked for number' : 'Pay at doorstep'}
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('cashfree')}
-                  disabled={!cashfreeStatus.configured}
-                  className={`px-3 py-2 rounded-2xl border text-left transition ${
-                    cashfreeStatus.configured ? 'cursor-pointer' : 'opacity-65 cursor-not-allowed'
-                  } ${
-                    paymentMethod === 'cashfree'
-                      ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)]'
-                      : 'bg-[var(--taj-bg)] border-[var(--taj-border)]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-extrabold text-[var(--taj-ink)]">
-                    <CreditCard className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
-                    <span>Online UPI / Card</span>
-                  </div>
-                  <p className="text-[9.5px] text-[var(--taj-ink-muted)] mt-0.5">
-                    {cashfreeStatus.configured ? 'Cashfree Instant' : 'Activating soon'}
-                  </p>
-                </button>
-              </div>
-            </div>
-          </div>
-
           <div className="taj-surface rounded-[22px] p-4 space-y-3">
             <div className="flex items-center gap-2">
               <Tag className="w-4 h-4 text-[var(--taj-coral)]" />
@@ -1060,7 +805,7 @@ export function CartPage({
               <button
                 type="button"
                 onClick={() => handleApplyPromo()}
-                className="px-4 py-2 rounded-full bg-[var(--taj-pine)] text-white text-[11.5px] font-bold cursor-pointer"
+                className="px-4 py-2 rounded-full bg-[var(--taj-pine)] text-[var(--taj-cta-text)] text-[11.5px] font-bold cursor-pointer"
               >
                 Apply
               </button>
@@ -1116,12 +861,6 @@ export function CartPage({
               </div>
             </div>
 
-            {checkoutError && (
-              <div className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] p-3 text-[11.5px] font-semibold text-[#B91C1C]">
-                {checkoutError}
-              </div>
-            )}
-
             {isActiveOrdersLimitReached && (
               <div className="rounded-2xl bg-[#FFFBEB] border border-[#F59E0B]/35 p-3 flex items-center justify-between gap-2 text-[#92400E]">
                 <p className="text-[11px] font-bold">
@@ -1161,39 +900,66 @@ export function CartPage({
 
             <button
               type="button"
-              onClick={handlePlaceOrder}
-              disabled={isCheckoutBlocked || isOutOfZone || placingOrder}
-              className={`w-full py-3.5 rounded-full text-[13px] font-extrabold flex items-center justify-center gap-2 transition shadow-md ${
-                isCheckoutBlocked || isOutOfZone || placingOrder
+              onClick={handleProceedToCheckout}
+              disabled={isCheckoutBlocked || placingOrder}
+              className={`w-full py-3.5 rounded-full text-[13.5px] font-extrabold flex items-center justify-center gap-2 transition shadow-md ${
+                isCheckoutBlocked || placingOrder
                   ? 'bg-[#CBD5E1] text-[#475569] cursor-not-allowed'
-                  : 'bg-[var(--taj-pine)] hover:bg-[var(--taj-pine-hover)] text-white cursor-pointer active:scale-98'
+                  : 'bg-[var(--taj-pine)] hover:bg-[var(--taj-pine-hover)] text-[var(--taj-cta-text)] cursor-pointer active:scale-98'
               }`}
             >
-              {placingOrder ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Confirming Order...</span>
-                </>
-              ) : (
-                <>
-                  <span>
-                    {statusMode === 'rush'
-                      ? `⏸️ Rush Paused (${mins}m ${String(secs).padStart(2, '0')}s left)`
-                      : statusMode === 'closed'
-                      ? `🌙 Reopens at ${openTime}`
-                      : isOutOfZone
-                      ? `Outside ${maxRadiusKm} km Delivery Zone`
-                      : hasUnavailableCartItems
-                      ? 'Remove Unavailable Items'
-                      : `Place Order • ₹${displayTotal.toFixed(0)}`}
-                  </span>
-                  {!isCheckoutBlocked && !isOutOfZone && <ArrowRight className="w-4 h-4" />}
-                </>
-              )}
+              <span>
+                {statusMode === 'rush'
+                  ? `⏸️ Rush Paused (${mins}m ${String(secs).padStart(2, '0')}s left)`
+                  : statusMode === 'closed'
+                  ? `🌙 Reopens at ${openTime}`
+                  : hasUnavailableCartItems
+                  ? 'Remove Unavailable Items'
+                  : `Proceed to Checkout • ₹${displayTotal.toFixed(0)}`}
+              </span>
+              {!isCheckoutBlocked && <ArrowRight className="w-4 h-4" />}
             </button>
           </div>
         </div>
       </div>
+
+      <CheckoutModal
+        open={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        savedAddresses={savedAddresses}
+        selectedAddress={selectedAddress}
+        onSelectAddress={(addr) => {
+          onSelectAddress?.(addr);
+          setCheckoutError('');
+        }}
+        onOpenAddressModal={() => {
+          setCheckoutOpen(false);
+          onOpenAddressModal?.({ returnToCheckout: true, reopenOnCancel: true });
+        }}
+        onEditAddressModal={(addr) => {
+          setCheckoutOpen(false);
+          onEditAddressModal?.(addr, { returnToCheckout: true, reopenOnCancel: true });
+        }}
+        hasDeliveryPin={hasDeliveryPin}
+        roadDistanceKm={roadDistanceKm}
+        maxRadiusKm={maxRadiusKm}
+        isOutOfZone={isOutOfZone}
+        customerName={customerName}
+        onChangeCustomerName={setCustomerName}
+        phoneInput={phoneInput}
+        onChangePhoneInput={setPhoneInput}
+        deliveryNote={deliveryNote}
+        onChangeDeliveryNote={setDeliveryNote}
+        paymentMethod={paymentMethod}
+        onSelectPaymentMethod={setPaymentMethod}
+        cashfreeStatus={cashfreeStatus}
+        codEligibility={codEligibility}
+        displayTotal={displayTotal}
+        checkoutError={checkoutError}
+        placingOrder={placingOrder}
+        isCheckoutBlocked={isCheckoutBlocked}
+        onPlaceOrder={handlePlaceOrder}
+      />
     </div>
   );
 }

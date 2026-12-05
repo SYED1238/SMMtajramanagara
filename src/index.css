@@ -16,6 +16,7 @@
     --taj-border: rgba(52, 19, 32, 0.09);
     --taj-nav-glass: rgba(255, 253, 250, 0.88);
     --taj-shadow: 0 12px 30px rgba(34, 11, 20, 0.08);
+    --taj-cta-text: #FFFFFF;
   }
 
   [data-theme='sage'] {
@@ -31,6 +32,7 @@
     --taj-border: rgba(17, 42, 37, 0.1);
     --taj-nav-glass: rgba(255, 255, 255, 0.9);
     --taj-shadow: 0 12px 28px rgba(17, 42, 37, 0.08);
+    --taj-cta-text: #FFFFFF;
   }
 
   [data-theme='plum'] {
@@ -48,6 +50,7 @@
     --taj-border: rgba(255, 255, 255, 0.1);
     --taj-nav-glass: rgba(35, 16, 24, 0.9);
     --taj-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
+    --taj-cta-text: #210A13;
   }
 
   html,
@@ -135,4 +138,59 @@
 
 .animate-sheet-up {
   animation: sheetUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes smmPinBounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes smmPinPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scale(0.65);
+    opacity: 0.2;
+  }
+}
+
+.smm-pin-wrap {
+  background: transparent;
+  border: none;
+}
+
+.smm-pin-bounce {
+  animation: smmPinBounce 1.7s ease-in-out infinite;
+}
+
+.smm-pin-pulse {
+  animation: smmPinPulse 1.7s ease-in-out infinite;
+}
+
+.smm-addr-map-viewport .leaflet-top.leaflet-left {
+  top: 76px;
+  left: 14px;
+}
+
+.smm-addr-map-viewport .leaflet-control-zoom {
+  border: 1px solid rgba(52, 19, 32, 0.12) !important;
+  border-radius: 14px !important;
+  overflow: hidden !important;
+  box-shadow: 0 8px 20px rgba(34, 11, 20, 0.14) !important;
+}
+
+.smm-addr-map-viewport .leaflet-control-zoom a {
+  width: 34px !important;
+  height: 34px !important;
+  line-height: 34px !important;
+  color: #1c1a19 !important;
+  font-weight: 800 !important;
 }

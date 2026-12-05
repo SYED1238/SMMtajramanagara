@@ -33,6 +33,8 @@ export function TopBar({
   cartTotal,
   selectedBranch,
   selectedAddress,
+  savedAddressesCount = 0,
+  onOpenAddressModal,
   searchQuery,
   onSearchChange,
   isLoggedIn,
@@ -159,11 +161,12 @@ export function TopBar({
                   type="button"
                   onClick={() => {
                     setShowBranchMenu(false);
-                    onChangeTab('cart');
+                    if (onOpenAddressModal) onOpenAddressModal();
+                    else onChangeTab('cart');
                   }}
-                  className="w-full py-1.5 rounded-full bg-[var(--taj-pine)] text-white text-[11px] font-bold cursor-pointer"
+                  className="w-full py-1.5 rounded-full bg-[var(--taj-pine)] text-[var(--taj-cta-text)] text-[11px] font-bold cursor-pointer"
                 >
-                  Change Delivery Pin in Cart
+                  {selectedAddress ? 'Pin or Add New Address' : 'Pin Delivery Address'}
                 </button>
               </div>
             )}
@@ -332,6 +335,18 @@ export function TopBar({
                 >
                   <Settings className="w-4 h-4 text-[var(--taj-coral)]" />
                   <span>Profile &amp; All Settings</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowUserDropdown(false);
+                    if (onOpenAddressModal) onOpenAddressModal();
+                    else onChangeTab('profile');
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-xl text-[12px] font-bold text-[var(--taj-ink)] hover:bg-[var(--taj-surface-soft)] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <MapPin className="w-4 h-4 text-[var(--taj-coral)]" />
+                  <span>Saved Addresses ({savedAddressesCount})</span>
                 </button>
                 <button
                   type="button"

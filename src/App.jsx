@@ -16,6 +16,7 @@ import {
   saveCustomerAddressRecord,
   deleteCustomerAddressRecord,
   setDefaultCustomerAddressRecord,
+  formatAddressTagLabel,
 } from './services/dataService';
 import {
   subscribeTableRealtime,
@@ -40,6 +41,7 @@ import { CategoryExplorerModal } from './components/CategoryExplorerModal';
 import { TrackOrderModal } from './components/TrackOrderModal';
 import { MyOrdersModal } from './components/MyOrdersModal';
 import { AvatarPickerModal } from './components/AvatarPickerModal';
+import { AddressPickerModal } from './components/AddressPickerModal';
 
 const DEFAULT_SETTINGS = {
   orderAlerts: true,
@@ -186,6 +188,10 @@ export default function App({ onNavigatePath }) {
   const [trackModalOpen, setTrackModalOpen] = useState(false);
   const [myOrdersModalOpen, setMyOrdersModalOpen] = useState(false);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  const [addressModalOpen, setAddressModalOpen] = useState(false);
+  const [editingAddress, setEditingAddress] = useState(null);
+  const [resumeCheckoutNonce, setResumeCheckoutNonce] = useState(0);
+  const pendingCheckoutRef = useRef({ returnToCheckout: false, reopenOnCancel: false });
 
   const mainRef = useRef(null);
 
@@ -704,15 +710,72 @@ export default function App({ onNavigatePath }) {
     });
   };
 
+  const handleOpenAddAddress = useCallback((opts = {}) => {
+    pendingCheckoutRef.current = {
+      returnToCheckout: Boolean(opts?.returnToCheckout),
+      reopenOnCancel: Boolean(opts?.reopenOnCancel),
+    };
+    setEditingAddress(null);
+    setAddressModalOpen(true);
+  }, []);
+
+  const handleOpenEditAddress = useCallback((addr, opts = {}) => {
+    pendingCheckoutRef.current = {
+      returnToCheckout: Boolean(opts?.returnToCheckout),
+      reopenOnCancel: Boolean(opts?.reopenOnCancel),
+    };
+    setEditingAddress(addr || null);
+    setAddressModalOpen(true);
+  }, []);
+
+  const handleCloseAddressModal = useCallback(() => {
+    const shouldReopen = pendingCheckoutRef.current.reopenOnCancel;
+    pendingCheckoutRef.current = { returnToCheckout: false, reopenOnCancel: false };
+    setAddressModalOpen(false);
+    setEditingAddress(null);
+    if (shouldReopen) {
+      setResumeCheckoutNonce((n) => n + 1);
+    }
+  }, []);
+
   const handleSaveAddress = async (addrObj) => {
+    const cleanAddrPhone = String(addrObj?.phone || '').replace(/\D/g, '').slice(-10);
+    const effectivePhone = userPhone || cleanAddrPhone || 'guest';
     const next = await saveCustomerAddressRecord({
       user: authUser,
-      phone: userPhone || addrObj.phone || 'guest',
-      addrObj,
+      phone: effectivePhone,
+      addrObj: {
+        ...addrObj,
+        storeLat: selectedBranch.lat,
+        storeLng: selectedBranch.lng,
+      },
     });
     setSavedAddresses(next);
     if (next[0]?.id) setSelectedAddressId(next[0].id);
-    showToast(`Saved address "${addrObj.label || 'Delivery Pin'}"`);
+
+    if ((!userPhone || !/^[6-9]\d{9}$/.test(userPhone)) && /^[6-9]\d{9}$/.test(cleanAddrPhone)) {
+      setUserPhone(cleanAddrPhone);
+      try { localStorage.setItem('smm-taj-customer-phone', cleanAddrPhone); } catch {}
+      if (authUser) {
+        updateCustomerMetadata({ phone: cleanAddrPhone });
+      }
+    }
+    const cleanAddrName = String(addrObj?.name || '').trim();
+    if ((!userName || userName === 'Guest') && cleanAddrName.length >= 2) {
+      setUserName(cleanAddrName);
+      try { localStorage.setItem('smm-taj-customer-name', cleanAddrName); } catch {}
+      if (authUser) {
+        updateCustomerMetadata({ full_name: cleanAddrName });
+      }
+    }
+
+    const shouldResumeCheckout = pendingCheckoutRef.current.returnToCheckout;
+    pendingCheckoutRef.current = { returnToCheckout: false, reopenOnCancel: false };
+    if (shouldResumeCheckout) {
+      setResumeCheckoutNonce((n) => n + 1);
+    }
+
+    showToast(`Saved "${formatAddressTagLabel(addrObj.label || addrObj.tag || 'Home')}" address`);
     return next;
   };
 
@@ -875,6 +938,8 @@ export default function App({ onNavigatePath }) {
         cartTotal={cartTotal}
         selectedBranch={selectedBranch}
         selectedAddress={selectedAddress}
+        savedAddressesCount={savedAddresses.length}
+        onOpenAddressModal={handleOpenAddAddress}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onSelectItemById={handleSelectItemById}
@@ -1007,6 +1072,10 @@ export default function App({ onNavigatePath }) {
             selectedAddress={selectedAddress}
             onSaveAddress={handleSaveAddress}
             onSelectAddress={(addr) => setSelectedAddressId(addr.id)}
+            onOpenAddressModal={handleOpenAddAddress}
+            onEditAddressModal={handleOpenEditAddress}
+            resumeCheckoutNonce={resumeCheckoutNonce}
+            onNotify={showToast}
             activeOrdersCount={orders.filter((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status)).length}
             includeCutlery={settings.includeCutlery}
             onUpdateCustomerName={handleUpdateCustomerName}
@@ -1068,9 +1137,11 @@ export default function App({ onNavigatePath }) {
             selectedAddress={selectedAddress}
             onSelectAddress={(addr) => {
               setSelectedAddressId(addr.id);
-              showToast(`Active address: ${addr.label || addr.address}`);
+              showToast(`Active address: ${formatAddressTagLabel(addr.label || addr.tag) || addr.address}`);
             }}
             onSaveAddress={handleSaveAddress}
+            onOpenAddressModal={handleOpenAddAddress}
+            onEditAddressModal={handleOpenEditAddress}
             onDeleteAddress={handleDeleteAddress}
             onSetDefaultAddress={handleSetDefaultAddress}
             settings={settings}
@@ -1179,6 +1250,20 @@ export default function App({ onNavigatePath }) {
         currentGender={avatarGender}
         onSelectAvatar={handleSelectAvatar}
         onClose={() => setAvatarPickerOpen(false)}
+      />
+
+      <AddressPickerModal
+        open={addressModalOpen}
+        initialAddress={editingAddress}
+        storeLat={selectedBranch.lat}
+        storeLng={selectedBranch.lng}
+        radiusKm={selectedBranch.deliveryRadiusKm}
+        defaultName={userName}
+        defaultPhone={userPhone}
+        hasExistingAddresses={savedAddresses.length > 0}
+        onSave={handleSaveAddress}
+        onClose={handleCloseAddressModal}
+        onNotify={showToast}
       />
     </AppShell>
   );

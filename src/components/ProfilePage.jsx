@@ -24,10 +24,12 @@ import {
   Radio,
   RefreshCw,
   Trash2,
-  Navigation,
   Edit3,
+  Home,
+  Briefcase,
+  Check,
 } from 'lucide-react';
-import { olaAutocomplete, olaReverseGeocode } from '../services/dataService';
+import { formatAddressTagLabel, formatShortAddressDisplay } from '../services/dataService';
 import { DishImage } from './DishImage';
 
 function SettingToggleRow({ label, sub, enabled, onToggle }) {
@@ -79,7 +81,8 @@ export function ProfilePage({
   savedAddresses = [],
   selectedAddress = null,
   onSelectAddress,
-  onSaveAddress,
+  onOpenAddressModal,
+  onEditAddressModal,
   onDeleteAddress,
   onSetDefaultAddress,
   settings,
@@ -97,12 +100,6 @@ export function ProfilePage({
   const [draftName, setDraftName] = useState(() => (userName && userName !== 'Guest' ? userName : ''));
   const [draftPhone, setDraftPhone] = useState(() => userPhone || '');
 
-  const [newLabelText, setNewLabelText] = useState('Home');
-  const [newAddressText, setNewAddressText] = useState('');
-  const [newCoords, setNewCoords] = useState(null);
-  const [addrSuggestions, setAddrSuggestions] = useState([]);
-  const [locatingGps, setLocatingGps] = useState(false);
-
   const toggleSection = (key) => setOpenSection((prev) => (prev === key ? null : key));
 
   const favoriteItems = items.filter((i) => favorites.includes(i.id));
@@ -116,27 +113,6 @@ export function ProfilePage({
     setDraftPhone(userPhone || '');
   }, [userPhone]);
 
-  useEffect(() => {
-    const q = newAddressText.trim();
-    if (q.length < 3 || openSection !== 'address') {
-      setAddrSuggestions([]);
-      return undefined;
-    }
-    let active = true;
-    const t = setTimeout(async () => {
-      try {
-        const list = await olaAutocomplete(q);
-        if (active) setAddrSuggestions(list.slice(0, 4));
-      } catch {
-        if (active) setAddrSuggestions([]);
-      }
-    }, 300);
-    return () => {
-      active = false;
-      clearTimeout(t);
-    };
-  }, [newAddressText, openSection]);
-
   const handleSaveContact = (e) => {
     e.preventDefault();
     if (draftName.trim().length >= 2) {
@@ -147,43 +123,6 @@ export function ProfilePage({
       onUpdatePhone?.(digits);
     }
     setEditingContact(false);
-  };
-
-  const handleGpsForAddress = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
-    setLocatingGps(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6));
-        const lng = Number(pos.coords.longitude.toFixed(6));
-        setNewCoords({ lat, lng });
-        try {
-          const rev = await olaReverseGeocode(lat, lng);
-          if (rev?.formattedAddress) {
-            setNewAddressText(rev.formattedAddress);
-          }
-        } catch {}
-        setLocatingGps(false);
-      },
-      () => setLocatingGps(false),
-      { enableHighAccuracy: true, timeout: 8000 }
-    );
-  };
-
-  const handleSaveNewAddress = async (e) => {
-    e.preventDefault();
-    if (!newAddressText.trim() || !onSaveAddress) return;
-    await onSaveAddress({
-      label: newLabelText.trim() || 'Home',
-      address: newAddressText.trim(),
-      lat: newCoords?.lat ?? null,
-      lng: newCoords?.lng ?? null,
-      phone: userPhone,
-      name: userName !== 'Guest' ? userName : '',
-    });
-    setNewAddressText('');
-    setNewCoords(null);
-    setAddrSuggestions([]);
   };
 
   const kitchenPhoneRaw = String(selectedBranch?.phone || storeSettings?.restaurantPhone || '+91 78297 42661').trim();
@@ -536,7 +475,11 @@ export function ProfilePage({
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)] truncate">
                       {selectedAddress?.address
-                        ? `Active: ${selectedAddress.label ? `${selectedAddress.label} — ` : ''}${selectedAddress.address}`
+                        ? `Active: ${
+                            selectedAddress.label || selectedAddress.tag
+                              ? `${formatAddressTagLabel(selectedAddress.label || selectedAddress.tag)} — `
+                              : ''
+                          }${selectedAddress.address}`
                         : `Kitchen: ${selectedBranch?.label}`}
                     </p>
                   </div>
@@ -548,133 +491,159 @@ export function ProfilePage({
                 </button>
 
                 {openSection === 'address' && (
-                  <div className="px-3.5 pb-3.5 pt-2 bg-[var(--taj-bg)]/60 space-y-2.5 animate-pop-in">
+                  <div className="px-3.5 pb-3.5 pt-2.5 bg-[var(--taj-bg)]/60 space-y-2.5 animate-pop-in">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)]">
+                        Your Saved Addresses
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenAddressModal?.()}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-[var(--taj-pine)] text-[var(--taj-cta-text)] text-[10.5px] font-extrabold shadow-xs cursor-pointer hover:opacity-95 transition"
+                      >
+                        <Plus className="w-3 h-3 stroke-[2.6]" />
+                        <span>Add New</span>
+                      </button>
+                    </div>
+
                     {savedAddresses.length === 0 ? (
-                      <p className="text-[11px] text-[var(--taj-ink-muted)]">
-                        No saved delivery addresses yet. Add your address below with GPS or Ola Maps search.
-                      </p>
+                      <div className="rounded-2xl bg-[var(--taj-surface)] border border-dashed border-[var(--taj-border)] p-4 text-center space-y-2">
+                        <div className="w-10 h-10 rounded-full bg-[var(--taj-coral-soft)] text-[var(--taj-coral)] mx-auto flex items-center justify-center">
+                          <MapPin className="w-5 h-5" />
+                        </div>
+                        <p className="text-[12px] font-extrabold text-[var(--taj-ink)]">
+                          No delivery addresses saved yet
+                        </p>
+                        <p className="text-[10.5px] text-[var(--taj-ink-muted)] leading-relaxed">
+                          Pin your doorstep on the interactive map for accurate delivery distance &amp; one-tap checkout.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => onOpenAddressModal?.()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--taj-pine)] text-[var(--taj-cta-text)] text-[11px] font-extrabold cursor-pointer shadow-sm"
+                        >
+                          <MapPin className="w-3.5 h-3.5" />
+                          <span>Pin Address on Map</span>
+                        </button>
+                      </div>
                     ) : (
-                      <div className="space-y-1.5">
+                      <div className="space-y-2">
                         {savedAddresses.map((loc) => {
                           const active = loc.id === selectedAddress?.id;
+                          const rawTag = String(loc.tag || loc.label || 'Home');
+                          const TagIcon =
+                            rawTag === 'Work' ? Briefcase : rawTag === 'Other' ? MapPin : Home;
+                          const tagDisplay = formatAddressTagLabel(rawTag);
+                          const displayAddr = formatShortAddressDisplay(loc) || loc.address;
+
                           return (
                             <div
                               key={loc.id}
-                              className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 border ${
+                              className={`w-full p-3 rounded-2xl border space-y-2 transition ${
                                 active
-                                  ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)]'
+                                  ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)] shadow-xs'
                                   : 'bg-[var(--taj-surface)] border-[var(--taj-border)]'
                               }`}
                             >
-                              <button
-                                type="button"
-                                onClick={() => onSelectAddress?.(loc)}
-                                className="flex-1 min-w-0 text-left cursor-pointer"
-                              >
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-[11px] font-extrabold text-[var(--taj-ink)]">
-                                    {loc.label || 'Saved'}
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[10.5px] font-extrabold text-[var(--taj-ink)]">
+                                    <TagIcon className="w-3 h-3 text-[var(--taj-coral)]" />
+                                    <span>{tagDisplay}</span>
                                   </span>
                                   {loc.isDefault && (
-                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--taj-pine)] text-white">
+                                    <span className="text-[9.5px] font-extrabold px-2 py-0.5 rounded-full bg-[var(--taj-pine)] text-[var(--taj-cta-text)]">
                                       Default
                                     </span>
                                   )}
-                                  {loc.distanceKm !== null && loc.distanceKm !== undefined && (
-                                    <span className="text-[9.5px] text-[var(--taj-ink-muted)]">
-                                      • {loc.distanceKm} km
+                                  {active && (
+                                    <span className="inline-flex items-center gap-0.5 text-[9.5px] font-extrabold px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#15803D] border border-[#A7F3D0]">
+                                      <Check className="w-2.5 h-2.5 stroke-[2.8]" />
+                                      <span>Active</span>
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-[10.5px] text-[var(--taj-ink-muted)] truncate mt-0.5">
-                                  {loc.address}
+                                {loc.distanceKm !== null && loc.distanceKm !== undefined && (
+                                  <span className="text-[10px] font-extrabold text-[var(--taj-ink-muted)] shrink-0">
+                                    📍 {loc.distanceKm} km
+                                  </span>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => onSelectAddress?.(loc)}
+                                className="w-full text-left cursor-pointer space-y-0.5"
+                              >
+                                {(loc.name || loc.phone) && (
+                                  <p className="text-[11.5px] font-extrabold text-[var(--taj-ink)]">
+                                    {loc.name || 'Customer'}
+                                    {loc.phone ? ` • +91 ${loc.phone}` : ''}
+                                  </p>
+                                )}
+                                <p
+                                  className="text-[11px] text-[var(--taj-ink-muted)] leading-snug"
+                                  title={loc.address}
+                                >
+                                  {displayAddr}
                                 </p>
+                                {loc.instructions && (
+                                  <p className="text-[10px] font-semibold text-[var(--taj-coral)] truncate">
+                                    Note: {loc.instructions}
+                                  </p>
+                                )}
                               </button>
-                              <div className="flex items-center gap-1 shrink-0">
-                                {!loc.isDefault && onSetDefaultAddress && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onSetDefaultAddress(loc.id)}
-                                    className="px-2 py-1 rounded-full taj-pill text-[9.5px] font-bold text-[var(--taj-pine)] cursor-pointer"
-                                  >
-                                    Set Default
-                                  </button>
-                                )}
-                                {onDeleteAddress && (
-                                  <button
-                                    type="button"
-                                    aria-label="Delete address"
-                                    onClick={() => onDeleteAddress(loc.id)}
-                                    className="p-1 text-[var(--taj-ink-muted)] hover:text-[#DC2626] cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
+
+                              <div className="pt-1.5 border-t border-[var(--taj-border)] flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {!active && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSelectAddress?.(loc)}
+                                      className="px-2.5 py-1 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[10px] font-extrabold text-[var(--taj-ink)] hover:border-[var(--taj-pine)] cursor-pointer"
+                                    >
+                                      Use for Order
+                                    </button>
+                                  )}
+                                  {!loc.isDefault && onSetDefaultAddress && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onSetDefaultAddress(loc.id)}
+                                      className="px-2.5 py-1 rounded-full taj-pill text-[10px] font-bold text-[var(--taj-pine)] cursor-pointer"
+                                    >
+                                      Set Default
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {onEditAddressModal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onEditAddressModal(loc)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[10px] font-bold text-[var(--taj-ink)] hover:border-[var(--taj-coral)] cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3 h-3 text-[var(--taj-coral)]" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+                                  {onDeleteAddress && (
+                                    <button
+                                      type="button"
+                                      aria-label="Delete address"
+                                      onClick={() => onDeleteAddress(loc.id)}
+                                      className="p-1.5 rounded-full text-[var(--taj-ink-muted)] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           );
                         })}
                       </div>
                     )}
-
-                    <form onSubmit={handleSaveNewAddress} className="pt-1 space-y-2">
-                      <div className="flex gap-1.5">
-                        <input
-                          type="text"
-                          value={newLabelText}
-                          onChange={(e) => setNewLabelText(e.target.value)}
-                          placeholder="Label (Home)"
-                          className="w-24 px-2.5 py-2 rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[11px] font-semibold focus:outline-none"
-                        />
-                        <input
-                          type="text"
-                          value={newAddressText}
-                          onChange={(e) => setNewAddressText(e.target.value)}
-                          placeholder="Search street or landmark..."
-                          className="flex-1 px-3 py-2 rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[11.5px] focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleGpsForAddress}
-                          disabled={locatingGps}
-                          title="Use GPS Location"
-                          className="px-2.5 py-2 rounded-xl taj-pill text-[11px] font-bold text-[var(--taj-pine)] cursor-pointer shrink-0 flex items-center gap-1"
-                        >
-                          <Navigation className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      {addrSuggestions.length > 0 && (
-                        <div className="rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] divide-y divide-[var(--taj-border)] overflow-hidden">
-                          {addrSuggestions.map((sug, i) => (
-                            <button
-                              key={sug.place_id || i}
-                              type="button"
-                              onClick={() => {
-                                setNewAddressText(sug.description || '');
-                                const lat = Number(sug.geometry?.location?.lat);
-                                const lng = Number(sug.geometry?.location?.lng);
-                                if (Number.isFinite(lat) && Number.isFinite(lng)) {
-                                  setNewCoords({ lat, lng });
-                                }
-                                setAddrSuggestions([]);
-                              }}
-                              className="w-full px-3 py-1.5 text-left text-[11px] font-semibold hover:bg-[var(--taj-surface-soft)] cursor-pointer"
-                            >
-                              {sug.description}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={!newAddressText.trim()}
-                        className="w-full py-2 rounded-xl bg-[var(--taj-pine)] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        Save Address
-                      </button>
-                    </form>
                   </div>
                 )}
               </div>
