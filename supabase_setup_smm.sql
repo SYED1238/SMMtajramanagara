@@ -1012,179 +1012,712 @@ INSERT INTO public.store_settings (id, settings)
 VALUES (
   'restaurant_config',
   '{
-    "restaurantName": "SMM Taj Imperia",
-    "branch": "SMM Taj Imperia • Ramanagara",
-    "address": "#20/4283, Old BM Road, Opp. Railway Station, Ramanagara, Karnataka 562159",
-    "phone": "+91 78297 42661",
-    "supportEmail": "support@smmtajimperia.foodbliz.in",
-    "storeLat": 12.7214574,
-    "storeLng": 77.2829333,
-    "storeOpen": true,
-    "openTime": "11:00 AM",
-    "closeTime": "11:30 PM",
-    "isRushPaused": false,
-    "pauseUntil": 0,
-    "pauseReason": "",
-    "freeDeliveryEnabled": true,
-    "freeDeliveryThreshold": 349,
-    "deliveryFeeStandard": 35,
-    "deliveryRadiusKm": 7,
-    "minOrderValue": 0,
-    "offerActive": true,
-    "offerCode": "TAJ15",
-    "offerPromoCode": "TAJ15",
-    "offerMinOrder": 299,
-    "offerDiscountType": "percent",
-    "offerDiscountPercent": 15,
-    "offerFreeDelivery": false,
-    "freeDeliveryPromoCode": "FREETAJ",
-    "freeDeliveryPromoMinOrder": 349,
-    "unlockedDealsEnabled": false,
-    "unlockedDealsMinOrder": 299,
-    "unlockedDealsDiscountPct": 15,
-    "kitchenPrepMinMins": 15,
-    "kitchenPrepMaxMins": 20,
-    "returnStockEveryDay": false,
-    "cashfreeEnabled": false
-  }'::jsonb
+  "restaurantName": "SMM Taj Imperia",
+  "restaurantType": "Multi-Cuisine Restaurant",
+  "branch": "SMM Taj Imperia • Multi-Cuisine Restaurant",
+  "address": "Opposite Railway Station, Old B.M. Road, Ramanagara - 562159",
+  "restaurantAddress": "Opposite Railway Station, Old B.M. Road, Ramanagara - 562159",
+  "phone": "+91 78297 42661",
+  "supportEmail": "support@smmtajimperia.foodbliz.in",
+  "storeLat": 12.7214574,
+  "storeLng": 77.2829333,
+  "storeOpen": true,
+  "openTime": "11:00 AM",
+  "closeTime": "11:30 PM",
+  "isRushPaused": false,
+  "pauseUntil": 0,
+  "pauseReason": "",
+  "freeDeliveryEnabled": true,
+  "freeDeliveryThreshold": 349,
+  "deliveryFeeStandard": 35,
+  "deliveryRadiusKm": 7,
+  "minOrderValue": 0,
+  "offerActive": true,
+  "offerCode": "TAJ15",
+  "offerPromoCode": "TAJ15",
+  "offerMinOrder": 299,
+  "offerDiscountType": "percent",
+  "offerDiscountPercent": 15,
+  "offerFreeDelivery": false,
+  "freeDeliveryPromoCode": "FREETAJ",
+  "freeDeliveryPromoMinOrder": 349,
+  "unlockedDealsEnabled": false,
+  "unlockedDealsMinOrder": 299,
+  "unlockedDealsDiscountPct": 15,
+  "kitchenPrepMinMins": 15,
+  "kitchenPrepMaxMins": 20,
+  "returnStockEveryDay": false,
+  "cashfreeEnabled": false,
+  "menuPolicies": [
+    "Prices are not inclusive of taxes.",
+    "All items are subject to availability of commodities.",
+    "Preparation time: 15–20 minutes.",
+    "Outside eatables are not allowed.",
+    "Liquor and cigarettes are strictly prohibited.",
+    "Rights of admission reserved.",
+    "Management is not responsible for loss of personal belongings.",
+    "Once ordered, orders cannot be cancelled.",
+    "Parcel extra charges apply.",
+    "GST extra as applicable.",
+    "T&C apply.",
+    "Free delivery within 3 km.",
+    "Delivery charges apply where applicable.",
+    "Catering service available."
+  ]
+}'::jsonb
 )
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.categories (id, name, emoji, slug, subtitle, image, tint, sort_order)
 VALUES
-  ('royal-bowls', 'Royal Bowls', '👑', 'royal-bowls', 'Balanced saffron & grain chef bowls', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/hero-taj.jpg', '#F4EAE6', 1),
-  ('fresh-harvest', 'Fresh Bowls', '🥗', 'fresh-harvest', 'Crisp garden greens & warm proteins', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/bowl-harvest.jpg', '#E8F1EC', 2),
-  ('charcoal-grill', 'Grills', '🔥', 'charcoal-grill', 'Live charcoal skewers & platters', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/grill-platter.jpg', '#F8EDE4', 3),
-  ('dum-biryani', 'Dum Biryani', '🍚', 'dum-biryani', 'Slow-steamed aged basmati pots', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/nizami-biryani.jpg', '#F5ECE2', 4),
-  ('artisan-wraps', 'Wraps & Naan', '🌯', 'artisan-wraps', 'Tandoor melts & folded flatbreads', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/wrap-melt.jpg', '#F4EDE9', 5),
-  ('desserts', 'Desserts', '🍮', 'desserts', 'Saffron tres leches & rose sweets', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/dessert-saffron.jpg', '#FAEEEA', 6),
-  ('coolers', 'Coolers', '🥤', 'coolers', 'Craft shikanji & cardamom lassi', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/cooler-drinks.jpg', '#EAF3EE', 7)
+  ('bbq-tandoori', 'BBQ & Tandoori Items', '🔥', 'bbq-tandoori', 'Charcoal grills, tandoori & kababs', '', '#F8EDE4', 1),
+  ('mandi', 'Mandi', '🍛', 'mandi', 'Complimentary 500 ml cold drink', '', '#F5ECE2', 2),
+  ('chinese-dry', 'Chinese Dry Items', '🍗', 'chinese-dry', 'Crispy dry starters & lollipops', '', '#FBECE9', 3),
+  ('mutton-starters', 'Mutton Starters', '🥩', 'mutton-starters', 'Rich dry-roasted mutton specials', '', '#F4EAE6', 4),
+  ('indian-bread', 'Indian Bread', '🫓', 'indian-bread', 'Fresh tandoori naan, roti & kulcha', '', '#F8EFE3', 5),
+  ('chicken-gravy', 'Chicken Gravy', '🍲', 'chicken-gravy', 'Signature & classic chicken curries', '', '#F5EAE7', 6),
+  ('biryani-rice', 'Biryani / Rice', '🍚', 'biryani-rice', 'Dum biryanis & aromatic rice dishes', '', '#F4EDE9', 7),
+  ('mutton-gravy', 'Mutton Gravy', '🍖', 'mutton-gravy', 'Slow-cooked mutton gravies', '', '#F5EBF2', 8),
+  ('chicken-rolls', 'Chicken Rolls', '🌯', 'chicken-rolls', 'Freshly wrapped rolls', '', '#FBF4EC', 9),
+  ('vegetarian-items', 'Vegetarian Items', '🥗', 'vegetarian-items', 'Paneer & dal favorites', '', '#E8F1EC', 10),
+  ('seafood-seasonal', 'Seafood (Seasonal)', '🦐', 'seafood-seasonal', 'Seasonal fish & prawns specials', '', '#EAF2F6', 11),
+  ('egg-items', 'Egg Items', '🥚', 'egg-items', 'Egg curries, dry starters & omelette', '', '#FDF5EC', 12),
+  ('chinese-rice-noodles', 'Chinese Rice / Noodles', '🍜', 'chinese-rice-noodles', 'Wok-tossed fried rice specials', '', '#EFF5EF', 13),
+  ('desserts', 'Desserts', '🍮', 'desserts', 'Signature sweets & rich custard', '', '#FAEEEA', 14),
+  ('tandoor-non-veg-platter', 'Tandoor Non-Veg Platter', '🍱', 'tandoor-non-veg-platter', 'Grand sharing platter combo', '', '#F6E8E4', 15)
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.dishes (
-  id, name, category, category_name, short_desc, description, price, time, calories, carbs, protein, fats,
-  badge, diet, rating, tint, image, portions, spice_levels, ingredients, instructions, in_stock, sort_order
+  id, name, category, category_name, short_desc, description, price, time,
+  badge, diet, rating, tint, image, portions, spice_levels, ingredients, instructions,
+  is_combo, combo_items, in_stock, sort_order
 )
 VALUES
   (
-    'taj-royal-shahi-bowl', 'Taj Royal Shahi Bowl', 'royal-bowls', 'Royal Bowls',
-    'Saffron rice, charred tikka, avocado & pomegranate glaze',
-    'Our flagship signature bowl combining aromatic Kashmiri saffron rice, smoky charcoal chicken tikka, creamy sliced avocado, ruby pomegranate seeds, and roasted herb dressing.',
-    349, '18 Min', '485 Kcal', '52g Carbs', '38g Protein', '16g Fats',
-    'Signature', 'Non-Veg', '4.9', '#F5EAE7', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/hero-taj.jpg',
-    '[{"id":"regular","label":"Regular Chef Bowl","delta":0},{"id":"royal","label":"Royal Double Protein","delta":110}]'::jsonb,
-    '["Mild Herb","Balanced Taj","Smoky Pepper"]'::jsonb,
-    '[{"id":"ing-saffron-rice","name":"Kashmiri Saffron Rice","defaultQty":1,"icon":"🍚","extraPrice":0},{"id":"ing-tikka","name":"Charcoal Chicken Tikka","defaultQty":1,"icon":"🍗","extraPrice":70},{"id":"ing-avocado","name":"Hass Avocado Slices","defaultQty":1,"icon":"🥑","extraPrice":55},{"id":"ing-pomegranate","name":"Ruby Pomegranate & Herbs","defaultQty":1,"icon":"🌿","extraPrice":30},{"id":"ing-garlic-drizzle","name":"Whipped Garlic Tahini","defaultQty":1,"icon":"🥣","extraPrice":35}]'::jsonb,
-    '["Slow-marinated chicken char-grilled over live fruitwood embers for 12 minutes.","Layered over warm saffron-infused basmati and finished with cold-pressed herb oil.","Packed in compostable heat-lock bowls with chilled dressing on the side."]'::jsonb,
-    true, 1
+    'tandoori-chicken', 'Tandoori Chicken', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 299, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[{"id":"half","label":"Half","delta":0},{"id":"full","label":"Full","delta":251}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 1
   ),
   (
-    'harvest-herb-paneer-bowl', 'Harvest Herb Paneer Bowl', 'fresh-harvest', 'Fresh Bowls',
-    'Charred malai paneer, quinoa, broccoli & mint tahini',
-    'Wholesome vegetarian powerhouse with flame-kissed paneer medallions, tri-color quinoa, blistered broccoli florets, pickled shallots, cucumber ribbons, and creamy mint tahini.',
-    289, '15 Min', '420 Kcal', '44g Carbs', '29g Protein', '14g Fats',
-    'Fresh Pick', 'Veg', '4.9', '#EAF2EE', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/bowl-harvest.jpg',
-    '[{"id":"regular","label":"Single Harvest Bowl","delta":0},{"id":"protein-plus","label":"Extra Paneer + Quinoa","delta":85}]'::jsonb,
-    '["Garden Mild","Zesty Herb","Cracked Chili"]'::jsonb,
-    '[{"id":"ing-paneer","name":"Charred Malai Paneer","defaultQty":1,"icon":"🧀","extraPrice":65},{"id":"ing-quinoa","name":"Herbed Tri-Color Quinoa","defaultQty":1,"icon":"🌾","extraPrice":0},{"id":"ing-broccoli","name":"Flame-Blistered Broccoli","defaultQty":1,"icon":"🥦","extraPrice":35},{"id":"ing-pickled-onion","name":"Sumac Pickled Shallots","defaultQty":1,"icon":"🧅","extraPrice":20},{"id":"ing-mint-tahini","name":"Fresh Mint Tahini Drizzle","defaultQty":1,"icon":"🌿","extraPrice":30}]'::jsonb,
-    '["Cottage cheese blocks pressed fresh daily and seared with cracked coriander.","Tossed lightly with lemon zest, baby greens, and micro-basil right before dispatch."]'::jsonb,
-    true, 2
+    'grill-chicken', 'Grill Chicken', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 299, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[{"id":"half","label":"Half","delta":0},{"id":"full","label":"Full","delta":251}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 2
   ),
   (
-    'charcoal-tikka-platter', 'Charcoal Tikka Platter', 'charcoal-grill', 'Grills',
-    'Smoked skewers, blistered tomatoes & saffron rice',
-    'Generous chef grill platter featuring two charcoal-glazed tikka skewers, blistered cherry tomatoes, charred lime, mint-coriander chutney, and fragrant jeera saffron rice.',
-    399, '22 Min', '560 Kcal', '48g Carbs', '44g Protein', '20g Fats',
-    'Chef''s Grill', 'Non-Veg', '4.8', '#F8EDE4', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/grill-platter.jpg',
-    '[{"id":"solo","label":"Solo Grill Plate","delta":0},{"id":"feast","label":"Double Skewer Feast","delta":150}]'::jsonb,
-    '["Classic Charcoal","Pepper Masala","Fiery Taj"]'::jsonb,
-    '[{"id":"ing-skewers","name":"Charcoal Tikka Skewers","defaultQty":2,"icon":"🍢","extraPrice":90},{"id":"ing-jeera-rice","name":"Saffron Jeera Rice","defaultQty":1,"icon":"🍚","extraPrice":0},{"id":"ing-chutney","name":"Stone-Ground Mint Chutney","defaultQty":1,"icon":"🥣","extraPrice":25},{"id":"ing-naan-bites","name":"Warm Butter Naan Strips","defaultQty":1,"icon":"🫓","extraPrice":45}]'::jsonb,
-    '["Marinated 8 hours in hung yogurt, roasted cumin, and cold-pressed mustard oil.","Finished over glowing charcoal embers for crisp edges and tender centers."]'::jsonb,
-    true, 3
+    'al-faham-chicken', 'Al-Faham Chicken', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 299, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[{"id":"half","label":"Half","delta":0},{"id":"full","label":"Full","delta":251}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 3
   ),
   (
-    'nizami-lamb-dum-biryani', 'Nizami Lamb Dum Biryani', 'dum-biryani', 'Dum Biryani',
-    'Slow-cooked lamb, saffron basmati & crispy shallots',
-    'Aged long-grain basmati layered with succulent slow-braised lamb, caramelized shallots, golden cashews, Kashmiri saffron milk, and house cucumber-mint raita.',
-    429, '20 Min', '640 Kcal', '64g Carbs', '39g Protein', '22g Fats',
-    'Bestseller', 'Non-Veg', '5.0', '#F4EAE2', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/nizami-biryani.jpg',
-    '[{"id":"handi","label":"Signature Clay Handi","delta":0},{"id":"family","label":"Royal Family Pot (Serves 2)","delta":290}]'::jsonb,
-    '["Nizami Mild","Traditional Taj","Pepper Spicy"]'::jsonb,
-    '[{"id":"ing-lamb","name":"Braised Lamb Cuts","defaultQty":1,"icon":"🍖","extraPrice":120},{"id":"ing-birista","name":"Crispy Caramelized Onions","defaultQty":1,"icon":"🧅","extraPrice":25},{"id":"ing-raita","name":"Cool Cucumber Mint Raita","defaultQty":1,"icon":"🥛","extraPrice":35},{"id":"ing-egg","name":"Spiced Roast Boiled Egg","defaultQty":0,"icon":"🥚","extraPrice":30}]'::jsonb,
-    '["Sealed in a heavy copper pot (dum) so meat juices infuse every saffron rice grain.","Served piping hot with chilled toasted-cumin raita and caramelized cashews."]'::jsonb,
-    true, 4
+    'bbq-chicken', 'BBQ Chicken', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 299, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[{"id":"half","label":"Half","delta":0},{"id":"full","label":"Full","delta":251}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 4
   ),
   (
-    'green-goddess-avocado-bowl', 'Emerald Avocado Crunch Bowl', 'fresh-harvest', 'Fresh Bowls',
-    'Crisp garden greens, edamame, sesame & citrus herb',
-    'Vibrant clean-eating bowl inspired by coastal kitchens: baby spinach, charred corn, smashed avocado, crunchy roasted chickpeas, and bright lemon-basil vinaigrette.',
-    269, '14 Min', '355 Kcal', '38g Carbs', '18g Protein', '15g Fats',
-    'Light & Crisp', 'Veg', '4.8', '#EBF3EE', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/bowl-harvest.jpg',
-    '[{"id":"regular","label":"Regular Fresh Bowl","delta":0},{"id":"with-chicken","label":"Add Herb Grilled Chicken","delta":85}]'::jsonb,
-    '["Citrus Herb","Cracked Pepper","Chili Lime"]'::jsonb,
-    '[{"id":"ing-avocado-2","name":"Fresh Sliced Avocado","defaultQty":1,"icon":"🥑","extraPrice":55},{"id":"ing-chickpeas","name":"Spiced Crispy Chickpeas","defaultQty":1,"icon":"🫘","extraPrice":30},{"id":"ing-greens","name":"Hydroponic Baby Greens","defaultQty":1,"icon":"🥬","extraPrice":0},{"id":"ing-feta","name":"Crumbled Herb Feta","defaultQty":1,"icon":"🧀","extraPrice":45}]'::jsonb,
-    '["Greens are triple-washed in chilled filtered water for maximum crispness.","Citrus basil emulsion packed separately so every bite stays crunchy."]'::jsonb,
-    true, 5
+    'afghani-chicken', 'Afghani Chicken', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 299, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[{"id":"half","label":"Half","delta":0},{"id":"full","label":"Full","delta":251}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 5
   ),
   (
-    'truffle-garlic-naan-melt', 'Truffle Garlic Naan Wrap', 'artisan-wraps', 'Wraps & Naan',
-    'Folded clay-oven naan, spiced pulled chicken & herb aioli',
-    'Pillowy blistered garlic naan folded around smoky pulled tikka, pickled cucumbers, crisp lettuce, and roasted garlic-truffle aioli.',
-    249, '14 Min', '430 Kcal', '46g Carbs', '28g Protein', '14g Fats',
-    'Quick Bite', 'Non-Veg', '4.8', '#F5EDE9', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/wrap-melt.jpg',
-    '[{"id":"single","label":"Single Folded Wrap","delta":0},{"id":"combo","label":"Wrap + Rose Cooler Combo","delta":95}]'::jsonb,
-    '["Garlic Mild","Classic Taj","Hot Harissa"]'::jsonb,
-    '[{"id":"ing-naan","name":"Blistered Butter Garlic Naan","defaultQty":1,"icon":"🫓","extraPrice":0},{"id":"ing-aioli","name":"Truffle Garlic Aioli","defaultQty":1,"icon":"🧄","extraPrice":35},{"id":"ing-slaw","name":"Crisp Pickled Cucumber Slaw","defaultQty":1,"icon":"🥒","extraPrice":20}]'::jsonb,
-    '["Hand-stretched dough baked to order inside our 450°C clay tandoor.","Wrapped in breathable parchment to preserve tandoor crust crispness."]'::jsonb,
-    true, 6
+    'kalmi-kabab-leg-1-pc', 'Kalmi Kabab (Leg 1 Pc)', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 90, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 6
   ),
   (
-    'smoked-malabar-bowl', 'Malabar Pepper Feast Bowl', 'royal-bowls', 'Royal Bowls',
-    'Cracked black pepper roast, coconut rice & curry leaf',
-    'Aromatic coastal fusion bowl pairing slow-roasted black pepper strips with toasted curry leaves, fragrant coconut-herb rice, and crispy shallots.',
-    339, '18 Min', '510 Kcal', '49g Carbs', '36g Protein', '18g Fats',
-    'Spicy Kick', 'Non-Veg', '4.9', '#F3EAE6', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/hero-taj.jpg',
-    '[{"id":"regular","label":"Regular Bowl","delta":0},{"id":"large","label":"Feast Bowl","delta":100}]'::jsonb,
-    '["Pepper Warm","Authentic Malabar","Extra Cracked Pepper"]'::jsonb,
-    '[{"id":"ing-pepper-roast","name":"Malabar Pepper Roast","defaultQty":1,"icon":"🌶️","extraPrice":75},{"id":"ing-coconut-rice","name":"Curry Leaf Rice","defaultQty":1,"icon":"🍚","extraPrice":0},{"id":"ing-appam-crisp","name":"Crispy Rice Lace Chips","defaultQty":1,"icon":"🍘","extraPrice":30}]'::jsonb,
-    '["Tellicherry peppercorns freshly dry-toasted and stone-crushed per batch.","Balanced with cooling toasted coconut flakes and fresh lime."]'::jsonb,
-    true, 7
+    'chicken-tikka', 'Chicken Tikka', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 280, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 7
   ),
   (
-    'charred-paneer-skewers', 'Zafrani Paneer Grill Plate', 'charcoal-grill', 'Grills',
-    'Saffron-yogurt glazed paneer skewers & herb couscous',
-    'Artisanal skewers of saffron-marinated cottage cheese, sweet bell peppers, and smoky onions served beside lemon-herb grain pilaf and mint glaze.',
-    309, '17 Min', '445 Kcal', '40g Carbs', '26g Protein', '18g Fats',
-    'Veg Grill', 'Veg', '4.8', '#F7EEE6', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/grill-platter.jpg',
-    '[{"id":"solo","label":"Solo Grill Plate","delta":0},{"id":"duo","label":"Sharing Platter","delta":130}]'::jsonb,
-    '["Saffron Mild","Tangy Chaat","Smoky Chili"]'::jsonb,
-    '[{"id":"ing-paneer-skewer","name":"Saffron Paneer Skewers","defaultQty":2,"icon":"🍢","extraPrice":80},{"id":"ing-mint-glaze","name":"Mint Yogurt Dip","defaultQty":1,"icon":"🥣","extraPrice":25},{"id":"ing-herb-pilaf","name":"Lemon Herb Pilaf","defaultQty":1,"icon":"🍚","extraPrice":0}]'::jsonb,
-    '["Basted lightly with saffron ghee while turning over gentle charcoal heat."]'::jsonb,
-    true, 8
+    'haryali-kabab', 'Haryali Kabab', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 280, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 8
   ),
   (
-    'saffron-pistachio-tres-leches', 'Saffron Pistachio Tres Leches', 'desserts', 'Desserts',
-    'Three-milk sponge steeped in Kashmiri saffron & rose',
-    'Feather-light sponge soaked in cardamom saffron cream, crowned with whipped mascarpone, crushed Iranian pistachios, and dried rose petals.',
-    219, '8 Min', '320 Kcal', '36g Carbs', '9g Protein', '14g Fats',
-    'Sweet Star', 'Veg', '5.0', '#FAEEEA', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/dessert-saffron.jpg',
-    '[{"id":"slice","label":"Individual Royal Tin","delta":0},{"id":"box-2","label":"Celebration Duo Box","delta":190}]'::jsonb,
-    '["Chilled Classic","Extra Saffron Milk"]'::jsonb,
-    '[{"id":"ing-pistachio","name":"Crushed Green Pistachios","defaultQty":1,"icon":"🥜","extraPrice":40},{"id":"ing-saffron-milk","name":"Extra Saffron Cream Pour","defaultQty":1,"icon":"🥛","extraPrice":35},{"id":"ing-rose","name":"Organic Rose Petals","defaultQty":1,"icon":"🌹","extraPrice":0}]'::jsonb,
-    '["Steeped overnight in chilled three-milk infusion for melt-in-mouth silkiness."]'::jsonb,
-    true, 9
+    'malai-tikka', 'Malai Tikka', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 280, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 9
   ),
   (
-    'rose-mint-shikanji', 'Sparkling Rose Mint Cooler', 'coolers', 'Coolers',
-    'Pressed lime, damask rose water, mint & crushed ice',
-    'Crisp, jewel-toned botanical cooler shaken with fresh lime juice, organic Kannauj rose syrup, muddled garden mint, and black salt sparkle.',
-    129, '5 Min', '85 Kcal', '20g Carbs', '1g Protein', '0g Fats',
-    'Refreshing', 'Veg', '4.9', '#EAF3EE', 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev/menu/cooler-drinks.jpg',
-    '[{"id":"glass","label":"Chilled 350ml Bottle","delta":0},{"id":"duo","label":"Couple Cooler Pack (2x)","delta":110}]'::jsonb,
-    '["Lightly Sweet","Classic Tangy","Zero Sugar Mint"]'::jsonb,
-    '[{"id":"ing-mint","name":"Garden Muddled Mint","defaultQty":1,"icon":"🌿","extraPrice":15},{"id":"ing-chia","name":"Soaked Basil Seeds (Sabja)","defaultQty":1,"icon":"🫧","extraPrice":20}]'::jsonb,
-    '["Prepared fresh upon dispatch in sealed leak-proof glass-feel bottles."]'::jsonb,
-    true, 10
+    'titar-fry-1-nos', 'Titar Fry (1 Nos)', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 170, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 10
+  ),
+  (
+    'titar-pepper-dry-2-nos', 'Titar Pepper Dry (2 Nos)', 'bbq-tandoori', 'BBQ & Tandoori Items',
+    '', '', 325, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F8EDE4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 11
+  ),
+  (
+    'grill-mandi', 'Grill Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 780, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[{"id":"regular","label":"Regular","delta":0},{"id":"large","label":"Large","delta":370}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 12
+  ),
+  (
+    'tandoori-mandi', 'Tandoori Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 780, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[{"id":"regular","label":"Regular","delta":0},{"id":"large","label":"Large","delta":370}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 13
+  ),
+  (
+    'al-faham-mandi', 'Al-Faham Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 780, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[{"id":"regular","label":"Regular","delta":0},{"id":"large","label":"Large","delta":370}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 14
+  ),
+  (
+    'chicken-mandi', 'Chicken Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 780, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[{"id":"regular","label":"Regular","delta":0},{"id":"large","label":"Large","delta":370}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 15
+  ),
+  (
+    'mutton-mandi', 'Mutton Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 1370, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[{"id":"regular","label":"Regular","delta":0},{"id":"large","label":"Large","delta":430}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 16
+  ),
+  (
+    'titar-mandi', 'Titar Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 1700, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 17
+  ),
+  (
+    'fish-mandi', 'Fish Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 1299, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 18
+  ),
+  (
+    'prawns-mandi', 'Prawns Mandi', 'mandi', 'Mandi',
+    'Complimentary 500 ml cold drink', 'Complimentary 500 ml cold drink.', 1399, '15–20 Min',
+    'Complimentary 500 ml Cold Drink', 'Non-Veg', '4.9', '#F5ECE2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 19
+  ),
+  (
+    'chicken-manchurian', 'Chicken Manchurian', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 350, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 20
+  ),
+  (
+    'chilli-chicken-dry', 'Chilli Chicken Dry', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 350, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 21
+  ),
+  (
+    'chicken-65', 'Chicken 65', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 350, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 22
+  ),
+  (
+    'chicken-pepper-dry', 'Chicken Pepper Dry', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 23
+  ),
+  (
+    'lemon-chicken', 'Lemon Chicken', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 24
+  ),
+  (
+    'dragon-chicken', 'Dragon Chicken', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 25
+  ),
+  (
+    'crispy-chicken', 'Crispy Chicken', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 26
+  ),
+  (
+    'chicken-lollipop', 'Chicken Lollipop', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 290, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 27
+  ),
+  (
+    'spl-golden-chicken-lollipop', 'Spl Golden Chicken Lollipop', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 340, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 28
+  ),
+  (
+    'wings-95', 'Wings 95', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 240, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 29
+  ),
+  (
+    'chicken-kabab', 'Chicken Kabab', 'chinese-dry', 'Chinese Dry Items',
+    '', '', 150, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBECE9', '',
+    '[{"id":"half","label":"Half","delta":0},{"id":"full","label":"Full","delta":140}]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 30
+  ),
+  (
+    'taj-imperia-spl-mutton-dry', 'Taj Imperia Spl Mutton Dry', 'mutton-starters', 'Mutton Starters',
+    '', '', 520, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EAE6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 31
+  ),
+  (
+    'pepper-mutton-dry-sukhi-phal', 'Pepper Mutton Dry (Sukhi Phal)', 'mutton-starters', 'Mutton Starters',
+    '', '', 490, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EAE6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 32
+  ),
+  (
+    'mutton-chilli', 'Mutton Chilli', 'mutton-starters', 'Mutton Starters',
+    '', '', 490, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EAE6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 33
+  ),
+  (
+    'plain-naan', 'Plain Naan', 'indian-bread', 'Indian Bread',
+    '', '', 40, '15–20 Min',
+    '', 'Veg', '4.9', '#F8EFE3', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 34
+  ),
+  (
+    'butter-naan', 'Butter Naan', 'indian-bread', 'Indian Bread',
+    '', '', 55, '15–20 Min',
+    '', 'Veg', '4.9', '#F8EFE3', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 35
+  ),
+  (
+    'tandoori-roti', 'Tandoori Roti', 'indian-bread', 'Indian Bread',
+    '', '', 35, '15–20 Min',
+    '', 'Veg', '4.9', '#F8EFE3', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 36
+  ),
+  (
+    'tandoori-butter-roti', 'Tandoori Butter Roti', 'indian-bread', 'Indian Bread',
+    '', '', 40, '15–20 Min',
+    '', 'Veg', '4.9', '#F8EFE3', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 37
+  ),
+  (
+    'kulcha', 'Kulcha', 'indian-bread', 'Indian Bread',
+    '', '', 55, '15–20 Min',
+    '', 'Veg', '4.9', '#F8EFE3', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 38
+  ),
+  (
+    'butter-kulcha', 'Butter Kulcha', 'indian-bread', 'Indian Bread',
+    '', '', 40, '15–20 Min',
+    '', 'Veg', '4.9', '#F8EFE3', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 39
+  ),
+  (
+    'taj-imperia-spl-chicken-gravy', 'Taj Imperia Spl Chicken Gravy', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 400, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 40
+  ),
+  (
+    'butter-chicken', 'Butter Chicken', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 41
+  ),
+  (
+    'chicken-kadai', 'Chicken Kadai', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 42
+  ),
+  (
+    'chicken-hyderabadi', 'Chicken Hyderabadi', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 43
+  ),
+  (
+    'chilly-chicken-semi-gravy', 'Chilly Chicken Semi Gravy', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 44
+  ),
+  (
+    'pepper-chicken-masala', 'Pepper Chicken Masala', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 45
+  ),
+  (
+    'zabardast-chicken-gravy', 'Zabardast Chicken Gravy', 'chicken-gravy', 'Chicken Gravy',
+    '', '', 360, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EAE7', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 46
+  ),
+  (
+    'chicken-biryani', 'Chicken Biryani', 'biryani-rice', 'Biryani / Rice',
+    '', '', 190, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 47
+  ),
+  (
+    'chicken-hydrabadi-biryani', 'Chicken Hydrabadi Biryani', 'biryani-rice', 'Biryani / Rice',
+    '', '', 320, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 48
+  ),
+  (
+    'mutton-biryani', 'Mutton Biryani', 'biryani-rice', 'Biryani / Rice',
+    '', '', 410, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 49
+  ),
+  (
+    'mutton-hydrabadi-biryani', 'Mutton Hydrabadi Biryani', 'biryani-rice', 'Biryani / Rice',
+    '', '', 410, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 50
+  ),
+  (
+    'jeera-rice', 'Jeera Rice', 'biryani-rice', 'Biryani / Rice',
+    '', '', 160, '15–20 Min',
+    '', 'Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 51
+  ),
+  (
+    'ghee-rice-gr', 'Ghee Rice - GR', 'biryani-rice', 'Biryani / Rice',
+    '', '', 90, '15–20 Min',
+    '', 'Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 52
+  ),
+  (
+    'biryani-rice-mr', 'Biryani Rice - MR', 'biryani-rice', 'Biryani / Rice',
+    '', '', 100, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 53
+  ),
+  (
+    'hydrabadi-biryani-rice-hmr', 'Hydrabadi Biryani Rice - HMR', 'biryani-rice', 'Biryani / Rice',
+    '', '', 150, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 54
+  ),
+  (
+    'ghee-rice-with-2-pc-kabab', 'Ghee Rice With 2 Pc Kabab', 'biryani-rice', 'Biryani / Rice',
+    '', '', 140, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F4EDE9', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 55
+  ),
+  (
+    'mutton-taj-imperia-spl', 'Mutton Taj Imperia Spl', 'mutton-gravy', 'Mutton Gravy',
+    '', '', 520, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EBF2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 56
+  ),
+  (
+    'mutton-gravy-kali-mirch-phaal', 'Mutton Gravy (Kali Mirch Phaal)', 'mutton-gravy', 'Mutton Gravy',
+    '', '', 490, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EBF2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 57
+  ),
+  (
+    'mutton-hyderabadi', 'Mutton Hyderabadi', 'mutton-gravy', 'Mutton Gravy',
+    '', '', 490, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EBF2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 58
+  ),
+  (
+    'mutton-kadai', 'Mutton Kadai', 'mutton-gravy', 'Mutton Gravy',
+    '', '', 490, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EBF2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 59
+  ),
+  (
+    'mutton-gravy-zabardast', 'Mutton Gravy Zabardast', 'mutton-gravy', 'Mutton Gravy',
+    '', '', 520, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#F5EBF2', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 60
+  ),
+  (
+    'shawarma-roll', 'Shawarma Roll', 'chicken-rolls', 'Chicken Rolls',
+    '', '', 100, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBF4EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 61
+  ),
+  (
+    'chicken-tikka-roll', 'Chicken Tikka Roll', 'chicken-rolls', 'Chicken Rolls',
+    '', '', 130, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FBF4EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 62
+  ),
+  (
+    'paneer-butter-masala', 'Paneer Butter Masala', 'vegetarian-items', 'Vegetarian Items',
+    '', '', 290, '15–20 Min',
+    '', 'Veg', '4.9', '#E8F1EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 63
+  ),
+  (
+    'paneer-manchurian', 'Paneer Manchurian', 'vegetarian-items', 'Vegetarian Items',
+    '', '', 290, '15–20 Min',
+    '', 'Veg', '4.9', '#E8F1EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 64
+  ),
+  (
+    'paneer-chilli', 'Paneer Chilli', 'vegetarian-items', 'Vegetarian Items',
+    '', '', 290, '15–20 Min',
+    '', 'Veg', '4.9', '#E8F1EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 65
+  ),
+  (
+    'paneer-65', 'Paneer 65', 'vegetarian-items', 'Vegetarian Items',
+    '', '', 290, '15–20 Min',
+    '', 'Veg', '4.9', '#E8F1EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 66
+  ),
+  (
+    'dal-tadka', 'Dal Tadka', 'vegetarian-items', 'Vegetarian Items',
+    '', '', 190, '15–20 Min',
+    '', 'Veg', '4.9', '#E8F1EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 67
+  ),
+  (
+    'dal-fry', 'Dal Fry', 'vegetarian-items', 'Vegetarian Items',
+    '', '', 180, '15–20 Min',
+    '', 'Veg', '4.9', '#E8F1EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 68
+  ),
+  (
+    'fish-manchurian', 'Fish Manchurian', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 360, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 69
+  ),
+  (
+    'fish-chilli', 'Fish Chilli', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 360, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 70
+  ),
+  (
+    'tandoori-fish-tikka', 'Tandoori Fish Tikka', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 410, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 71
+  ),
+  (
+    'afghani-fish-tikka', 'Afghani Fish Tikka', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 410, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 72
+  ),
+  (
+    'lahori-fish-tikka', 'Lahori Fish Tikka', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 410, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 73
+  ),
+  (
+    'prawns-pepper-dry', 'Prawns Pepper Dry', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 530, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 74
+  ),
+  (
+    'prawns-manchurian', 'Prawns Manchurian', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 530, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 75
+  ),
+  (
+    'prawns-chilli', 'Prawns Chilli', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 530, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 76
+  ),
+  (
+    'lemon-prawns', 'Lemon Prawns', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 530, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 77
+  ),
+  (
+    'prawns-65', 'Prawns 65', 'seafood-seasonal', 'Seafood (Seasonal)',
+    '', '', 530, '15–20 Min',
+    'Seasonal', 'Non-Veg', '4.9', '#EAF2F6', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 78
+  ),
+  (
+    'egg-masala', 'Egg Masala', 'egg-items', 'Egg Items',
+    '', '', 160, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FDF5EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 79
+  ),
+  (
+    'egg-pepper-dry', 'Egg Pepper Dry', 'egg-items', 'Egg Items',
+    '', '', 160, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FDF5EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 80
+  ),
+  (
+    'egg-65', 'Egg 65', 'egg-items', 'Egg Items',
+    '', '', 160, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FDF5EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 81
+  ),
+  (
+    'egg-chilli', 'Egg Chilli', 'egg-items', 'Egg Items',
+    '', '', 160, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FDF5EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 82
+  ),
+  (
+    'egg-omelette-double', 'Egg Omelette (Double)', 'egg-items', 'Egg Items',
+    '', '', 70, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#FDF5EC', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 83
+  ),
+  (
+    'veg-fried-rice', 'Veg Fried Rice', 'chinese-rice-noodles', 'Chinese Rice / Noodles',
+    '', '', 130, '15–20 Min',
+    '', 'Veg', '4.9', '#EFF5EF', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 84
+  ),
+  (
+    'paneer-fried-rice', 'Paneer Fried Rice', 'chinese-rice-noodles', 'Chinese Rice / Noodles',
+    '', '', 150, '15–20 Min',
+    '', 'Veg', '4.9', '#EFF5EF', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 85
+  ),
+  (
+    'chicken-fried-rice', 'Chicken Fried Rice', 'chinese-rice-noodles', 'Chinese Rice / Noodles',
+    '', '', 180, '15–20 Min',
+    '', 'Non-Veg', '4.9', '#EFF5EF', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 86
+  ),
+  (
+    'taj-imperia-rich-custard', 'Taj Imperia Rich Custard', 'desserts', 'Desserts',
+    '', '', 170, '15–20 Min',
+    '', 'Veg', '4.9', '#FAEEEA', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 87
+  ),
+  (
+    'daal-ka-meetha', 'Daal Ka Meetha', 'desserts', 'Desserts',
+    '', '', 80, '15–20 Min',
+    '', 'Veg', '4.9', '#FAEEEA', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    false, NULL, true, 88
+  ),
+  (
+    'tandoor-non-veg-platter', 'Tandoor Non Veg Platter', 'tandoor-non-veg-platter', 'Tandoor Non-Veg Platter',
+    'Combo platter: 4 tandoor & starter pairings', '1. Kalmi Kabab (Leg 4 Pc) + Lahori Fish Tikka
+2. Prawns 65 + Chicken Tandoori (Half)
+3. Mutton Chilli + Al-Faham Chicken (Half)
+4. Titar Pepper Dry', 2200, '15–20 Min',
+    'Combo Platter', 'Non-Veg', '4.9', '#F6E8E4', '',
+    '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+    true, '["Kalmi Kabab (Leg 4 Pc) + Lahori Fish Tikka","Prawns 65 + Chicken Tandoori (Half)","Mutton Chilli + Al-Faham Chicken (Half)","Titar Pepper Dry"]'::jsonb, true, 89
   )
 ON CONFLICT (id) DO NOTHING;
 

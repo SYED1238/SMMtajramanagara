@@ -55,6 +55,8 @@ export function sanitizeCashfreeReturnUrl(rawUrl, cleanOrderId, isProd = false) 
     const host = u.hostname.toLowerCase();
     const isAllowedHost = (
       host === 'smmtaj-ramanagara.foodbliz.in' ||
+      host === 'smmtaj-ramanagara.pages.dev' ||
+      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
       host === 'smm-taj.foodbliz01.workers.dev' ||
       host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
       host === 'localhost' ||

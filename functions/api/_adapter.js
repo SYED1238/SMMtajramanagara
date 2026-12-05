@@ -5,6 +5,7 @@
 
 export const ALLOWED_ORIGINS = [
   'https://smmtaj-ramanagara.foodbliz.in',
+  'https://smmtaj-ramanagara.pages.dev',
   'https://smm-taj.foodbliz01.workers.dev',
   'https://smmtaj-ramanagara.motionauralis.workers.dev',
   'http://localhost:5173',
@@ -24,6 +25,8 @@ export function isOriginAllowed(origin) {
     const host = url.hostname.toLowerCase();
     if (
       host === 'smmtaj-ramanagara.foodbliz.in' ||
+      host === 'smmtaj-ramanagara.pages.dev' ||
+      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
       host === 'smm-taj.foodbliz01.workers.dev' ||
       host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
       host === 'localhost' ||

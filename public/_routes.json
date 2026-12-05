@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "include": [
+    "/api/*",
+    "/menu/*",
+    "/poster",
+    "/rider-qr",
+    "/rider-apk"
+  ],
+  "exclude": []
+}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   MapPin,
   Bell,
@@ -17,15 +17,18 @@ import {
   ShieldCheck,
   Lock,
   Heart,
-  Check,
   Gift,
   SunMedium,
   Leaf,
   Moon,
   Radio,
   RefreshCw,
+  Trash2,
+  Navigation,
+  Edit3,
 } from 'lucide-react';
-import { MENU_ITEMS } from '../data/tajData';
+import { olaAutocomplete, olaReverseGeocode } from '../services/dataService';
+import { DishImage } from './DishImage';
 
 function SettingToggleRow({ label, sub, enabled, onToggle }) {
   return (
@@ -54,24 +57,31 @@ function SettingToggleRow({ label, sub, enabled, onToggle }) {
 }
 
 export function ProfilePage({
-  items = MENU_ITEMS,
+  items = [],
   isLoggedIn,
+  authUser = null,
   onSignIn,
   onSignOut,
   userName,
+  userPhone = '',
+  onUpdateCustomerName,
+  onUpdatePhone,
   activeAvatar,
   onOpenAvatarPicker,
-  orders,
-  favorites,
+  orders = [],
+  favorites = [],
   onToggleFavorite,
   onQuickAdd,
   onOpenOrdersModal,
   onOpenTrackModal,
   onOpenOffers,
-  branches,
   selectedBranch,
-  onSelectBranch,
-  onAddAddress,
+  savedAddresses = [],
+  selectedAddress = null,
+  onSelectAddress,
+  onSaveAddress,
+  onDeleteAddress,
+  onSetDefaultAddress,
   settings,
   onUpdateSettings,
   theme,
@@ -79,130 +89,110 @@ export function ProfilePage({
   statusMode,
   openTime = '11:00 AM',
   closeTime = '11:30 PM',
+  storeSettings = {},
   onRefreshStatus,
 }) {
   const [openSection, setOpenSection] = useState(null);
+  const [editingContact, setEditingContact] = useState(false);
+  const [draftName, setDraftName] = useState(() => (userName && userName !== 'Guest' ? userName : ''));
+  const [draftPhone, setDraftPhone] = useState(() => userPhone || '');
+
+  const [newLabelText, setNewLabelText] = useState('Home');
   const [newAddressText, setNewAddressText] = useState('');
-  const [newLabelText, setNewLabelText] = useState('Home • Personal');
+  const [newCoords, setNewCoords] = useState(null);
+  const [addrSuggestions, setAddrSuggestions] = useState([]);
+  const [locatingGps, setLocatingGps] = useState(false);
 
   const toggleSection = (key) => setOpenSection((prev) => (prev === key ? null : key));
 
   const favoriteItems = items.filter((i) => favorites.includes(i.id));
   const activeOrdersCount = orders.filter((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status)).length;
 
-  const handleSaveNewAddress = (e) => {
+  useEffect(() => {
+    setDraftName(userName && userName !== 'Guest' ? userName : '');
+  }, [userName]);
+
+  useEffect(() => {
+    setDraftPhone(userPhone || '');
+  }, [userPhone]);
+
+  useEffect(() => {
+    const q = newAddressText.trim();
+    if (q.length < 3 || openSection !== 'address') {
+      setAddrSuggestions([]);
+      return undefined;
+    }
+    let active = true;
+    const t = setTimeout(async () => {
+      try {
+        const list = await olaAutocomplete(q);
+        if (active) setAddrSuggestions(list.slice(0, 4));
+      } catch {
+        if (active) setAddrSuggestions([]);
+      }
+    }, 300);
+    return () => {
+      active = false;
+      clearTimeout(t);
+    };
+  }, [newAddressText, openSection]);
+
+  const handleSaveContact = (e) => {
     e.preventDefault();
-    if (!newAddressText.trim()) return;
-    onAddAddress(newAddressText.trim(), newLabelText.trim() || 'Saved Address');
-    setNewAddressText('');
+    if (draftName.trim().length >= 2) {
+      onUpdateCustomerName?.(draftName.trim());
+    }
+    const digits = draftPhone.replace(/\D/g, '').slice(-10);
+    if (digits.length === 10) {
+      onUpdatePhone?.(digits);
+    }
+    setEditingContact(false);
   };
 
-  // === GUEST VIEW ===
-  if (!isLoggedIn) {
-    return (
-      <div className="max-w-[920px] mx-auto w-full px-3.5 md:px-6 pb-6 md:py-6 space-y-4 animate-pop-in">
-        <h2 className="text-[20px] md:text-[24px] font-extrabold text-[var(--taj-ink)]">
-          Profile
-        </h2>
-
-        <div className="taj-profile-hero rounded-[24px] p-5 shadow-sm space-y-4">
-          <div className="flex items-center gap-3.5">
-            <button
-              type="button"
-              onClick={onOpenAvatarPicker}
-              className="w-[68px] h-[68px] rounded-full bg-[var(--taj-surface)] border-[3px] border-white shadow-md flex items-center justify-center text-[32px] shrink-0 cursor-pointer hover:scale-105 transition"
-              title="Choose your character avatar"
-            >
-              {activeAvatar?.emoji || '🍽️'}
-            </button>
-            <div>
-              <h3 className="text-[18px] font-extrabold text-[var(--taj-ink)] leading-tight">
-                Welcome to SMM Taj Imperia 👋
-              </h3>
-              <p className="text-[12.5px] font-semibold text-[var(--taj-ink-muted)]">
-                Good food, good mood
-              </p>
-              <p className="text-[11px] text-[var(--taj-ink-muted)] mt-1">
-                Sign in to track live kitchen orders, manage addresses, and save your favorite bowls.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={onSignIn}
-            className="w-full py-3 px-4 rounded-2xl bg-[var(--taj-surface)] hover:opacity-95 border border-[var(--taj-border)] shadow-sm flex items-center justify-center gap-2.5 text-[13px] font-extrabold text-[var(--taj-ink)] transition cursor-pointer"
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-              />
-            </svg>
-            <span>Continue with Google (Sign In)</span>
-          </button>
-        </div>
-
-        <div>
-          <h4 className="text-[12.5px] font-extrabold text-[var(--taj-ink)] mb-2">Quick Access</h4>
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={onOpenTrackModal}
-              className="taj-surface rounded-[18px] p-3 text-left flex flex-col gap-2 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="w-9 h-9 rounded-xl bg-[var(--taj-coral-soft)] text-[var(--taj-coral)] flex items-center justify-center">
-                  <Bike className="w-4 h-4" />
-                </span>
-                <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)]" />
-              </div>
-              <div>
-                <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">Track Orders</p>
-                <p className="text-[10.5px] text-[var(--taj-ink-muted)]">Live delivery status</p>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenOffers}
-              className="taj-surface rounded-[18px] p-3 text-left flex flex-col gap-2 cursor-pointer"
-            >
-              <div className="flex items-center justify-between">
-                <span className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center">
-                  <Gift className="w-4 h-4" />
-                </span>
-                <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)]" />
-              </div>
-              <div>
-                <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">Special Offers</p>
-                <p className="text-[10.5px] text-[var(--taj-ink-muted)]">Promo codes &amp; points</p>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[var(--taj-ink-muted)] pt-1">
-          <Lock className="w-3.5 h-3.5 text-[var(--taj-coral)]" />
-          <span>Encrypted &amp; Secured by SMM Taj Imperia</span>
-        </div>
-      </div>
+  const handleGpsForAddress = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    setLocatingGps(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setNewCoords({ lat, lng });
+        try {
+          const rev = await olaReverseGeocode(lat, lng);
+          if (rev?.formattedAddress) {
+            setNewAddressText(rev.formattedAddress);
+          }
+        } catch {}
+        setLocatingGps(false);
+      },
+      () => setLocatingGps(false),
+      { enableHighAccuracy: true, timeout: 8000 }
     );
-  }
+  };
 
-  // === SAVERA PARADISE LOGGED-IN PROFILE & ALL SETTINGS ===
+  const handleSaveNewAddress = async (e) => {
+    e.preventDefault();
+    if (!newAddressText.trim() || !onSaveAddress) return;
+    await onSaveAddress({
+      label: newLabelText.trim() || 'Home',
+      address: newAddressText.trim(),
+      lat: newCoords?.lat ?? null,
+      lng: newCoords?.lng ?? null,
+      phone: userPhone,
+      name: userName !== 'Guest' ? userName : '',
+    });
+    setNewAddressText('');
+    setNewCoords(null);
+    setAddrSuggestions([]);
+  };
+
+  const kitchenPhoneRaw = String(selectedBranch?.phone || storeSettings?.restaurantPhone || '+91 78297 42661').trim();
+  const kitchenPhoneDigits = kitchenPhoneRaw.replace(/\D/g, '');
+  const whatsappNumber = kitchenPhoneDigits.length === 10 ? `91${kitchenPhoneDigits}` : (kitchenPhoneDigits || '917829742661');
+  const telHref = `tel:${kitchenPhoneRaw.replace(/\s+/g, '')}`;
+
+  const firstDisplayName = userName && userName !== 'Guest' ? userName.split(' ')[0] : 'Guest';
+
   return (
     <div className="max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pb-6 md:py-5 animate-pop-in">
       <h2 className="text-[20px] md:text-[24px] font-extrabold text-[var(--taj-ink)] mb-3 md:mb-5">
@@ -213,7 +203,7 @@ export function ProfilePage({
         {/* LEFT COLUMN */}
         <div className="space-y-4 md:col-span-5">
           {/* 1. Profile Hero Card */}
-          <div className="taj-profile-hero rounded-[24px] p-4 shadow-sm">
+          <div className="taj-profile-hero rounded-[24px] p-4 shadow-sm space-y-3.5">
             <div className="flex items-center gap-3.5">
               <button
                 type="button"
@@ -226,29 +216,103 @@ export function ProfilePage({
               </button>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <h3 className="text-[18px] font-extrabold text-[var(--taj-ink)] truncate">
-                    Hi, {userName.split(' ')[0]}
-                  </h3>
-                  <span className="text-[18px]">👋</span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h3 className="text-[18px] font-extrabold text-[var(--taj-ink)] truncate">
+                      {isLoggedIn ? `Hi, ${firstDisplayName}` : (firstDisplayName !== 'Guest' ? `Hi, ${firstDisplayName}` : 'SMM Taj Guest')}
+                    </h3>
+                    <span className="text-[18px]">👋</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingContact((v) => !v)}
+                    aria-label="Edit contact info"
+                    className="w-7 h-7 rounded-full taj-pill flex items-center justify-center text-[var(--taj-ink-muted)] hover:text-[var(--taj-pine)] cursor-pointer shrink-0"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <p className="text-[12px] font-semibold text-[var(--taj-ink-muted)]">
-                  Good food, good mood
-                </p>
+
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[10px] font-bold text-[var(--taj-ink)]">
-                    <Phone className="w-2.5 h-2.5 text-[var(--taj-coral)]" />
-                    +91 98765 43210
-                  </span>
-                  <span className="text-[10.5px] font-medium text-[var(--taj-ink-muted)]">
-                    armaan@smmtaj.in
-                  </span>
+                  {userPhone ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[10px] font-bold text-[var(--taj-ink)]">
+                      <Phone className="w-2.5 h-2.5 text-[var(--taj-coral)]" />
+                      +91 {userPhone}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setEditingContact(true)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--taj-surface)] border border-dashed border-[var(--taj-border)] text-[10px] font-bold text-[var(--taj-coral)] cursor-pointer"
+                    >
+                      <Phone className="w-2.5 h-2.5" />
+                      Add Mobile Number
+                    </button>
+                  )}
+                  {authUser?.email && (
+                    <span className="text-[10.5px] font-medium text-[var(--taj-ink-muted)] truncate">
+                      {authUser.email}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
 
-            {/* Savera Two Stat Pills */}
-            <div className="grid grid-cols-2 gap-2.5 mt-4">
+            {editingContact && (
+              <form onSubmit={handleSaveContact} className="p-3 rounded-2xl bg-[var(--taj-surface)] border border-[var(--taj-border)] space-y-2 animate-pop-in">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={draftName}
+                    onChange={(e) => setDraftName(e.target.value)}
+                    placeholder="Your Full Name"
+                    className="px-3 py-1.5 rounded-xl bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[12px] font-semibold focus:outline-none"
+                  />
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={draftPhone}
+                    onChange={(e) => setDraftPhone(e.target.value)}
+                    placeholder="10-digit Mobile"
+                    className="px-3 py-1.5 rounded-xl bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[12px] font-semibold focus:outline-none"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingContact(false)}
+                    className="px-3 py-1 rounded-full text-[11px] font-bold text-[var(--taj-ink-muted)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1 rounded-full bg-[var(--taj-pine)] text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    Save Contact
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {!isLoggedIn && (
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="w-full py-2.5 px-4 rounded-2xl bg-[var(--taj-surface)] hover:opacity-95 border border-[var(--taj-border)] shadow-sm flex items-center justify-center gap-2.5 text-[12.5px] font-extrabold text-[var(--taj-ink)] transition cursor-pointer"
+              >
+                <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden="true">
+                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                </svg>
+                <span>Sync Orders &amp; Addresses with Google</span>
+              </button>
+            )}
+
+            {/* Two Stat Pills */}
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={onOpenOrdersModal}
@@ -275,7 +339,7 @@ export function ProfilePage({
                 <span className="text-[20px]">❤️</span>
                 <div>
                   <span className="text-[16px] font-black text-[var(--taj-ink)] block leading-none tabular-nums">
-                    {favorites.length}
+                    {favoriteItems.length}
                   </span>
                   <span className="text-[11px] font-bold text-[var(--taj-ink-muted)]">Saved</span>
                 </div>
@@ -305,11 +369,15 @@ export function ProfilePage({
                       key={dish.id}
                       className="p-2 rounded-xl bg-[var(--taj-bg)] flex items-center gap-2.5"
                     >
-                      <img
-                        src={dish.image}
-                        alt={dish.name}
-                        className="w-11 h-11 rounded-lg object-cover shrink-0"
-                      />
+                      <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0">
+                        <DishImage
+                          src={dish.image}
+                          alt={dish.name}
+                          tint={dish.tint}
+                          iconClassName="w-4 h-4 text-[var(--taj-ink-muted)]/60"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-[11.5px] font-bold text-[var(--taj-ink)] truncate">
                           {dish.name}
@@ -328,7 +396,8 @@ export function ProfilePage({
                       <button
                         type="button"
                         onClick={() => onQuickAdd(dish)}
-                        className="w-7 h-7 rounded-full bg-[var(--taj-pine)] text-white flex items-center justify-center cursor-pointer"
+                        disabled={dish.inStockNow === false}
+                        className="w-7 h-7 rounded-full bg-[var(--taj-pine)] text-white flex items-center justify-center cursor-pointer disabled:opacity-40"
                       >
                         <Plus className="w-3.5 h-3.5 stroke-[2.6]" />
                       </button>
@@ -344,7 +413,7 @@ export function ProfilePage({
             <h4 className="text-[13px] font-extrabold text-[var(--taj-ink)] mb-2">
               Quick Access
             </h4>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={onOpenOrdersModal}
@@ -357,8 +426,8 @@ export function ProfilePage({
                   <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)]" />
                 </div>
                 <div>
-                  <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">My orders</p>
-                  <p className="text-[10.5px] text-[var(--taj-ink-muted)]">History &amp; reorder</p>
+                  <p className="text-[12px] font-extrabold text-[var(--taj-ink)]">My Orders</p>
+                  <p className="text-[10px] text-[var(--taj-ink-muted)]">History</p>
                 </div>
               </button>
 
@@ -377,24 +446,41 @@ export function ProfilePage({
                   <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)]" />
                 </div>
                 <div>
-                  <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">Live Track</p>
-                  <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
-                    {activeOrdersCount > 0 ? `${activeOrdersCount} active order` : 'Live delivery status'}
+                  <p className="text-[12px] font-extrabold text-[var(--taj-ink)]">Live Track</p>
+                  <p className="text-[10px] text-[var(--taj-ink-muted)]">
+                    {activeOrdersCount > 0 ? `${activeOrdersCount} active` : 'Track order'}
                   </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenOffers}
+                className="taj-surface rounded-[18px] p-3 flex flex-col gap-2 text-left hover:border-[var(--taj-pine)] transition cursor-pointer"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center">
+                    <Gift className="w-4 h-4" />
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)]" />
+                </div>
+                <div>
+                  <p className="text-[12px] font-extrabold text-[var(--taj-ink)]">Offers</p>
+                  <p className="text-[10px] text-[var(--taj-ink-muted)]">Codes &amp; pts</p>
                 </div>
               </button>
             </div>
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Preferences + Store Working Status Control + Support */}
+        {/* RIGHT COLUMN */}
         <div className="space-y-4 md:col-span-7">
           <div>
             <h4 className="text-[13px] font-extrabold text-[var(--taj-ink)] mb-2">
               Preferences &amp; Store Status
             </h4>
             <div className="taj-surface rounded-[20px] overflow-hidden divide-y divide-[var(--taj-border)]">
-              {/* Live Kitchen Working Status (Synced with Admin Kitchen Hours) */}
+              {/* Live Kitchen Working Status */}
               <div className="px-3.5 py-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <span
@@ -446,10 +532,12 @@ export function ProfilePage({
                   </span>
                   <div className="flex-1 min-w-0">
                     <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">
-                      Saved Addresses &amp; Branch
+                      Saved Delivery Addresses ({savedAddresses.length})
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)] truncate">
-                      Active: {selectedBranch.label}
+                      {selectedAddress?.address
+                        ? `Active: ${selectedAddress.label ? `${selectedAddress.label} — ` : ''}${selectedAddress.address}`
+                        : `Kitchen: ${selectedBranch?.label}`}
                     </p>
                   </div>
                   {openSection === 'address' ? (
@@ -460,59 +548,131 @@ export function ProfilePage({
                 </button>
 
                 {openSection === 'address' && (
-                  <div className="px-3.5 pb-3.5 pt-1 bg-[var(--taj-bg)]/60 space-y-2 animate-pop-in">
-                    <div className="space-y-1.5">
-                      {branches.map((loc) => {
-                        const active = loc.id === selectedBranch.id;
-                        return (
-                          <button
-                            key={loc.id}
-                            type="button"
-                            onClick={() => onSelectBranch(loc)}
-                            className={`w-full px-3 py-2 rounded-xl flex items-center justify-between text-left transition cursor-pointer border ${
-                              active
-                                ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)]'
-                                : 'bg-[var(--taj-surface)] border-[var(--taj-border)]'
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <p className="text-[11.5px] font-bold text-[var(--taj-ink)] truncate">
-                                {loc.label}
-                              </p>
-                              <p className="text-[10px] text-[var(--taj-ink-muted)]">
-                                {loc.branch} • {loc.eta}
-                              </p>
+                  <div className="px-3.5 pb-3.5 pt-2 bg-[var(--taj-bg)]/60 space-y-2.5 animate-pop-in">
+                    {savedAddresses.length === 0 ? (
+                      <p className="text-[11px] text-[var(--taj-ink-muted)]">
+                        No saved delivery addresses yet. Add your address below with GPS or Ola Maps search.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {savedAddresses.map((loc) => {
+                          const active = loc.id === selectedAddress?.id;
+                          return (
+                            <div
+                              key={loc.id}
+                              className={`w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 border ${
+                                active
+                                  ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)]'
+                                  : 'bg-[var(--taj-surface)] border-[var(--taj-border)]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectAddress?.(loc)}
+                                className="flex-1 min-w-0 text-left cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[11px] font-extrabold text-[var(--taj-ink)]">
+                                    {loc.label || 'Saved'}
+                                  </span>
+                                  {loc.isDefault && (
+                                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--taj-pine)] text-white">
+                                      Default
+                                    </span>
+                                  )}
+                                  {loc.distanceKm !== null && loc.distanceKm !== undefined && (
+                                    <span className="text-[9.5px] text-[var(--taj-ink-muted)]">
+                                      • {loc.distanceKm} km
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10.5px] text-[var(--taj-ink-muted)] truncate mt-0.5">
+                                  {loc.address}
+                                </p>
+                              </button>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {!loc.isDefault && onSetDefaultAddress && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSetDefaultAddress(loc.id)}
+                                    className="px-2 py-1 rounded-full taj-pill text-[9.5px] font-bold text-[var(--taj-pine)] cursor-pointer"
+                                  >
+                                    Set Default
+                                  </button>
+                                )}
+                                {onDeleteAddress && (
+                                  <button
+                                    type="button"
+                                    aria-label="Delete address"
+                                    onClick={() => onDeleteAddress(loc.id)}
+                                    className="p-1 text-[var(--taj-ink-muted)] hover:text-[#DC2626] cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            {active && (
-                              <span className="w-5 h-5 rounded-full bg-[var(--taj-pine)] text-white flex items-center justify-center shrink-0">
-                                <Check className="w-3 h-3 stroke-[3]" />
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
-                    <form onSubmit={handleSaveNewAddress} className="pt-1 flex gap-2">
-                      <input
-                        type="text"
-                        value={newLabelText}
-                        onChange={(e) => setNewLabelText(e.target.value)}
-                        placeholder="Label"
-                        className="w-24 px-2.5 py-2 rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[11px] font-semibold focus:outline-none"
-                      />
-                      <input
-                        type="text"
-                        value={newAddressText}
-                        onChange={(e) => setNewAddressText(e.target.value)}
-                        placeholder="Add street, villa or landmark..."
-                        className="flex-1 px-3 py-2 rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[11.5px] focus:outline-none"
-                      />
+                    <form onSubmit={handleSaveNewAddress} className="pt-1 space-y-2">
+                      <div className="flex gap-1.5">
+                        <input
+                          type="text"
+                          value={newLabelText}
+                          onChange={(e) => setNewLabelText(e.target.value)}
+                          placeholder="Label (Home)"
+                          className="w-24 px-2.5 py-2 rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[11px] font-semibold focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          value={newAddressText}
+                          onChange={(e) => setNewAddressText(e.target.value)}
+                          placeholder="Search street or landmark..."
+                          className="flex-1 px-3 py-2 rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] text-[11.5px] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleGpsForAddress}
+                          disabled={locatingGps}
+                          title="Use GPS Location"
+                          className="px-2.5 py-2 rounded-xl taj-pill text-[11px] font-bold text-[var(--taj-pine)] cursor-pointer shrink-0 flex items-center gap-1"
+                        >
+                          <Navigation className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {addrSuggestions.length > 0 && (
+                        <div className="rounded-xl bg-[var(--taj-surface)] border border-[var(--taj-border)] divide-y divide-[var(--taj-border)] overflow-hidden">
+                          {addrSuggestions.map((sug, i) => (
+                            <button
+                              key={sug.place_id || i}
+                              type="button"
+                              onClick={() => {
+                                setNewAddressText(sug.description || '');
+                                const lat = Number(sug.geometry?.location?.lat);
+                                const lng = Number(sug.geometry?.location?.lng);
+                                if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                                  setNewCoords({ lat, lng });
+                                }
+                                setAddrSuggestions([]);
+                              }}
+                              className="w-full px-3 py-1.5 text-left text-[11px] font-semibold hover:bg-[var(--taj-surface-soft)] cursor-pointer"
+                            >
+                              {sug.description}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       <button
                         type="submit"
-                        className="px-3 py-2 rounded-xl bg-[var(--taj-pine)] text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                        disabled={!newAddressText.trim()}
+                        className="w-full py-2 rounded-xl bg-[var(--taj-pine)] text-white text-[11.5px] font-bold cursor-pointer disabled:opacity-50"
                       >
-                        Add
+                        Save Address
                       </button>
                     </form>
                   </div>
@@ -560,13 +720,13 @@ export function ProfilePage({
                     />
                     <SettingToggleRow
                       label="WhatsApp Offers &amp; Deals"
-                      sub="Exclusive coupons like TAJ15 and free delivery"
+                      sub="Receive active coupon updates from kitchen"
                       enabled={settings.whatsappOffers}
                       onToggle={() => onUpdateSettings({ whatsappOffers: !settings.whatsappOffers })}
                     />
                     <SettingToggleRow
-                      label="Cart &amp; Chime Feedback"
-                      sub="Subtle audio tone when updating your tray"
+                      label="Cart Chime Feedback"
+                      sub="Subtle audio tone when adding items to your tray"
                       enabled={settings.soundEffects}
                       onToggle={() => onUpdateSettings({ soundEffects: !settings.soundEffects })}
                     />
@@ -600,7 +760,7 @@ export function ProfilePage({
                 <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)]" />
               </button>
 
-              {/* Spice & Dining Defaults */}
+              {/* Taste & Dining Defaults */}
               <div>
                 <button
                   type="button"
@@ -615,7 +775,7 @@ export function ProfilePage({
                       Taste &amp; Dining Defaults
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
-                      Default: {settings.defaultSpice}
+                      Default: {settings.defaultSpice} • Cutlery: {settings.includeCutlery ? 'Yes' : 'No'}
                     </p>
                   </div>
                   {openSection === 'spice' ? (
@@ -732,7 +892,7 @@ export function ProfilePage({
                       Help &amp; Support
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
-                      Call or WhatsApp SMM Taj Imperia directly
+                      Call or WhatsApp {selectedBranch?.name || 'SMM Taj Imperia'} directly
                     </p>
                   </div>
                   {openSection === 'support' ? (
@@ -745,7 +905,7 @@ export function ProfilePage({
                 {openSection === 'support' && (
                   <div className="px-3.5 py-3 bg-[var(--taj-bg)]/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5 animate-pop-in">
                     <a
-                      href="https://wa.me/917829742661"
+                      href={`https://wa.me/${whatsappNumber}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="p-2.5 rounded-2xl bg-[var(--taj-surface)] border border-[#16A34A]/25 flex items-center justify-between"
@@ -756,7 +916,7 @@ export function ProfilePage({
                         </span>
                         <div>
                           <p className="text-[11.5px] font-extrabold text-[var(--taj-ink)]">WhatsApp</p>
-                          <p className="text-[10px] text-[var(--taj-ink-muted)]">+91 78297 42661</p>
+                          <p className="text-[10px] text-[var(--taj-ink-muted)]">{kitchenPhoneRaw}</p>
                         </div>
                       </div>
                       <span className="px-2.5 py-1 rounded-full bg-[#15803D] text-white text-[10px] font-bold">
@@ -765,7 +925,7 @@ export function ProfilePage({
                     </a>
 
                     <a
-                      href="tel:+917829742661"
+                      href={telHref}
                       className="p-2.5 rounded-2xl bg-[var(--taj-surface)] border border-[var(--taj-border)] flex items-center justify-between"
                     >
                       <div className="flex items-center gap-2.5">
@@ -774,7 +934,7 @@ export function ProfilePage({
                         </span>
                         <div>
                           <p className="text-[11.5px] font-extrabold text-[var(--taj-ink)]">Call Kitchen</p>
-                          <p className="text-[10px] text-[var(--taj-ink-muted)]">+91 78297 42661</p>
+                          <p className="text-[10px] text-[var(--taj-ink-muted)]">{kitchenPhoneRaw}</p>
                         </div>
                       </div>
                       <span className="px-2.5 py-1 rounded-full bg-[var(--taj-pine)] text-white text-[10px] font-bold">
@@ -796,10 +956,10 @@ export function ProfilePage({
                   </span>
                   <div className="flex-1 min-w-0">
                     <p className="text-[12.5px] font-extrabold text-[var(--taj-ink)]">
-                      About SMM Taj Imperia
+                      About {selectedBranch?.name || 'SMM Taj Imperia'}
                     </p>
                     <p className="text-[10.5px] text-[var(--taj-ink-muted)]">
-                      Kitchen hours, freshness &amp; quality standards
+                      Kitchen hours, delivery radius &amp; address
                     </p>
                   </div>
                   {openSection === 'about' ? (
@@ -812,28 +972,36 @@ export function ProfilePage({
                 {openSection === 'about' && (
                   <div className="px-4 py-3 bg-[var(--taj-bg)]/60 text-[11.5px] text-[var(--taj-ink-muted)] space-y-1.5 animate-pop-in">
                     <p className="font-bold text-[var(--taj-ink)]">
-                      SMM Taj Imperia — Royal Bowls, Charcoal Grills &amp; Fresh Plates
+                      {selectedBranch?.branch || 'SMM Taj Imperia • Ramanagara'}
+                      {selectedBranch?.restaurantType ? ` · ${selectedBranch.restaurantType}` : ''}
                     </p>
-                    <p>
-                      Every bowl and platter is prepared fresh to order with saffron basmati, charcoal-seared proteins, and stone-ground herb emulsions.
-                    </p>
+                    <p>{selectedBranch?.fullAddress}</p>
                     <p className="font-semibold text-[var(--taj-coral)]">
-                      Open Daily: 11:00 AM – 11:30 PM • Delivery &amp; Self-Pickup
+                      Open Daily: {openTime} – {closeTime} • Free delivery within 3 km (max {selectedBranch?.deliveryRadiusKm || 7} km)
                     </p>
+                    {Array.isArray(selectedBranch?.menuPolicies) && selectedBranch.menuPolicies.length > 0 && (
+                      <ul className="pt-1.5 border-t border-[var(--taj-border)] space-y-1 text-[10.5px]">
+                        {selectedBranch.menuPolicies.map((policy, idx) => (
+                          <li key={idx}>• {policy}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onSignOut}
-            className="w-full py-3 rounded-2xl bg-[var(--taj-surface)] hover:bg-[var(--taj-coral-soft)] border border-[var(--taj-border)] text-[#DC2626] text-[13px] font-extrabold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
-          >
-            <LogOut className="w-4 h-4" />
-            <span>Sign Out</span>
-          </button>
+          {isLoggedIn && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="w-full py-3 rounded-2xl bg-[var(--taj-surface)] hover:bg-[var(--taj-coral-soft)] border border-[var(--taj-border)] text-[#DC2626] text-[13px] font-extrabold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+          )}
 
           <div className="flex items-center justify-between text-[10.5px] text-[var(--taj-ink-muted)] px-1">
             <span className="inline-flex items-center gap-1">

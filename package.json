@@ -9,7 +9,8 @@
     "lint": "oxlint src",
     "test": "node --test test/backend-api.test.js",
     "r2:upload": "node scripts/upload-r2.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "deploy": "npm run build && node scripts/deploy-pages.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

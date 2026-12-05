@@ -6,7 +6,7 @@
 
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, normalizeComboItems, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta } from './dataService.js';
+import { dataService, RESTAURANT_COORDINATES, CANONICAL_CATEGORY_IMAGES, PRESET_FOOD_IMAGES, extractPhoneFromOrder, cleanDeliveryAddress, formatTime12h, getDishScheduleStatus, formatDisplayOrderId, getShiftStartTimeMs, isComboCategory, isComboDish, normalizeSortOrder, normalizeComboItems, normalizePortions, parseComboItemsFromText, getKitchenPrepTimeRange, computeEstimatedDeliveryEta } from './dataService.js';
 import { computeRoadDistanceKm } from './api/_corners.js';
 import { cloudflareR2Service } from './cloudflareR2Service.js';
 import { inspectImagePixels, stripCircularBlackBorder, computeTrimmedSquareRect } from './imagePixelUtils.js';
@@ -755,7 +755,15 @@ const initAdminApp = () => {
   const btnSplitComboDesc = document.getElementById('btn-split-combo-desc');
   let currentComboItems = [];
   let editingComboChipIndex = -1;
+  const dishVariantsList = document.getElementById('dish-variants-list');
+  const btnAddVariant = document.getElementById('btn-add-variant');
+  const btnPresetHalfFull = document.getElementById('btn-preset-half-full');
+  const btnPresetRegularLarge = document.getElementById('btn-preset-regular-large');
+  let currentDishPortions = [];
   const dishPreviewImg = document.getElementById('dish-preview-img');
+  const dishEmptyPreview = document.getElementById('dish-empty-preview');
+  const dishPreviewTag = document.getElementById('dish-preview-tag');
+  const btnClearDishImage = document.getElementById('btn-clear-dish-image');
   const dishImageUrl = document.getElementById('dish-image-url');
   const dishFileUpload = document.getElementById('dish-file-upload');
   const fileChosenText = document.getElementById('file-chosen-text');
@@ -1667,12 +1675,27 @@ const initAdminApp = () => {
     const isStock = dish.inStock !== false;
     const safeId = escapeHtml(dish.id);
     const safeName = escapeHtml(dish.name);
-    const safeImage = sanitizeUrl(dish.image, '/images/crispy-chicken.jpg');
+    const rawDishImg = String(dish.image || '').trim();
+    const safeImage = rawDishImg ? sanitizeUrl(rawDishImg, '') : '';
     const safeBadge = dish.badge ? escapeHtml(dish.badge) : '';
     const dishOrderNum = normalizeSortOrder(dish.sortOrder ?? dish.sort_order);
     const comboItemsArr = normalizeComboItems(dish.comboItems ?? dish.combo_items);
+    const portionsArr = normalizePortions(dish.portions);
     const safeCategory = escapeHtml(dish.categoryName || dish.category || 'Menu');
     const safePrice = Math.round(parseFloat(dish.price) || 0);
+    const variantPrices = portionsArr.map(p => Math.round(safePrice + (Number(p.delta) || 0)));
+    const hasVariants = portionsArr.length > 1;
+    const minVariantPrice = hasVariants ? Math.min(...variantPrices) : safePrice;
+    const maxVariantPrice = hasVariants ? Math.max(...variantPrices) : safePrice;
+    const priceLabelHtml = (hasVariants && minVariantPrice !== maxVariantPrice)
+      ? `₹${minVariantPrice} – ₹${maxVariantPrice}`
+      : `₹${safePrice}`;
+    const variantsChipHtml = hasVariants
+      ? `<div class="dish-variants-summary-chip">${portionsArr.map(p => `${escapeHtml(p.label)} ₹${Math.round(safePrice + (Number(p.delta) || 0))}`).join(' · ')}</div>`
+      : '';
+    const mediaHtml = safeImage
+      ? `<img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onload="this.classList.add('img-is-ready')" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';"><div class="dish-card-empty-media" style="display:none;"><i class="fa-regular fa-image"></i><span>Photo unavailable</span></div>`
+      : `<div class="dish-card-empty-media"><i class="fa-regular fa-image"></i><span>No photo added yet</span></div>`;
     const safeOrigPrice = (dish.originalPrice && parseFloat(dish.originalPrice) > safePrice) ? Math.round(parseFloat(dish.originalPrice)) : 0;
     const dishCornerId = (dish.cornerId || dish.corner_id) ? String(dish.cornerId || dish.corner_id).trim().toLowerCase() : null;
     const dishCorner = dishCornerId && typeof dataService.getCornerById === 'function' ? dataService.getCornerById(dishCornerId) : null;
@@ -1696,7 +1719,7 @@ const initAdminApp = () => {
     return `
       <article class="dish-admin-card app-style-card ${!isStock ? 'sold-out' : ''}" data-id="${safeId}">
         <div class="dish-card-inner">
-          <img src="${safeImage}" alt="${safeName}" class="dish-card-img img-is-ready" loading="lazy" onload="this.classList.add('img-is-ready')" onerror="this.src='/images/crispy-chicken.jpg'; this.classList.add('img-is-ready');">
+          ${mediaHtml}
           <div class="dish-overlay"></div>
 
           <!-- Top Bar: Left = 1-Tap Stock Toggle, Right = Edit & Delete Buttons (Zero Overlap) -->
@@ -1736,9 +1759,10 @@ const initAdminApp = () => {
             ${(dish.timeRestricted && dish.availableFrom && dish.availableTo) ? `<div class="dish-schedule-badge time-badge"><i class="fa-regular fa-clock"></i> ${formatTime12h(dish.availableFrom)} - ${formatTime12h(dish.availableTo)}</div>` : ''}
             ${(Array.isArray(dish.availableDays) && dish.availableDays.length < 7) ? `<div class="dish-schedule-badge days-badge"><i class="fa-regular fa-calendar-day"></i> ${dish.availableDays.map(d => d.slice(0,3).toUpperCase()).join(', ')}</div>` : ''}
             <h3 class="dish-title" title="${safeName}">${safeName}</h3>
+            ${variantsChipHtml}
             ${comboItemsArr.length > 0 ? `<div class="dish-combo-items-count-badge">🍱 ${comboItemsArr.length} combo item${comboItemsArr.length === 1 ? '' : 's'}</div>` : ''}
             <div class="dish-meta-sub">
-              <span class="meta-price">₹${safePrice}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
+              <span class="meta-price">${priceLabelHtml}${safeOrigPrice ? ` <span style="text-decoration:line-through; opacity:0.65; font-size:0.82em; margin-left:4px;">₹${safeOrigPrice}</span>` : ''}</span>
               ${!isStock ? '<span class="meta-dot">•</span><span class="meta-sold-tag">Sold Out</span>' : ''}
             </div>
             ${cornerPriceBreakdownHtml}
@@ -1970,19 +1994,22 @@ const initAdminApp = () => {
     }
 
     const selectedDedupKey = normalizeGalleryDedupKey(selectedImg);
-    presetImagesStrip.innerHTML = images.map(p => {
-      const isSel = Boolean(selectedDedupKey && selectedDedupKey === normalizeGalleryDedupKey(p.path, p.r2Key));
-      const safePath = sanitizeUrl(p.path, '/images/crispy-chicken.jpg');
-      const safeName = escapeHtml(p.name || 'Dish Photo');
-      const safeR2 = escapeHtml(p.r2Key || '');
-      const safeUpId = escapeHtml(p.uploadId || '');
-      return `
-        <button type="button" class="preset-thumb-btn ${isSel ? 'active' : ''} ${p.isUploaded ? 'uploaded-thumb' : ''}" data-path="${safePath}" data-r2="${safeR2}" data-upload-id="${safeUpId}" title="${safeName}">
-          <img src="${safePath}" alt="${safeName}" onerror="this.src='/images/crispy-chicken.jpg'">
-          ${p.isUploaded ? '<span class="thumb-badge-up" title="Uploaded Photo"><i class="fa-solid fa-camera"></i></span>' : ''}
-        </button>
-      `;
-    }).join('');
+    presetImagesStrip.innerHTML = images.length > 0
+      ? images.map(p => {
+          const isSel = Boolean(selectedDedupKey && selectedDedupKey === normalizeGalleryDedupKey(p.path, p.r2Key));
+          const safePath = sanitizeUrl(p.path, '');
+          if (!safePath) return '';
+          const safeName = escapeHtml(p.name || 'Dish Photo');
+          const safeR2 = escapeHtml(p.r2Key || '');
+          const safeUpId = escapeHtml(p.uploadId || '');
+          return `
+            <button type="button" class="preset-thumb-btn ${isSel ? 'active' : ''} ${p.isUploaded ? 'uploaded-thumb' : ''}" data-path="${safePath}" data-r2="${safeR2}" data-upload-id="${safeUpId}" title="${safeName}">
+              <img src="${safePath}" alt="${safeName}" onerror="this.closest('button').style.display='none'">
+              ${p.isUploaded ? '<span class="thumb-badge-up" title="Uploaded Photo"><i class="fa-solid fa-camera"></i></span>' : ''}
+            </button>
+          `;
+        }).join('')
+      : '<div class="preset-empty-note">No uploaded photos in gallery yet. Click <strong>Upload From Device</strong> above whenever photos are ready.</div>';
 
     presetImagesStrip.querySelectorAll('.preset-thumb-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1994,7 +2021,7 @@ const initAdminApp = () => {
           pendingDishUploadedR2Key = '';
         }
         dishImageUrl.value = path;
-        dishPreviewImg.src = path;
+        syncDishPreviewImageUI(path);
         currentDishGdriveFileId = r2Key || '';
         fileChosenText.textContent = uploadId ? 'Selected from uploaded photos' : (r2Key ? 'Selected from photo gallery' : 'Selected from gallery');
         fileChosenText.style.display = 'inline';
@@ -2354,6 +2381,178 @@ const initAdminApp = () => {
     });
   }
 
+  function syncDishPreviewImageUI(url) {
+    const clean = String(url || '').trim();
+    if (clean) {
+      if (dishPreviewImg) {
+        dishPreviewImg.src = clean;
+        dishPreviewImg.style.display = 'block';
+      }
+      if (dishEmptyPreview) dishEmptyPreview.style.display = 'none';
+      if (dishPreviewTag) dishPreviewTag.textContent = 'Active Image';
+      if (btnClearDishImage) btnClearDishImage.style.display = 'inline-flex';
+    } else {
+      if (dishPreviewImg) {
+        dishPreviewImg.removeAttribute('src');
+        dishPreviewImg.style.display = 'none';
+      }
+      if (dishEmptyPreview) dishEmptyPreview.style.display = 'flex';
+      if (dishPreviewTag) dishPreviewTag.textContent = 'No Photo';
+      if (btnClearDishImage) btnClearDishImage.style.display = 'none';
+    }
+  }
+
+  if (btnClearDishImage) {
+    btnClearDishImage.addEventListener('click', () => {
+      if (pendingDishUploadedR2Key && typeof cloudflareR2Service !== 'undefined' && typeof cloudflareR2Service.deleteImage === 'function') {
+        cloudflareR2Service.deleteImage(pendingDishUploadedR2Key).catch(() => {});
+        pendingDishUploadedR2Key = '';
+      }
+      if (dishImageUrl) dishImageUrl.value = '';
+      currentDishGdriveFileId = '';
+      syncDishPreviewImageUI('');
+      if (fileChosenText) {
+        fileChosenText.textContent = 'No photo selected (will display empty placeholder)';
+        fileChosenText.style.display = 'inline';
+      }
+      renderPresetGalleryStrip('');
+    });
+  }
+
+  function syncPriceFromVariants() {
+    const validPrices = currentDishPortions
+      .map(v => Math.round(Number(v.price)))
+      .filter(p => Number.isFinite(p) && p > 0);
+    if (validPrices.length > 0 && dishPriceInput && (!dishCornerSelect || !dishCornerSelect.value)) {
+      dishPriceInput.value = Math.min(...validPrices);
+    }
+  }
+
+  function renderDishVariantsBuilder() {
+    if (!dishVariantsList) return;
+    if (!Array.isArray(currentDishPortions) || currentDishPortions.length === 0) {
+      dishVariantsList.innerHTML = '<div class="variants-empty-state">Single price mode — no variants added. Click <strong>+ Half / Full</strong>, <strong>+ Regular / Large</strong>, or <strong>+ Add Variant</strong> above.</div>';
+      return;
+    }
+
+    dishVariantsList.innerHTML = currentDishPortions.map((v, idx) => `
+      <div class="dish-variant-row" data-index="${idx}">
+        <input type="text" class="variant-label-input" data-index="${idx}" value="${escapeHtml(v.label || '')}" placeholder="Variant (e.g. Half, Regular)" maxlength="48">
+        <input type="number" class="variant-price-input" data-index="${idx}" value="${v.price !== '' && v.price !== undefined ? escapeHtml(String(v.price)) : ''}" placeholder="₹ Price" min="1" step="1">
+        ${idx > 0 ? `<button type="button" class="variant-row-btn up" data-index="${idx}" title="Move up"><i class="fa-solid fa-arrow-up"></i></button>` : ''}
+        ${idx < currentDishPortions.length - 1 ? `<button type="button" class="variant-row-btn down" data-index="${idx}" title="Move down"><i class="fa-solid fa-arrow-down"></i></button>` : ''}
+        <button type="button" class="variant-row-btn remove" data-index="${idx}" title="Remove variant">✕</button>
+      </div>
+    `).join('');
+
+    dishVariantsList.querySelectorAll('.variant-label-input').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const idx = parseInt(inp.getAttribute('data-index'), 10);
+        if (currentDishPortions[idx]) currentDishPortions[idx].label = inp.value;
+      });
+    });
+    dishVariantsList.querySelectorAll('.variant-price-input').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const idx = parseInt(inp.getAttribute('data-index'), 10);
+        if (currentDishPortions[idx]) {
+          currentDishPortions[idx].price = inp.value;
+          syncPriceFromVariants();
+        }
+      });
+    });
+    dishVariantsList.querySelectorAll('.variant-row-btn.up').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        if (idx > 0) {
+          const item = currentDishPortions.splice(idx, 1)[0];
+          currentDishPortions.splice(idx - 1, 0, item);
+          renderDishVariantsBuilder();
+        }
+      });
+    });
+    dishVariantsList.querySelectorAll('.variant-row-btn.down').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        if (idx < currentDishPortions.length - 1) {
+          const item = currentDishPortions.splice(idx, 1)[0];
+          currentDishPortions.splice(idx + 1, 0, item);
+          renderDishVariantsBuilder();
+        }
+      });
+    });
+    dishVariantsList.querySelectorAll('.variant-row-btn.remove').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        currentDishPortions.splice(idx, 1);
+        renderDishVariantsBuilder();
+        syncPriceFromVariants();
+      });
+    });
+  }
+
+  function extractSubmittedPortions() {
+    if (!Array.isArray(currentDishPortions) || currentDishPortions.length === 0) {
+      return { hasVariants: false, portions: [], basePrice: null };
+    }
+    const valid = [];
+    for (const row of currentDishPortions) {
+      const label = String(row.label || '').replace(/\s+/g, ' ').trim();
+      const rawPrice = String(row.price ?? '').trim();
+      if (!label && !rawPrice) continue;
+      if (!label) {
+        return { error: 'Please enter a label for every variant row (e.g. Half, Full).' };
+      }
+      const numPrice = Math.round(Number(rawPrice));
+      if (!Number.isFinite(numPrice) || numPrice <= 0) {
+        return { error: `Please enter a valid price (₹) for variant "${label}".` };
+      }
+      valid.push({ label: label.slice(0, 48), price: numPrice });
+    }
+    if (valid.length === 0) {
+      return { hasVariants: false, portions: [], basePrice: null };
+    }
+    const basePrice = Math.min(...valid.map(v => v.price));
+    for (const v of valid) {
+      if (v.price - basePrice > 2000) {
+        return { error: `Variant "${v.label}" difference exceeds maximum ₹2,000 above base price ₹${basePrice}.` };
+      }
+    }
+    const portions = normalizePortions(valid.map(v => ({ label: v.label, delta: v.price - basePrice })));
+    return { hasVariants: true, portions, basePrice };
+  }
+
+  if (btnAddVariant) {
+    btnAddVariant.addEventListener('click', () => {
+      const curPrice = Math.round(Number(dishPriceInput?.value || 0));
+      currentDishPortions.push({ label: '', price: curPrice > 0 ? curPrice : '' });
+      renderDishVariantsBuilder();
+      const inputs = dishVariantsList?.querySelectorAll('.variant-label-input');
+      if (inputs && inputs.length > 0) inputs[inputs.length - 1].focus();
+    });
+  }
+  if (btnPresetHalfFull) {
+    btnPresetHalfFull.addEventListener('click', () => {
+      const p1 = Math.round(Number(dishPriceInput?.value || 299)) || 299;
+      currentDishPortions = [
+        { label: 'Half', price: p1 },
+        { label: 'Full', price: currentDishPortions[1]?.price || '' }
+      ];
+      renderDishVariantsBuilder();
+      syncPriceFromVariants();
+    });
+  }
+  if (btnPresetRegularLarge) {
+    btnPresetRegularLarge.addEventListener('click', () => {
+      const p1 = Math.round(Number(dishPriceInput?.value || 780)) || 780;
+      currentDishPortions = [
+        { label: 'Regular', price: p1 },
+        { label: 'Large', price: currentDishPortions[1]?.price || '' }
+      ];
+      renderDishVariantsBuilder();
+      syncPriceFromVariants();
+    });
+  }
+
   function openAddDishModal(defaultCategorySlug = '', opts = {}) {
     const targetSlug = defaultCategorySlug || (currentOpenedCategorySlug && currentOpenedCategorySlug !== 'all' ? currentOpenedCategorySlug : '');
     const isComboMode = Boolean(opts.isCombo) || isComboCategory(targetSlug);
@@ -2404,9 +2603,9 @@ const initAdminApp = () => {
       dishBadgeCustomInput.style.display = 'none';
       dishBadgeCustomInput.value = '';
     }
-    dishTimeInput.value = '12 - 15 mins';
-    dishCaloriesInput.value = '560 kcal';
-    dishDietInput.value = 'Fresh Daily';
+    dishTimeInput.value = '15 - 20 mins';
+    dishCaloriesInput.value = '';
+    dishDietInput.value = 'Non-Veg';
     dishDescInput.value = '';
     dishDescInput.placeholder = isComboMode
       ? 'List everything included in this combo (e.g. 1 Chicken Biryani + 2 Kebabs + Cold Drink)...'
@@ -2415,6 +2614,8 @@ const initAdminApp = () => {
     editingComboChipIndex = -1;
     if (dishComboItemInput) dishComboItemInput.value = '';
     syncDishEditorComboFieldMode();
+    currentDishPortions = [];
+    renderDishVariantsBuilder();
 
     setModalDishStock(true);
     if (btnModalDeleteDish) btnModalDeleteDish.style.display = 'none';
@@ -2425,13 +2626,13 @@ const initAdminApp = () => {
     if (dishAvailableTo) dishAvailableTo.value = '23:30';
     updateDishScheduleSummary();
 
-    const defaultImg = '/images/crispy-chicken.jpg';
-    dishImageUrl.value = defaultImg;
-    dishPreviewImg.src = defaultImg;
-    fileChosenText.textContent = 'No custom file chosen';
+    dishImageUrl.value = '';
+    syncDishPreviewImageUI('');
+    fileChosenText.textContent = 'No photo chosen (optional)';
+    fileChosenText.style.display = 'inline';
     pendingDishUploadedR2Key = '';
 
-    renderPresetGalleryStrip(defaultImg);
+    renderPresetGalleryStrip('');
     modalDishBackdrop.classList.add('open');
     backNav.pushStep('modal-dish', () => modalDishBackdrop.classList.remove('open'));
     dishNameInput.focus();
@@ -2518,9 +2719,10 @@ const initAdminApp = () => {
       }
     }
 
-    dishTimeInput.value = dish.time || '12 - 15 mins';
-    dishCaloriesInput.value = dish.calories || '560 kcal';
-    dishDietInput.value = dish.diet || 'Fresh Daily';
+    dishTimeInput.value = dish.time || '15 - 20 mins';
+    dishCaloriesInput.value = dish.calories || '';
+    const dietVal = /^veg/i.test(String(dish.diet || dish.dietary || '').trim()) ? 'Veg' : 'Non-Veg';
+    dishDietInput.value = dietVal;
     dishDescInput.value = dish.desc || '';
     const existingComboItems = normalizeComboItems(dish.comboItems ?? dish.combo_items);
     const isCatCombo = isComboCategory({ slug: dish.category, name: dish.categoryName });
@@ -2534,6 +2736,12 @@ const initAdminApp = () => {
     editingComboChipIndex = -1;
     if (dishComboItemInput) dishComboItemInput.value = '';
     syncDishEditorComboFieldMode();
+    const editBasePrice = Math.round(Number(dish.price) || 0);
+    currentDishPortions = normalizePortions(dish.portions).map(p => ({
+      label: p.label,
+      price: Math.round(editBasePrice + (Number(p.delta) || 0))
+    }));
+    renderDishVariantsBuilder();
     currentDishGdriveFileId = dish.r2Key || dish.gdriveFileId || '';
     setSelectedDishDays(dish.availableDays || ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']);
     if (dishTimeRestricted) dishTimeRestricted.checked = Boolean(dish.timeRestricted);
@@ -2545,10 +2753,11 @@ const initAdminApp = () => {
     setModalDishStock(dish.inStock !== false);
     if (btnModalDeleteDish) btnModalDeleteDish.style.display = 'inline-flex';
 
-    const currentImg = dish.image || '/api/r2-image?key=dishes/crispy-chicken.jpg';
-    dishImageUrl.value = currentImg.startsWith('data:') ? '' : currentImg;
-    dishPreviewImg.src = currentImg;
-    fileChosenText.textContent = currentImg.startsWith('data:') ? 'Photo upload required' : 'Current active dish photo';
+    const currentImg = (dish.image && !String(dish.image).startsWith('data:')) ? String(dish.image).trim() : '';
+    dishImageUrl.value = currentImg;
+    syncDishPreviewImageUI(currentImg);
+    fileChosenText.textContent = currentImg ? 'Current active dish photo' : 'No photo uploaded yet';
+    fileChosenText.style.display = 'inline';
     pendingDishUploadedR2Key = '';
 
     renderPresetGalleryStrip(currentImg);
@@ -2953,7 +3162,7 @@ const initAdminApp = () => {
           // 2. Set UI preview immediately so user NEVER waits
           if (!firstUploadedUrl) {
             firstUploadedUrl = compressedDataUrl;
-            dishPreviewImg.src = compressedDataUrl;
+            syncDishPreviewImageUI(compressedDataUrl);
             // DO NOT write Base64 into dishImageUrl.value! Keep input reserved for permanent R2 URL.
             fileChosenText.textContent = `Uploading ${file.name}...`;
             fileChosenText.style.display = 'inline';
@@ -2972,7 +3181,7 @@ const initAdminApp = () => {
               finalFileId = r2Res.key || '';
               pendingDishUploadedR2Key = files.length === 1 ? finalFileId : '';
               await dataService.saveUploadedImage(finalUrl, file.name);
-              dishPreviewImg.src = finalUrl;
+              syncDishPreviewImageUI(finalUrl);
               dishImageUrl.value = finalUrl;
               currentDishGdriveFileId = finalFileId;
               fileChosenText.textContent = `✓ Saved photo: ${file.name}`;
@@ -2987,7 +3196,7 @@ const initAdminApp = () => {
           }
 
           if (!uploadSucceeded) {
-            dishPreviewImg.src = dishImageUrl.value || '/images/crispy-chicken.jpg';
+            syncDishPreviewImageUI(dishImageUrl.value || '');
             showToast('⚠️ Cloud photo upload could not be completed. Please ensure admin session is active and retry.', 'warning');
           }
         } catch (err) {
@@ -3112,6 +3321,14 @@ const initAdminApp = () => {
         dishPriceInput.value = parsedCornerBase + parsedOwnerMarkup;
       }
     }
+    const portionsResult = extractSubmittedPortions();
+    if (portionsResult.error) {
+      showToast(portionsResult.error, 'warning');
+      return;
+    }
+    if (portionsResult.hasVariants && portionsResult.basePrice > 0 && !isOutsideCornerDish && dishPriceInput) {
+      dishPriceInput.value = portionsResult.basePrice;
+    }
     const parsedPrice = parseFloat(dishPriceInput.value);
     if (isNaN(parsedPrice) || parsedPrice <= 0) {
       showToast('Please enter a valid price for the dish.', 'warning');
@@ -3119,6 +3336,7 @@ const initAdminApp = () => {
       return;
     }
     const price = Math.round(parsedPrice);
+    const submittedPortions = portionsResult.portions;
 
     const parsedOrigPrice = dishOriginalPriceInput ? parseFloat(dishOriginalPriceInput.value) : NaN;
     const originalPrice = (!isNaN(parsedOrigPrice) && parsedOrigPrice > price) ? Math.round(parsedOrigPrice) : null;
@@ -3169,16 +3387,7 @@ const initAdminApp = () => {
       return;
     }
 
-    if (!image) {
-      if (editId) {
-        const existing = dataService.getDishes().find(d => d.id === editId);
-        image = (existing?.image && !existing.image.startsWith('data:'))
-          ? existing.image
-          : '/api/r2-image?key=dishes/crispy-chicken.jpg';
-      } else {
-        image = '/api/r2-image?key=dishes/crispy-chicken.jpg';
-      }
-    }
+    // Preserve empty image string when no photo has been uploaded manually
 
     // Ensure Combos category exists in database/storage when saving a dish into Combos
     if (isComboCategory(category) && typeof dataService.ensureCombosCategory === 'function') {
@@ -3191,8 +3400,7 @@ const initAdminApp = () => {
 
     // Ensure custom uploaded image is saved in the gallery (never pollute uploaded_images with built-in presets/defaults)
     const isBuiltInPresetImg = Array.isArray(PRESET_FOOD_IMAGES) && PRESET_FOOD_IMAGES.some(p => p.path === image);
-    const isDefaultFallbackImg = image === '/images/crispy-chicken.jpg' || image === '/api/r2-image?key=dishes/crispy-chicken.jpg';
-    if (image && !image.startsWith('data:') && !isBuiltInPresetImg && !isDefaultFallbackImg) {
+    if (image && !image.startsWith('data:') && !isBuiltInPresetImg) {
       dataService.saveUploadedImage(image, name);
     }
 
@@ -3224,6 +3432,7 @@ const initAdminApp = () => {
           calories,
           diet,
           desc,
+          portions: submittedPortions,
           comboItems,
           image,
           inStock,
@@ -3258,6 +3467,7 @@ const initAdminApp = () => {
           calories,
           diet,
           desc,
+          portions: submittedPortions,
           comboItems,
           image,
           inStock,
@@ -4481,13 +4691,17 @@ const initAdminApp = () => {
 
     let items = [];
     if (Array.isArray(order.items) && order.items.length > 0) {
-      items = order.items.map(it => ({
-        id: it.id,
-        name: it.name || 'Dish Item',
-        quantity: Math.max(1, Number(it.quantity) || 1),
-        price: parseFloat(it.price) || 0,
-        comboItems: resolveOrderItemComboItems(it)
-      }));
+      items = order.items.map(it => {
+        const pLabel = String(it.portionLabel || it.portion_label || '').trim();
+        const baseName = it.name || 'Dish Item';
+        return {
+          id: it.id,
+          name: pLabel && !baseName.toLowerCase().includes(`(${pLabel.toLowerCase()})`) ? `${baseName} (${pLabel})` : baseName,
+          quantity: Math.max(1, Number(it.quantity) || 1),
+          price: parseFloat(it.price) || 0,
+          comboItems: resolveOrderItemComboItems(it)
+        };
+      });
     } else if (order.itemsSummary) {
       const parsedPrice = parseFloat(String(order.total || '0').replace(/[^0-9.]/g, '')) || 0;
       items = [{
@@ -4908,7 +5122,7 @@ const initAdminApp = () => {
       return `
         <tr>
           <td style="text-align: left; padding: 3px 0; font-weight: 700; width: 15%;">${itemQty}x</td>
-          <td style="text-align: left; padding: 3px 0; width: 60%;">${escapeHtml(item.name || 'Food Item')}</td>
+          <td style="text-align: left; padding: 3px 0; width: 60%;">${escapeHtml((() => { const pl = String(item.portionLabel || item.portion_label || '').trim(); const bn = item.name || 'Food Item'; return pl && !bn.toLowerCase().includes('(' + pl.toLowerCase() + ')') ? bn + ' (' + pl + ')' : bn; })())}</td>
           <td style="text-align: right; padding: 3px 0; font-weight: 700; width: 25%;">₹${Math.round((item.price || 0) * (item.quantity || 1))}</td>
         </tr>
         ${comboSubRows}

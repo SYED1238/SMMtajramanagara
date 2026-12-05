@@ -1,11 +1,16 @@
-import React, { useState } from 'react';
-import { Search, Plus, RotateCcw, Sparkles } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Search, Plus, RotateCcw, Sparkles, RefreshCw, AlertCircle } from 'lucide-react';
 import { CategoryStrip } from './CategoryStrip';
 import { DishCard } from './DishCard';
+import { DishImage } from './DishImage';
 
 export function MenuPage({
-  items,
-  categories,
+  items = [],
+  categories = [],
+  orders = [],
+  loading = false,
+  error = '',
+  onRetryMenu,
   cart,
   activeCategory,
   onSelectCategory,
@@ -25,33 +30,98 @@ export function MenuPage({
 }) {
   const [dietFilter, setDietFilter] = useState('All'); // 'All' | 'Veg' | 'Non-Veg'
 
-  const filteredItems = items.filter((item) => {
-    const matchesCat = !activeCategory || item.category === activeCategory;
-    const matchesDiet = dietFilter === 'All' || item.dietary === dietFilter;
+  const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      item.name.toLowerCase().includes(q) ||
-      item.shortDesc.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q);
-    return matchesCat && matchesDiet && matchesSearch;
-  });
+    return items.filter((item) => {
+      const matchesCat = !activeCategory || item.category === activeCategory;
+      const matchesDiet = dietFilter === 'All' || item.dietary === dietFilter;
+      const comboText = Array.isArray(item.comboItems) ? item.comboItems.join(' ').toLowerCase() : '';
+      const matchesSearch =
+        !q ||
+        item.name.toLowerCase().includes(q) ||
+        (item.shortDesc || '').toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q) ||
+        comboText.includes(q) ||
+        (item.categoryName || '').toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q) ||
+        (item.badge || '').toLowerCase().includes(q) ||
+        (item.cornerName || '').toLowerCase().includes(q);
+      return matchesCat && matchesDiet && matchesSearch;
+    });
+  }, [items, activeCategory, dietFilter, searchQuery]);
+
+  const groupedSections = useMemo(() => {
+    const byCat = new Map();
+    for (const item of filteredItems) {
+      const key = item.category || 'uncategorized';
+      if (!byCat.has(key)) byCat.set(key, []);
+      byCat.get(key).push(item);
+    }
+
+    const sections = [];
+    const seenCats = new Set();
+    for (const cat of categories) {
+      const catItems = byCat.get(cat.id) || [];
+      seenCats.add(cat.id);
+      if (catItems.length > 0) {
+        sections.push({
+          id: cat.id,
+          name: cat.name,
+          emoji: cat.emoji || '🍽️',
+          subtitle: cat.subtitle || '',
+          items: catItems,
+        });
+      }
+    }
+    for (const [catId, catItems] of byCat.entries()) {
+      if (!seenCats.has(catId) && catItems.length > 0) {
+        sections.push({
+          id: catId,
+          name: catItems[0]?.categoryName || catId,
+          emoji: '🍽️',
+          subtitle: '',
+          items: catItems,
+        });
+      }
+    }
+    return sections;
+  }, [categories, filteredItems]);
 
   const getCartQtyForDish = (dishId) =>
     cart
       .filter((entry) => entry.dish.id === dishId)
       .reduce((sum, entry) => sum + entry.quantity, 0);
 
-  const recentlyOrdered = items.filter((i) =>
-    [
-      'taj-royal-shahi-bowl',
-      'harvest-herb-paneer-bowl',
-      'nizami-lamb-dum-biryani',
-      'saffron-pistachio-tres-leches',
-    ].includes(i.id)
-  );
+  // Real order-based Quick Reorder when customer has past orders, else top live chef picks
+  const { highlightItems, hasPastReorders } = useMemo(() => {
+    const byId = new Map(items.map((d) => [d.id, d]));
+    const byName = new Map(items.map((d) => [String(d.name || '').toLowerCase(), d]));
+    const seen = new Set();
+    const reorders = [];
 
-  const firstName = isLoggedIn ? userName.split(' ')[0] : 'Guest';
+    for (const ord of orders) {
+      for (const raw of ord.rawItems || []) {
+        const match = (raw?.id && byId.get(raw.id)) || (raw?.name && byName.get(String(raw.name).toLowerCase()));
+        if (match && match.inStockNow !== false && !seen.has(match.id)) {
+          seen.add(match.id);
+          reorders.push(match);
+        }
+      }
+      if (reorders.length >= 6) break;
+    }
+
+    if (reorders.length > 0) {
+      return { highlightItems: reorders, hasPastReorders: true };
+    }
+
+    const chefPicks = items
+      .filter((d) => d.inStockNow !== false)
+      .toSorted((a, b) => (b.isCombo ? 2 : b.badge ? 1 : 0) - (a.isCombo ? 2 : a.badge ? 1 : 0))
+      .slice(0, 6);
+    return { highlightItems: chefPicks, hasPastReorders: false };
+  }, [items, orders]);
+
+  const firstName = isLoggedIn ? userName.split(' ')[0] : (userName && userName !== 'Guest' ? userName.split(' ')[0] : 'Guest');
 
   return (
     <div
@@ -59,14 +129,14 @@ export function MenuPage({
         isEmbedded ? 'pt-1 pb-4 md:pt-2 md:pb-5' : 'pb-6 md:py-5'
       }`}
     >
-      {/* 1. SMM Taj Imperia Greeting Header + Kitchen Capsule */}
+      {/* 1. Greeting Header + Kitchen Capsule */}
       <div className="flex items-center justify-between gap-3 pt-1">
         <div>
           <h2 className="text-[20px] md:text-[26px] font-extrabold text-[var(--taj-ink)] leading-tight">
             Hi {firstName} 👋
           </h2>
           <p className="text-[12px] md:text-[13.5px] text-[var(--taj-ink-muted)] mt-0.5 font-medium">
-            Freshly plated bowls, grills &amp; biryani crafted for you.
+            Multi-Cuisine Restaurant • BBQ, Mandi, Biryani, Curries &amp; Platters.
           </p>
         </div>
 
@@ -98,7 +168,7 @@ export function MenuPage({
             type="text"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search Shahi Bowl, Paneer Quinoa, Biryani, Tres Leches..."
+            placeholder="Search tandoori, mandi, biryani, naan, prawns..."
             className="w-full bg-transparent text-[12.5px] md:text-[13.5px] text-[var(--taj-ink)] placeholder:text-[var(--taj-ink-muted)] focus:outline-none"
           />
           {searchQuery && (
@@ -133,61 +203,72 @@ export function MenuPage({
         </div>
       </div>
 
-      {/* 3. Categories Strip (reusing unified component without padding duplication) */}
-      <div className="-mx-3.5 md:-mx-6">
-        <CategoryStrip
-          categories={categories}
-          activeCategory={activeCategory}
-          onSelectCategory={onSelectCategory}
-          onOpenAllCategories={onOpenCategoriesModal}
-        />
-      </div>
+      {/* 3. Categories Strip */}
+      {categories.length > 0 && (
+        <div className="-mx-3.5 md:-mx-6">
+          <CategoryStrip
+            categories={categories}
+            activeCategory={activeCategory}
+            onSelectCategory={onSelectCategory}
+            onOpenAllCategories={onOpenCategoriesModal}
+          />
+        </div>
+      )}
 
-      {/* 4. Quick Reorder Strip */}
-      {!activeCategory && !searchQuery.trim() && dietFilter === 'All' && (
+      {/* 4. Real Order Reorder Strip or Top Live Chef Picks */}
+      {!activeCategory && !searchQuery.trim() && dietFilter === 'All' && highlightItems.length > 0 && (
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <div>
               <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--taj-coral)] inline-flex items-center gap-1">
-                <Sparkles className="w-3 h-3" /> Quick Reorder
+                <Sparkles className="w-3 h-3" /> {hasPastReorders ? 'Quick Reorder' : 'Live Kitchen Highlights'}
               </span>
               <h3 className="text-[14px] md:text-[16px] font-extrabold text-[var(--taj-ink)] flex items-center gap-1.5">
                 <RotateCcw className="w-3.5 h-3.5 text-[var(--taj-pine)]" />
-                <span>Your Recently Ordered</span>
+                <span>{hasPastReorders ? 'Your Recently Ordered' : "Chef's Signature Picks"}</span>
               </h3>
             </div>
             <span className="text-[11px] font-bold text-[var(--taj-ink-muted)]">
-              {recentlyOrdered.length} favorites
+              {highlightItems.length} dishes
             </span>
           </div>
 
           <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
-            {recentlyOrdered.map((dish) => {
+            {highlightItems.map((dish) => {
               const qty = getCartQtyForDish(dish.id);
+              const hasVariants = Array.isArray(dish.portions) && dish.portions.length > 1;
               return (
                 <div
                   key={dish.id}
                   onClick={() => onSelectDish(dish)}
-                  className="w-[196px] md:w-[228px] shrink-0 taj-surface rounded-2xl p-2 flex items-center gap-2.5 cursor-pointer hover:opacity-95 transition"
+                  className="w-[208px] md:w-[236px] shrink-0 taj-surface rounded-2xl p-2 flex items-center gap-2.5 cursor-pointer hover:opacity-95 transition"
                 >
-                  <img
-                    src={dish.image}
-                    alt={dish.name}
-                    className="w-12 h-12 rounded-xl object-cover shrink-0"
-                  />
+                  <div className="w-12 h-12 rounded-xl overflow-hidden shrink-0 border border-[var(--taj-border)]/70">
+                    <DishImage
+                      src={dish.image}
+                      alt={dish.name}
+                      tint={dish.tint}
+                      iconClassName="w-4 h-4 text-[var(--taj-ink-muted)]/60"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-[11.5px] font-bold text-[var(--taj-ink)] truncate">
                       {dish.name}
                     </p>
                     <div className="flex items-center justify-between mt-1">
                       <span className="text-[11.5px] font-extrabold text-[var(--taj-ink)] tabular-nums">
-                        ₹{dish.price.toFixed(0)}
+                        ₹{dish.price.toFixed(0)}{hasVariants ? '+' : ''}
                       </span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onQuickAdd(dish);
+                          if (hasVariants) {
+                            onSelectDish(dish, dish.portions[0]);
+                          } else {
+                            onQuickAdd(dish);
+                          }
                         }}
                         className="w-6 h-6 rounded-full bg-[var(--taj-pine)] text-white flex items-center justify-center cursor-pointer"
                       >
@@ -207,45 +288,123 @@ export function MenuPage({
       )}
 
       {/* 5. Results meta */}
-      <div className="flex items-center justify-between text-[11.5px] font-bold text-[var(--taj-ink-muted)]">
-        <span>
-          Showing {filteredItems.length} {filteredItems.length === 1 ? 'dish' : 'dishes'}
-        </span>
-        <span className="text-[var(--taj-coral)]">Tap card for macros &amp; customization</span>
+      <div className="flex items-center justify-between gap-2 text-[11.5px] font-bold text-[var(--taj-ink-muted)]">
+        <div className="flex items-center gap-2">
+          <span>
+            {loading && items.length === 0
+              ? 'Loading live kitchen menu...'
+              : `Showing ${filteredItems.length} ${filteredItems.length === 1 ? 'dish' : 'dishes'} across ${groupedSections.length} ${groupedSections.length === 1 ? 'category' : 'categories'}`}
+          </span>
+          {activeCategory && (
+            <button
+              type="button"
+              onClick={() => onSelectCategory(null)}
+              className="px-2.5 py-0.5 rounded-full taj-pill text-[10.5px] font-extrabold text-[var(--taj-pine)] cursor-pointer"
+            >
+              Show All Categories
+            </button>
+          )}
+        </div>
+        <span className="hidden sm:inline text-[var(--taj-coral)]">Tap card for options &amp; details</span>
       </div>
 
-      {/* 6. 2-Column Mobile / 4-Column Desktop Studio Cards */}
-      {filteredItems.length === 0 ? (
+      {/* 6. Loading / Error / Empty / Live Categorized Menu */}
+      {loading && items.length === 0 ? (
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
+          {[1, 2, 3, 4].map((n) => (
+            <div key={n} className="taj-surface rounded-[22px] p-2.5 space-y-2.5 animate-pulse">
+              <div className="rounded-[16px] aspect-[4/3.6] bg-[var(--taj-surface-soft)]" />
+              <div className="h-4 w-3/4 rounded bg-[var(--taj-surface-soft)]" />
+              <div className="h-3 w-1/2 rounded bg-[var(--taj-surface-soft)]" />
+              <div className="h-8 rounded-full bg-[var(--taj-surface-soft)]" />
+            </div>
+          ))}
+        </div>
+      ) : error && items.length === 0 ? (
+        <div className="taj-surface rounded-[24px] p-8 text-center space-y-3">
+          <AlertCircle className="w-8 h-8 text-[#DC2626] mx-auto" />
+          <p className="text-[14px] font-extrabold text-[var(--taj-ink)]">{error}</p>
+          {onRetryMenu && (
+            <button
+              type="button"
+              onClick={onRetryMenu}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[var(--taj-pine)] text-white text-[12px] font-bold cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Menu</span>
+            </button>
+          )}
+        </div>
+      ) : filteredItems.length === 0 ? (
         <div className="taj-surface rounded-[24px] p-8 text-center">
           <p className="text-[14px] font-extrabold text-[var(--taj-ink)]">
-            No dishes matched your filter
+            {items.length === 0 ? 'Kitchen menu has no dishes configured yet' : 'No dishes matched your filter'}
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              onSearchChange('');
-              onSelectCategory(null);
-              setDietFilter('All');
-            }}
-            className="mt-3 px-5 py-2 rounded-full bg-[var(--taj-pine)] text-white text-[12px] font-bold cursor-pointer"
-          >
-            Show Full Menu ({items.length})
-          </button>
+          {items.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onSearchChange('');
+                onSelectCategory(null);
+                setDietFilter('All');
+              }}
+              className="mt-3 px-5 py-2 rounded-full bg-[var(--taj-pine)] text-white text-[12px] font-bold cursor-pointer"
+            >
+              Show Full Menu ({items.length})
+            </button>
+          )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
-          {filteredItems.map((dish) => (
-            <DishCard
-              key={dish.id}
-              dish={dish}
-              cartQty={getCartQtyForDish(dish.id)}
-              isFavorite={favorites.includes(dish.id)}
-              onSelectDish={onSelectDish}
-              onQuickAdd={onQuickAdd}
-              onIncrement={onIncrementDish}
-              onDecrement={onDecrementDish}
-              onToggleFavorite={onToggleFavorite}
-            />
+        <div className="space-y-7">
+          {groupedSections.map((section) => (
+            <section key={section.id} id={`menu-cat-${section.id}`} className="space-y-3">
+              <div className="flex items-end justify-between gap-2 pb-1.5 border-b border-[var(--taj-border)]">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[17px] leading-none" aria-hidden="true">
+                      {section.emoji}
+                    </span>
+                    <h3 className="text-[16px] md:text-[18px] font-extrabold text-[var(--taj-ink)] leading-tight">
+                      {section.name}
+                    </h3>
+                    {section.id === 'mandi' && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-[var(--taj-coral-soft)] text-[var(--taj-plum)] text-[10px] font-extrabold">
+                        🎁 Complimentary 500 ml cold drink
+                      </span>
+                    )}
+                    {section.id === 'seafood-seasonal' && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[10px] font-extrabold">
+                        Seasonal Availability
+                      </span>
+                    )}
+                  </div>
+                  {section.subtitle && section.id !== 'mandi' && (
+                    <p className="text-[11px] font-semibold text-[var(--taj-ink-muted)] mt-0.5">
+                      {section.subtitle}
+                    </p>
+                  )}
+                </div>
+                <span className="text-[11px] font-extrabold text-[var(--taj-ink-muted)] shrink-0">
+                  {section.items.length} {section.items.length === 1 ? 'item' : 'items'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 md:gap-4">
+                {section.items.map((dish) => (
+                  <DishCard
+                    key={dish.id}
+                    dish={dish}
+                    cartQty={getCartQtyForDish(dish.id)}
+                    isFavorite={favorites.includes(dish.id)}
+                    onSelectDish={onSelectDish}
+                    onQuickAdd={onQuickAdd}
+                    onIncrement={onIncrementDish}
+                    onDecrement={onDecrementDish}
+                    onToggleFavorite={onToggleFavorite}
+                  />
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}

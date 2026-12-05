@@ -1,18 +1,21 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import {
-  CATEGORIES,
-  MENU_ITEMS,
-  STORE_BRANCHES,
-  AVATAR_PRESETS,
-} from './data/tajData';
+import { AVATAR_PRESETS } from './data/tajData';
 import {
   fetchPublicMenu,
   fetchStoreSettings,
-  resolveEffectiveDishInStock,
+  computeDishAvailability,
   resolveStoreStatusMode,
+  resolveStoreBranch,
+  computeLoyaltyPoints,
   loadTrackedOrderLookups,
-  trackGuestOrders,
+  saveTrackedOrderLookup,
+  syncCustomerOrders,
   cancelGuestOrder,
+  verifyCashfreePayment,
+  loadCustomerAddresses,
+  saveCustomerAddressRecord,
+  deleteCustomerAddressRecord,
+  setDefaultCustomerAddressRecord,
 } from './services/dataService';
 import {
   subscribeTableRealtime,
@@ -20,6 +23,7 @@ import {
   subscribeCustomerAuth,
   signInWithGoogle,
   signOutCustomer,
+  updateCustomerMetadata,
 } from './services/supabaseClient';
 import { AppShell } from './components/AppShell';
 import { StoreStatusBanner } from './components/StoreStatusBanner';
@@ -37,31 +41,84 @@ import { TrackOrderModal } from './components/TrackOrderModal';
 import { MyOrdersModal } from './components/MyOrdersModal';
 import { AvatarPickerModal } from './components/AvatarPickerModal';
 
-const OPEN_TIME = '11:00 AM';
-const CLOSE_TIME = '11:30 PM';
+const DEFAULT_SETTINGS = {
+  orderAlerts: true,
+  batchAlerts: true,
+  whatsappOffers: true,
+  soundEffects: true,
+  defaultSpice: 'Balanced Taj',
+  includeCutlery: true,
+};
 
-const DEFAULT_CART = [
-  {
-    cartKey: 'taj-royal-shahi-bowl::regular::Balanced Taj::',
-    dish: MENU_ITEMS.find((i) => i.id === 'taj-royal-shahi-bowl') || MENU_ITEMS[0],
-    portion: (MENU_ITEMS.find((i) => i.id === 'taj-royal-shahi-bowl') || MENU_ITEMS[0])?.portions?.[0] || null,
-    spiceLevel: 'Balanced Taj',
-    addOns: [],
-    quantity: 1,
-    unitPrice: (MENU_ITEMS.find((i) => i.id === 'taj-royal-shahi-bowl') || MENU_ITEMS[0])?.price || 349,
-  },
-];
+function playSoftCartChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.09);
+    gain.gain.setValueAtTime(0.05, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.17);
+  } catch {}
+}
+
+function loadSavedAvatarState() {
+  try {
+    const raw = localStorage.getItem('smm-taj-avatar-v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.avatar?.id) return parsed;
+    }
+  } catch {}
+  return { avatar: AVATAR_PRESETS.male[0], gender: 'male' };
+}
+
+function loadSavedPrefsState() {
+  try {
+    const raw = localStorage.getItem('smm-taj-prefs-v1');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return { ...DEFAULT_SETTINGS, ...parsed };
+      }
+    }
+  } catch {}
+  return DEFAULT_SETTINGS;
+}
+
+function resolveAvatarById(avatarId, genderHint) {
+  if (!avatarId) return null;
+  const gList = AVATAR_PRESETS[genderHint] || [];
+  const inHint = gList.find((a) => a.id === avatarId);
+  if (inHint) return { avatar: inHint, gender: genderHint };
+  for (const [g, list] of Object.entries(AVATAR_PRESETS)) {
+    const match = list.find((a) => a.id === avatarId);
+    if (match) return { avatar: match, gender: g };
+  }
+  return null;
+}
 
 export default function App({ onNavigatePath }) {
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'menu' | 'cart' | 'offers' | 'profile'
-  const [categories, setCategories] = useState(CATEGORIES);
-  const [menuItems, setMenuItems] = useState(MENU_ITEMS);
+  const [categories, setCategories] = useState([]);
+  const [rawDishes, setRawDishes] = useState([]);
+  const [corners, setCorners] = useState([]);
   const [storeSettings, setStoreSettings] = useState({});
-  const [branches, setBranches] = useState(STORE_BRANCHES);
-  const [selectedBranch, setSelectedBranch] = useState(STORE_BRANCHES[0]);
+  const [menuLoading, setMenuLoading] = useState(true);
+  const [menuLoadedOnce, setMenuLoadedOnce] = useState(false);
+  const [menuError, setMenuError] = useState('');
+
   const [activeCategory, setActiveCategory] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDish, setSelectedDish] = useState(null);
+  const [selectedDishPortion, setSelectedDishPortion] = useState(null);
   const [cart, setCart] = useState(() => {
     try {
       const saved = localStorage.getItem('smm-taj-cart-v1');
@@ -70,9 +127,10 @@ export default function App({ onNavigatePath }) {
         if (Array.isArray(parsed)) return parsed;
       }
     } catch {}
-    return DEFAULT_CART;
+    return [];
   });
   const [orders, setOrders] = useState([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
   const [favorites, setFavorites] = useState(() => {
     try {
       const saved = localStorage.getItem('smm-taj-favs-v1');
@@ -81,25 +139,13 @@ export default function App({ onNavigatePath }) {
         if (Array.isArray(parsed)) return parsed;
       }
     } catch {}
-    return [
-      'taj-royal-shahi-bowl',
-      'harvest-herb-paneer-bowl',
-      'saffron-pistachio-tres-leches',
-    ];
+    return [];
   });
   const [toastMessage, setToastMessage] = useState('');
-  const [points, setPoints] = useState(() => {
-    try {
-      const p = Number(localStorage.getItem('smm-taj-points-v1'));
-      return Number.isFinite(p) && p >= 0 ? p : 520;
-    } catch {
-      return 520;
-    }
-  });
 
   // Kitchen Working Status state: 'open' | 'rush' | 'closed'
   const [statusMode, setStatusMode] = useState('open');
-  const [rushRemainingSeconds, setRushRemainingSeconds] = useState(1200);
+  const [rushRemainingSeconds, setRushRemainingSeconds] = useState(0);
 
   const [theme, setTheme] = useState(() => {
     try {
@@ -126,16 +172,14 @@ export default function App({ onNavigatePath }) {
       return '';
     }
   });
-  const [avatarGender, setAvatarGender] = useState('male');
-  const [activeAvatar, setActiveAvatar] = useState(AVATAR_PRESETS.male[0]);
-  const [settings, setSettings] = useState({
-    orderAlerts: true,
-    batchAlerts: true,
-    whatsappOffers: true,
-    soundEffects: true,
-    defaultSpice: 'Balanced Taj',
-    includeCutlery: true,
-  });
+  const initialAvatarState = useMemo(() => loadSavedAvatarState(), []);
+  const [avatarGender, setAvatarGender] = useState(initialAvatarState.gender);
+  const [activeAvatar, setActiveAvatar] = useState(initialAvatarState.avatar);
+  const [settings, setSettings] = useState(() => loadSavedPrefsState());
+
+  // Customer Saved Addresses
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [selectedAddressId, setSelectedAddressId] = useState(null);
 
   // Modals
   const [categoryExplorerOpen, setCategoryExplorerOpen] = useState(false);
@@ -145,71 +189,238 @@ export default function App({ onNavigatePath }) {
 
   const mainRef = useRef(null);
 
-  const refreshTrackedOrders = useCallback(async () => {
+  const cornersMap = useMemo(() => {
+    const map = new Map();
+    for (const c of corners) {
+      if (c?.id) map.set(String(c.id).trim().toLowerCase(), c);
+    }
+    return map;
+  }, [corners]);
+
+  const menuItems = useMemo(() => {
+    return rawDishes.map((dish) => {
+      const avail = computeDishAvailability(dish, storeSettings, cornersMap);
+      const cMeta = dish.cornerId ? cornersMap.get(String(dish.cornerId).trim().toLowerCase()) : null;
+      return {
+        ...dish,
+        inStockNow: avail.inStockNow,
+        stockReason: avail.reason,
+        cornerName: cMeta?.name || null,
+        cornerType: cMeta?.cornerType || null,
+      };
+    });
+  }, [rawDishes, storeSettings, cornersMap]);
+
+  const selectedBranch = useMemo(() => resolveStoreBranch(storeSettings), [storeSettings]);
+  const points = useMemo(() => computeLoyaltyPoints(orders), [orders]);
+
+  const selectedAddress = useMemo(() => {
+    if (!savedAddresses.length) return null;
+    return savedAddresses.find((a) => a.id === selectedAddressId) ||
+      savedAddresses.find((a) => a.isDefault) ||
+      savedAddresses[0];
+  }, [savedAddresses, selectedAddressId]);
+
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg);
+    setTimeout(() => {
+      setToastMessage((curr) => (curr === msg ? '' : curr));
+    }, 2600);
+  }, []);
+
+  const refreshTrackedOrders = useCallback(async (userOverride = undefined) => {
+    const targetUser = userOverride !== undefined ? userOverride : authUser;
     const lookups = loadTrackedOrderLookups();
-    if (lookups.length === 0) return;
+    if (lookups.length === 0 && !targetUser) {
+      setOrders([]);
+      return;
+    }
+    setOrdersLoading(true);
     try {
-      const liveOrders = await trackGuestOrders(lookups);
+      const liveOrders = await syncCustomerOrders({ user: targetUser, lookups });
       if (Array.isArray(liveOrders)) {
         setOrders(liveOrders);
       }
     } catch {}
+    setOrdersLoading(false);
+  }, [authUser]);
+
+  const refreshAddresses = useCallback(async (userOverride = undefined, phoneOverride = undefined) => {
+    const targetUser = userOverride !== undefined ? userOverride : authUser;
+    const targetPhone = phoneOverride !== undefined ? phoneOverride : userPhone;
+    try {
+      const list = await loadCustomerAddresses({
+        user: targetUser,
+        phone: targetPhone || 'guest',
+      });
+      setSavedAddresses(list);
+    } catch {}
+  }, [authUser, userPhone]);
+
+  const applySettingsStatus = useCallback((cfg) => {
+    if (!cfg || Object.keys(cfg).length === 0) return;
+    setStoreSettings(cfg);
+    const liveMode = resolveStoreStatusMode(cfg);
+    const normalized = liveMode === 'busy' ? 'rush' : liveMode;
+    setStatusMode(normalized);
+    if (normalized === 'rush' && Number(cfg.pauseUntil) > Date.now()) {
+      setRushRemainingSeconds(Math.max(1, Math.ceil((Number(cfg.pauseUntil) - Date.now()) / 1000)));
+    } else if (normalized !== 'rush') {
+      setRushRemainingSeconds(0);
+    }
   }, []);
 
   const refreshLiveMenu = useCallback(async (bypassCache = false) => {
+    if (!menuLoadedOnce) setMenuLoading(true);
+    setMenuError('');
     try {
       const data = await fetchPublicMenu({ bypassCache });
-      if (Array.isArray(data?.dishes) && data.dishes.length > 0) {
-        const cfg = data.settings || {};
-        const available = data.dishes.filter((d) => resolveEffectiveDishInStock(d, cfg));
-        setMenuItems(available.length > 0 ? available : data.dishes);
-      }
-      if (Array.isArray(data?.categories) && data.categories.length > 0) {
-        setCategories(data.categories);
-      }
+      setRawDishes(Array.isArray(data?.dishes) ? data.dishes : []);
+      setCategories(Array.isArray(data?.categories) ? data.categories : []);
+      setCorners(Array.isArray(data?.corners) ? data.corners : []);
       if (data?.settings && Object.keys(data.settings).length > 0) {
-        setStoreSettings(data.settings);
-        const liveMode = resolveStoreStatusMode(data.settings);
-        setStatusMode(liveMode === 'busy' ? 'rush' : liveMode);
-        if ((liveMode === 'rush' || liveMode === 'busy') && Number(data.settings.pauseUntil) > Date.now()) {
-          setRushRemainingSeconds(Math.max(1, Math.ceil((Number(data.settings.pauseUntil) - Date.now()) / 1000)));
-        }
+        applySettingsStatus(data.settings);
       }
-    } catch {}
-  }, []);
+      setMenuLoadedOnce(true);
+    } catch (err) {
+      setMenuError(err?.message || 'Unable to reach SMM Taj Imperia kitchen menu. Tap Retry.');
+    } finally {
+      setMenuLoading(false);
+    }
+  }, [applySettingsStatus, menuLoadedOnce]);
 
   const refreshLiveSettings = useCallback(async () => {
     try {
       const liveCfg = await fetchStoreSettings({ bypassCache: true });
       if (liveCfg && Object.keys(liveCfg).length > 0) {
-        setStoreSettings(liveCfg);
-        const liveMode = resolveStoreStatusMode(liveCfg);
-        setStatusMode(liveMode === 'busy' ? 'rush' : liveMode);
-        if ((liveMode === 'rush' || liveMode === 'busy') && Number(liveCfg.pauseUntil) > Date.now()) {
-          setRushRemainingSeconds(Math.max(1, Math.ceil((Number(liveCfg.pauseUntil) - Date.now()) / 1000)));
-        }
+        applySettingsStatus(liveCfg);
         return liveCfg;
       }
     } catch {}
     return null;
-  }, []);
+  }, [applySettingsStatus]);
+
+  // Keep cart synced with live backend prices/stock once catalog is loaded
+  useEffect(() => {
+    if (!menuLoadedOnce || rawDishes.length === 0) return;
+    const dishMap = new Map(menuItems.map((d) => [d.id, d]));
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const next = [];
+      for (const entry of prev) {
+        const liveDish = entry?.dish?.id ? dishMap.get(entry.dish.id) : null;
+        if (!liveDish) {
+          changed = true;
+          continue;
+        }
+        const livePortion = entry.portion?.id
+          ? (liveDish.portions || []).find((p) => p.id === entry.portion.id) || null
+          : null;
+        const portionDelta = livePortion ? Number(livePortion.delta || 0) : 0;
+        let extraCost = 0;
+        if (entry.ingredientQuantities && typeof entry.ingredientQuantities === 'object') {
+          for (const ing of liveDish.ingredients || []) {
+            const qty = Number(entry.ingredientQuantities[ing.id] ?? ing.defaultQty ?? 1);
+            const base = Number(ing.defaultQty ?? 1);
+            extraCost += Math.max(0, qty - base) * (Number(ing.extraPrice) || 0);
+          }
+        }
+        const liveUnitPrice = Math.max(1, liveDish.price + portionDelta + extraCost);
+        if (liveUnitPrice !== entry.unitPrice || liveDish.inStockNow !== entry.dish.inStockNow || liveDish.image !== entry.dish.image) {
+          changed = true;
+        }
+        next.push({
+          ...entry,
+          dish: liveDish,
+          portion: livePortion,
+          unitPrice: liveUnitPrice,
+        });
+      }
+      return changed ? next : prev;
+    });
+  }, [menuItems, menuLoadedOnce, rawDishes.length]);
+
+  // Verify Cashfree redirect return at App root (works regardless of active tab)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const cfOrderId = params.get('cf_order_id') || params.get('order_id');
+    const isReturn = params.get('cf_return') === '1' || params.get('payment_return') === '1';
+    if (!isReturn || !cfOrderId) return;
+
+    let cancelled = false;
+    (async () => {
+      showToast('Verifying online payment with Cashfree...');
+      try {
+        const storedTok = window.sessionStorage.getItem(`smm_cf_tok_${cfOrderId}`) || '';
+        const res = await verifyCashfreePayment({ cfOrderId, trackingToken: storedTok });
+        if (cancelled) return;
+        if (res?.paid && res?.order) {
+          const cleanId = String(res.order.id || res.orderId || '').replace(/^#/, '');
+          const tok = res.trackingToken || res.order.tracking_token || storedTok;
+          if (cleanId && tok) {
+            saveTrackedOrderLookup(`#${cleanId}`, tok);
+          }
+          setCart([]);
+          await refreshTrackedOrders();
+          setTrackModalOpen(true);
+          showToast(`Payment confirmed! Order #${cleanId} sent to kitchen.`);
+        } else {
+          showToast('Payment was not completed. Your tray is still saved.');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          showToast(err?.message || 'Could not confirm Cashfree payment yet. Check Track Order.');
+        }
+      } finally {
+        if (!cancelled) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [refreshTrackedOrders, showToast]);
 
   useEffect(() => {
     const applyAuthSession = (session) => {
       const user = session?.user || null;
       setAuthUser(user);
       if (user) {
+        const meta = user.user_metadata || {};
         const display =
-          user.user_metadata?.full_name ||
-          user.user_metadata?.name ||
+          meta.full_name ||
+          meta.name ||
           (user.email ? user.email.split('@')[0] : 'SMM Guest');
         setIsLoggedIn(true);
         setUserName(display);
-        try {
-          localStorage.setItem('smm-taj-customer-name', display);
-        } catch {}
+        try { localStorage.setItem('smm-taj-customer-name', display); } catch {}
+        if (meta.phone) {
+          const cleanPh = String(meta.phone).replace(/\D/g, '').slice(-10);
+          if (cleanPh) {
+            setUserPhone(cleanPh);
+            try { localStorage.setItem('smm-taj-customer-phone', cleanPh); } catch {}
+          }
+        }
+        if (meta.avatarId) {
+          const matched = resolveAvatarById(meta.avatarId, meta.avatarGender);
+          if (matched) {
+            setActiveAvatar(matched.avatar);
+            setAvatarGender(matched.gender);
+            try { localStorage.setItem('smm-taj-avatar-v1', JSON.stringify(matched)); } catch {}
+          }
+        }
+        if (meta.storefrontPrefs && typeof meta.storefrontPrefs === 'object') {
+          const mergedPrefs = { ...DEFAULT_SETTINGS, ...meta.storefrontPrefs };
+          setSettings(mergedPrefs);
+          try { localStorage.setItem('smm-taj-prefs-v1', JSON.stringify(mergedPrefs)); } catch {}
+        }
+        refreshTrackedOrders(user);
+        refreshAddresses(user, meta.phone || userPhone);
       } else {
         setIsLoggedIn(false);
+        refreshTrackedOrders(null);
+        refreshAddresses(null, userPhone);
       }
     };
 
@@ -217,11 +428,10 @@ export default function App({ onNavigatePath }) {
     const stopAuth = subscribeCustomerAuth(applyAuthSession);
 
     refreshLiveMenu(false);
-    refreshTrackedOrders();
     const stopDishes = subscribeTableRealtime('store-dishes', 'dishes', () => refreshLiveMenu(true));
     const stopCats = subscribeTableRealtime('store-cats', 'categories', () => refreshLiveMenu(true));
     const stopSettings = subscribeTableRealtime('store-settings', 'store_settings', () => refreshLiveMenu(true));
-    const stopOrders = subscribeTableRealtime('store-orders', 'orders', () => refreshTrackedOrders());
+    const stopCorners = subscribeTableRealtime('store-corners', 'corners', () => refreshLiveMenu(true));
 
     const onVisibilityOrFocus = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -243,7 +453,7 @@ export default function App({ onNavigatePath }) {
       stopDishes();
       stopCats();
       stopSettings();
-      stopOrders();
+      stopCorners();
       clearInterval(settingsPollIv);
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', onVisibilityOrFocus);
@@ -252,7 +462,28 @@ export default function App({ onNavigatePath }) {
         document.removeEventListener('visibilitychange', onVisibilityOrFocus);
       }
     };
-  }, [refreshLiveMenu, refreshLiveSettings, refreshTrackedOrders]);
+  }, [refreshLiveMenu, refreshLiveSettings]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Authenticated realtime orders & addresses subscriptions
+  useEffect(() => {
+    if (!authUser?.id) return undefined;
+    const stopOrders = subscribeTableRealtime(
+      `cust-orders-${authUser.id}`,
+      'orders',
+      () => refreshTrackedOrders(authUser),
+      `user_id=eq.${authUser.id}`
+    );
+    const stopAddrs = subscribeTableRealtime(
+      `cust-addrs-${authUser.id}`,
+      'user_addresses',
+      () => refreshAddresses(authUser, userPhone),
+      `user_id=eq.${authUser.id}`
+    );
+    return () => {
+      stopOrders();
+      stopAddrs();
+    };
+  }, [authUser, userPhone, refreshTrackedOrders, refreshAddresses]);
 
   useEffect(() => {
     try {
@@ -267,12 +498,6 @@ export default function App({ onNavigatePath }) {
   }, [favorites]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('smm-taj-points-v1', String(points));
-    } catch {}
-  }, [points]);
-
-  useEffect(() => {
     mainRef.current?.scrollTo({ top: 0, behavior: 'instant' });
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [activeTab]);
@@ -281,9 +506,7 @@ export default function App({ onNavigatePath }) {
     document.documentElement.setAttribute('data-theme', theme);
     try {
       localStorage.setItem('smm-taj-theme', theme);
-    } catch {
-      // Ignore storage errors in restricted environments
-    }
+    } catch {}
   }, [theme]);
 
   // Keep storefront open/closed/rush synced continuously with IST clock & Admin kitchen timings
@@ -331,19 +554,12 @@ export default function App({ onNavigatePath }) {
     if (!hasActiveOrder) return undefined;
     const iv = setInterval(() => {
       refreshTrackedOrders();
-    }, 12000);
+    }, 10000);
     return () => clearInterval(iv);
   }, [hasActiveOrder, refreshTrackedOrders]);
 
-  const showToast = (msg) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage((curr) => (curr === msg ? '' : curr));
-    }, 2200);
-  };
-
-  const effectiveOpenTime = storeSettings.openTime || storeSettings.storeOpenTime || OPEN_TIME;
-  const effectiveCloseTime = storeSettings.closeTime || storeSettings.storeCloseTime || CLOSE_TIME;
+  const effectiveOpenTime = selectedBranch.openTime;
+  const effectiveCloseTime = selectedBranch.closeTime;
 
   const handleRefreshKitchenStatus = async () => {
     const cfg = (await refreshLiveSettings()) || storeSettings;
@@ -367,7 +583,7 @@ export default function App({ onNavigatePath }) {
     try {
       await signInWithGoogle();
     } catch (err) {
-      showToast(err?.message || 'Add Google Client ID & Secret in Supabase Dashboard to sign in');
+      showToast(err?.message || 'Unable to start Google Sign-In. Check Supabase OAuth config.');
     }
   };
 
@@ -377,11 +593,11 @@ export default function App({ onNavigatePath }) {
     } catch {}
     setAuthUser(null);
     setIsLoggedIn(false);
+    setUserName('Guest');
+    try { localStorage.removeItem('smm-taj-customer-name'); } catch {}
     showToast('Signed out of SMM Taj Imperia');
-  };
-
-  const handleCycleStatusMode = () => {
-    handleRefreshKitchenStatus();
+    refreshTrackedOrders(null);
+    refreshAddresses(null, userPhone);
   };
 
   const handleSelectTheme = (nextTheme) => {
@@ -411,6 +627,10 @@ export default function App({ onNavigatePath }) {
   );
 
   const addToCart = ({ dish, portion, spiceLevel, addOns = [], ingredientQuantities = undefined, quantity = 1, unitPrice }) => {
+    if (dish.inStockNow === false) {
+      showToast(`${dish.name} is currently unavailable (${dish.stockReason || 'Sold Out'})`);
+      return;
+    }
     const portionId = portion?.id || 'default';
     const addOnIds = addOns.map((a) => a.id).toSorted().join(',');
     const cartKey = `${dish.id}::${portionId}::${spiceLevel}::${addOnIds}`;
@@ -425,17 +645,26 @@ export default function App({ onNavigatePath }) {
       return [...prev, { cartKey, dish, portion, spiceLevel, addOns, ingredientQuantities, quantity, unitPrice }];
     });
 
+    if (settings.soundEffects) {
+      playSoftCartChime();
+    }
     showToast(`Added ${dish.name} to cart`);
   };
 
   const handleQuickAdd = (dish) => {
+    if (dish.inStockNow === false) {
+      showToast(`${dish.name} is ${dish.stockReason || 'currently unavailable'}`);
+      return;
+    }
+    const defaultPortion = dish.portions?.[0] || null;
+    const spiceMatch = (dish.spiceLevels || []).find((s) => s === settings.defaultSpice);
     addToCart({
       dish,
-      portion: dish.portions?.[0] || null,
-      spiceLevel: settings.defaultSpice || dish.spiceLevels?.[0] || 'Balanced Taj',
+      portion: defaultPortion,
+      spiceLevel: spiceMatch || dish.spiceLevels?.[0] || settings.defaultSpice || 'Classic',
       addOns: [],
       quantity: 1,
-      unitPrice: dish.price,
+      unitPrice: Number(dish.price || 0) + (Number(defaultPortion?.delta) || 0),
     });
   };
 
@@ -475,40 +704,149 @@ export default function App({ onNavigatePath }) {
     });
   };
 
-  const handleAddAddress = (labelText, branchLabel) => {
-    const newLoc = {
-      id: `addr-${Date.now()}`,
-      label: labelText,
-      branch: branchLabel,
-      eta: '20–26 mins',
-      distance: '2.0 km away',
-      mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(labelText)}`,
-    };
-    setBranches((prev) => [newLoc, ...prev]);
-    setSelectedBranch(newLoc);
-    showToast(`Delivering to ${labelText}`);
+  const handleSaveAddress = async (addrObj) => {
+    const next = await saveCustomerAddressRecord({
+      user: authUser,
+      phone: userPhone || addrObj.phone || 'guest',
+      addrObj,
+    });
+    setSavedAddresses(next);
+    if (next[0]?.id) setSelectedAddressId(next[0].id);
+    showToast(`Saved address "${addrObj.label || 'Delivery Pin'}"`);
+    return next;
+  };
+
+  const handleDeleteAddress = async (addressId) => {
+    const next = await deleteCustomerAddressRecord({
+      user: authUser,
+      phone: userPhone || 'guest',
+      addressId,
+    });
+    setSavedAddresses(next);
+    if (selectedAddressId === addressId) {
+      setSelectedAddressId(next[0]?.id || null);
+    }
+    showToast('Address removed');
+  };
+
+  const handleSetDefaultAddress = async (addressId) => {
+    const next = await setDefaultCustomerAddressRecord({
+      user: authUser,
+      phone: userPhone || 'guest',
+      addressId,
+    });
+    setSavedAddresses(next);
+    setSelectedAddressId(addressId);
+    showToast('Default delivery address updated');
   };
 
   const handleReorder = (ord) => {
-    const itemsToAdd = (ord.itemIds || [])
-      .map((id) => menuItems.find((m) => m.id === id))
-      .filter(Boolean);
-    itemsToAdd.forEach((dish) => handleQuickAdd(dish));
+    const rawItems = Array.isArray(ord.rawItems) ? ord.rawItems : [];
+    let addedCount = 0;
+    let skippedCount = 0;
+
+    if (rawItems.length > 0) {
+      for (const item of rawItems) {
+        const dish = menuItems.find((m) => m.id === item?.id || m.name === item?.name);
+        if (!dish || dish.inStockNow === false) {
+          skippedCount += 1;
+          continue;
+        }
+        const portion = item.portionId
+          ? (dish.portions || []).find((p) => p.id === item.portionId) || dish.portions?.[0] || null
+          : dish.portions?.[0] || null;
+        const unitPrice = dish.price + (portion ? Number(portion.delta || 0) : 0);
+        addToCart({
+          dish,
+          portion,
+          spiceLevel: item.spiceLevel || item.spice || dish.spiceLevels?.[0] || 'Classic',
+          addOns: [],
+          quantity: Math.max(1, Number(item.quantity ?? item.qty ?? 1) || 1),
+          unitPrice,
+        });
+        addedCount += 1;
+      }
+    } else {
+      for (const id of ord.itemIds || []) {
+        const dish = menuItems.find((m) => m.id === id);
+        if (!dish || dish.inStockNow === false) {
+          skippedCount += 1;
+          continue;
+        }
+        handleQuickAdd(dish);
+        addedCount += 1;
+      }
+    }
+
+    if (addedCount === 0) {
+      showToast('Those items are currently unavailable on the menu.');
+      return;
+    }
+    if (skippedCount > 0) {
+      showToast(`Added ${addedCount} items (${skippedCount} currently unavailable)`);
+    }
     setActiveTab('cart');
   };
 
   const handleSelectItemById = (itemId) => {
     const found = menuItems.find((i) => i.id === itemId);
-    if (found) setSelectedDish(found);
+    if (found) {
+      setSelectedDish(found);
+      setSelectedDishPortion(null);
+    }
+  };
+
+  const handleUpdateCustomerName = (nameVal) => {
+    const clean = String(nameVal || '');
+    setUserName(clean || 'Guest');
+    try { localStorage.setItem('smm-taj-customer-name', clean || 'Guest'); } catch {}
+    if (authUser && clean.trim().length >= 2) {
+      updateCustomerMetadata({ full_name: clean.trim() });
+    }
+  };
+
+  const handleUpdatePhone = (phoneVal) => {
+    const clean = String(phoneVal || '').replace(/\D/g, '').slice(-10);
+    setUserPhone(clean);
+    try { localStorage.setItem('smm-taj-customer-phone', clean); } catch {}
+    if (authUser && /^[6-9]\d{9}$/.test(clean)) {
+      updateCustomerMetadata({ phone: clean });
+    }
+    refreshAddresses(authUser, clean);
+  };
+
+  const handleUpdatePrefs = (patch) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch };
+      try { localStorage.setItem('smm-taj-prefs-v1', JSON.stringify(next)); } catch {}
+      if (authUser) {
+        updateCustomerMetadata({ storefrontPrefs: next });
+      }
+      return next;
+    });
+    showToast('Preferences saved');
+  };
+
+  const handleSelectAvatar = (av, gender) => {
+    setActiveAvatar(av);
+    setAvatarGender(gender);
+    try { localStorage.setItem('smm-taj-avatar-v1', JSON.stringify({ avatar: av, gender })); } catch {}
+    if (authUser && av?.id) {
+      updateCustomerMetadata({ avatarId: av.id, avatarGender: gender });
+    }
+    showToast(`Avatar updated to ${av.label}`);
   };
 
   const upsellItems = useMemo(() => {
     const inCartIds = new Set(cart.map((c) => c.dish.id));
-    return menuItems.filter(
-      (i) =>
-        !inCartIds.has(i.id) &&
-        (i.category === 'desserts' || i.category === 'coolers')
-    ).slice(0, 2);
+    return menuItems
+      .filter(
+        (i) =>
+          i.inStockNow !== false &&
+          !inCartIds.has(i.id) &&
+          (i.category === 'desserts' || i.category === 'coolers')
+      )
+      .slice(0, 2);
   }, [cart, menuItems]);
 
   return (
@@ -519,6 +857,8 @@ export default function App({ onNavigatePath }) {
         rushRemainingSeconds={rushRemainingSeconds}
         openTime={effectiveOpenTime}
         closeTime={effectiveCloseTime}
+        closedReason={storeSettings.storeClosedReason}
+        pauseReason={storeSettings.pauseReason}
       />
 
       {/* Top Navigation Bar */}
@@ -529,24 +869,27 @@ export default function App({ onNavigatePath }) {
         onOpenTrack={() => setTrackModalOpen(true)}
         onOpenOrdersModal={() => setMyOrdersModalOpen(true)}
         hasActiveOrder={hasActiveOrder}
+        orders={orders}
+        storeSettings={storeSettings}
         cartCount={cartCount}
         cartTotal={cartTotal}
         selectedBranch={selectedBranch}
-        onSelectBranch={(loc) => {
-          setSelectedBranch(loc);
-          showToast(`Kitchen updated to ${loc.label}`);
-        }}
+        selectedAddress={selectedAddress}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onSelectItemById={handleSelectItemById}
         isLoggedIn={isLoggedIn}
+        authUser={authUser}
         userName={userName}
+        userPhone={userPhone}
         activeAvatar={activeAvatar}
         theme={theme}
         onToggleTheme={handleToggleTheme}
         statusMode={statusMode}
         rushRemainingSeconds={rushRemainingSeconds}
-        onCycleStatusMode={handleCycleStatusMode}
+        openTime={effectiveOpenTime}
+        closeTime={effectiveCloseTime}
+        onCycleStatusMode={handleRefreshKitchenStatus}
         onSignOut={handleSignOut}
         onSignIn={handleSignIn}
       />
@@ -559,13 +902,19 @@ export default function App({ onNavigatePath }) {
         {activeTab === 'home' && (
           <div className="space-y-2 md:space-y-3 animate-pop-in">
             <HeroBanner
+              items={menuItems}
+              loading={menuLoading}
+              storeSettings={storeSettings}
               statusMode={statusMode}
               rushRemainingSeconds={rushRemainingSeconds}
               openTime={effectiveOpenTime}
               closeTime={effectiveCloseTime}
               onOrderFeatured={(id) => {
                 const match = menuItems.find((m) => m.id === id) || menuItems[0];
-                if (match) setSelectedDish(match);
+                if (match) {
+                  setSelectedDish(match);
+                  setSelectedDishPortion(null);
+                }
               }}
               onExploreMenu={() => {
                 document
@@ -578,13 +927,20 @@ export default function App({ onNavigatePath }) {
               <MenuPage
                 items={menuItems}
                 categories={categories}
+                orders={orders}
+                loading={menuLoading}
+                error={menuError}
+                onRetryMenu={() => refreshLiveMenu(true)}
                 cart={cart}
                 activeCategory={activeCategory}
                 onSelectCategory={setActiveCategory}
                 onOpenCategoriesModal={() => setCategoryExplorerOpen(true)}
                 searchQuery={searchQuery}
                 onSearchChange={setSearchQuery}
-                onSelectDish={(dish) => setSelectedDish(dish)}
+                onSelectDish={(dish, portion = null) => {
+                  setSelectedDish(dish);
+                  setSelectedDishPortion(portion);
+                }}
                 onQuickAdd={handleQuickAdd}
                 onIncrementDish={handleQuickAdd}
                 onDecrementDish={handleDecrementDish}
@@ -599,6 +955,7 @@ export default function App({ onNavigatePath }) {
 
             <StoreFooter
               selectedBranch={selectedBranch}
+              storeSettings={storeSettings}
               statusMode={statusMode}
               openTime={effectiveOpenTime}
               closeTime={effectiveCloseTime}
@@ -612,13 +969,20 @@ export default function App({ onNavigatePath }) {
           <MenuPage
             items={menuItems}
             categories={categories}
+            orders={orders}
+            loading={menuLoading}
+            error={menuError}
+            onRetryMenu={() => refreshLiveMenu(true)}
             cart={cart}
             activeCategory={activeCategory}
             onSelectCategory={setActiveCategory}
             onOpenCategoriesModal={() => setCategoryExplorerOpen(true)}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
-            onSelectDish={(dish) => setSelectedDish(dish)}
+            onSelectDish={(dish, portion = null) => {
+              setSelectedDish(dish);
+              setSelectedDishPortion(portion);
+            }}
             onQuickAdd={handleQuickAdd}
             onIncrementDish={handleQuickAdd}
             onDecrementDish={handleDecrementDish}
@@ -635,16 +999,18 @@ export default function App({ onNavigatePath }) {
             cart={cart}
             selectedBranch={selectedBranch}
             storeSettings={storeSettings}
+            corners={corners}
+            authUser={authUser}
             userName={userName}
             userPhone={userPhone}
-            onUpdateCustomerName={(nameVal) => {
-              setUserName(nameVal);
-              try { localStorage.setItem('smm-taj-customer-name', nameVal); } catch {}
-            }}
-            onUpdatePhone={(phoneVal) => {
-              setUserPhone(phoneVal);
-              try { localStorage.setItem('smm-taj-customer-phone', phoneVal); } catch {}
-            }}
+            savedAddresses={savedAddresses}
+            selectedAddress={selectedAddress}
+            onSaveAddress={handleSaveAddress}
+            onSelectAddress={(addr) => setSelectedAddressId(addr.id)}
+            activeOrdersCount={orders.filter((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status)).length}
+            includeCutlery={settings.includeCutlery}
+            onUpdateCustomerName={handleUpdateCustomerName}
+            onUpdatePhone={handleUpdatePhone}
             upsellItems={upsellItems}
             statusMode={statusMode}
             rushRemainingSeconds={rushRemainingSeconds}
@@ -654,8 +1020,10 @@ export default function App({ onNavigatePath }) {
             onQuickAdd={handleQuickAdd}
             onClearCart={() => setCart([])}
             onBrowseMenu={() => setActiveTab('menu')}
-            onAwardPoints={(pts) => setPoints((p) => p + pts)}
-            onOrderCreated={(newOrd) => setOrders((prev) => [newOrd, ...prev.filter((p) => p.id !== newOrd.id)])}
+            onOrderCreated={(newOrd) => {
+              setOrders((prev) => [newOrd, ...prev.filter((p) => p.id !== newOrd.id)]);
+              refreshTrackedOrders();
+            }}
             onOpenTrack={() => setTrackModalOpen(true)}
           />
         )}
@@ -663,6 +1031,14 @@ export default function App({ onNavigatePath }) {
         {activeTab === 'offers' && (
           <OffersPage
             points={points}
+            orders={orders}
+            storeSettings={storeSettings}
+            corners={corners}
+            onApplyCodeInCart={(code) => {
+              try { localStorage.setItem('smm-taj-pending-promo', code); } catch {}
+              setActiveTab('cart');
+              showToast(`Selected code ${code} for your tray`);
+            }}
             onBrowseMenu={() => setActiveTab('menu')}
           />
         )}
@@ -675,6 +1051,9 @@ export default function App({ onNavigatePath }) {
             onSignIn={handleSignIn}
             onSignOut={handleSignOut}
             userName={userName}
+            userPhone={userPhone}
+            onUpdateCustomerName={handleUpdateCustomerName}
+            onUpdatePhone={handleUpdatePhone}
             activeAvatar={activeAvatar}
             onOpenAvatarPicker={() => setAvatarPickerOpen(true)}
             orders={orders}
@@ -684,23 +1063,24 @@ export default function App({ onNavigatePath }) {
             onOpenOrdersModal={() => setMyOrdersModalOpen(true)}
             onOpenTrackModal={() => setTrackModalOpen(true)}
             onOpenOffers={() => setActiveTab('offers')}
-            branches={branches}
             selectedBranch={selectedBranch}
-            onSelectBranch={(loc) => {
-              setSelectedBranch(loc);
-              showToast(`Active address: ${loc.label}`);
+            savedAddresses={savedAddresses}
+            selectedAddress={selectedAddress}
+            onSelectAddress={(addr) => {
+              setSelectedAddressId(addr.id);
+              showToast(`Active address: ${addr.label || addr.address}`);
             }}
-            onAddAddress={handleAddAddress}
+            onSaveAddress={handleSaveAddress}
+            onDeleteAddress={handleDeleteAddress}
+            onSetDefaultAddress={handleSetDefaultAddress}
             settings={settings}
-            onUpdateSettings={(patch) => {
-              setSettings((prev) => ({ ...prev, ...patch }));
-              showToast('Preferences saved');
-            }}
+            onUpdateSettings={handleUpdatePrefs}
             theme={theme}
             onSelectTheme={handleSelectTheme}
             statusMode={statusMode}
             openTime={effectiveOpenTime}
             closeTime={effectiveCloseTime}
+            storeSettings={storeSettings}
             onRefreshStatus={handleRefreshKitchenStatus}
           />
         )}
@@ -714,6 +1094,7 @@ export default function App({ onNavigatePath }) {
         onOpenTrack={() => setTrackModalOpen(true)}
         cartCount={cartCount}
         cartTotal={cartTotal}
+        storeSettings={storeSettings}
         hasActiveOrder={hasActiveOrder}
         activeAvatar={activeAvatar}
         isLoggedIn={isLoggedIn}
@@ -734,9 +1115,14 @@ export default function App({ onNavigatePath }) {
       {selectedDish && (
         <DishDetailModal
           dish={selectedDish}
+          initialPortion={selectedDishPortion}
+          defaultSpice={settings.defaultSpice}
           isFavorite={favorites.includes(selectedDish.id)}
           onToggleFavorite={handleToggleFavorite}
-          onClose={() => setSelectedDish(null)}
+          onClose={() => {
+            setSelectedDish(null);
+            setSelectedDishPortion(null);
+          }}
           onAddToCart={addToCart}
         />
       )}
@@ -746,6 +1132,7 @@ export default function App({ onNavigatePath }) {
         categories={categories}
         items={menuItems}
         activeCategory={activeCategory}
+        mainCornerImage={selectedBranch.mainCornerImage}
         onSelectCategory={(cat) => {
           setActiveCategory(cat);
           setActiveTab('menu');
@@ -756,9 +1143,15 @@ export default function App({ onNavigatePath }) {
       <TrackOrderModal
         open={trackModalOpen}
         orders={orders}
+        storeSettings={storeSettings}
+        onRefresh={() => refreshTrackedOrders()}
         onClose={() => setTrackModalOpen(false)}
         onViewMyOrders={() => setMyOrdersModalOpen(true)}
         onBrowseMenu={() => setActiveTab('menu')}
+        onLookupOrder={async (orderIdInput, tokenInput) => {
+          saveTrackedOrderLookup(orderIdInput, tokenInput);
+          await refreshTrackedOrders();
+        }}
         onCancelOrder={async (ord) => {
           await cancelGuestOrder({
             orderId: ord.rawId || ord.id,
@@ -773,6 +1166,7 @@ export default function App({ onNavigatePath }) {
       <MyOrdersModal
         open={myOrdersModalOpen}
         orders={orders}
+        loading={ordersLoading}
         onClose={() => setMyOrdersModalOpen(false)}
         onReorder={handleReorder}
         onTrackOrder={() => setTrackModalOpen(true)}
@@ -783,11 +1177,7 @@ export default function App({ onNavigatePath }) {
         open={avatarPickerOpen}
         currentAvatar={activeAvatar}
         currentGender={avatarGender}
-        onSelectAvatar={(av, gender) => {
-          setActiveAvatar(av);
-          setAvatarGender(gender);
-          showToast(`Avatar updated to ${av.label}`);
-        }}
+        onSelectAvatar={handleSelectAvatar}
         onClose={() => setAvatarPickerOpen(false)}
       />
     </AppShell>

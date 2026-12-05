@@ -8,6 +8,14 @@ import { onRequest as cashfreeCreateHandler } from '../functions/api/cashfree-cr
 import { onRequest as cashfreeWebhookHandler } from '../functions/api/cashfree-webhook.js';
 import { onRequest as r2UploadHandler } from '../functions/api/r2-upload.js';
 import { verifySignedPayload } from '../functions/api/_auth.js';
+import {
+  normalizeDishFromDb,
+  normalizeOrderFromDb,
+  computeDishAvailability,
+  resolveStoreBranch,
+  computeLoyaltyPoints,
+} from '../src/services/dataService.js';
+import { CATEGORIES, MENU_ITEMS, MENU_POLICIES } from '../src/data/tajData.js';
 
 const TEST_ENV = {
   NODE_ENV: 'test',
@@ -222,5 +230,129 @@ describe('SMM Taj Imperia Backend Security & Logic', () => {
       env: TEST_ENV,
     });
     assert.equal(r2NoAuth.status, 401);
+  });
+
+  it('normalizes live DB dishes, orders, availability, branch config, and loyalty points with zero dummy data', () => {
+    const dish = normalizeDishFromDb({
+      id: 'live-biryani',
+      name: 'Live Nizami Biryani',
+      category: 'dum-biryani',
+      price: 429,
+      diet: 'Non-Veg',
+      in_stock: true,
+      instructions: JSON.stringify(['Slow steamed in copper handi', 'Served with raita']),
+      portions: JSON.stringify([{ id: 'handi', label: 'Clay Handi', delta: 0 }]),
+    });
+    assert.ok(Array.isArray(dish.instructions));
+    assert.equal(dish.instructions.length, 2);
+    assert.equal(dish.dietary, 'Non-Veg');
+
+    const cornersMap = new Map([
+      ['chai-corner', { id: 'chai-corner', name: 'Chai Corner', isEnabledByKitchen: true, isOpenByCorner: false }],
+    ]);
+    assert.equal(computeDishAvailability(dish, {}, cornersMap).inStockNow, true);
+    assert.equal(
+      computeDishAvailability({ ...dish, cornerId: 'chai-corner' }, {}, cornersMap).inStockNow,
+      false
+    );
+
+    const ord = normalizeOrderFromDb({
+      id: '#TAJ-778899',
+      created_at: Date.now(),
+      status: 'delivered',
+      total: '₹500',
+      delivery_address: '12th Cross, Ramanagara',
+      items: [{ id: 'live-biryani', name: 'Live Nizami Biryani', quantity: 1 }],
+    });
+    assert.equal(ord.address, '12th Cross, Ramanagara');
+    assert.equal(ord.rawStatus, 'delivered');
+    assert.equal(computeLoyaltyPoints([]), 0);
+    assert.equal(computeLoyaltyPoints([ord]), 100);
+
+    const branch = resolveStoreBranch({
+      restaurantName: 'SMM Taj Imperia',
+      openTime: '11:00 AM',
+      closeTime: '1:30 AM',
+      deliveryRadiusKm: 9,
+      restaurantPhone: '+91 90000 11111',
+    });
+    assert.equal(branch.openTime, '11:00 AM');
+    assert.equal(branch.closeTime, '1:30 AM');
+    assert.equal(branch.deliveryRadiusKm, 9);
+    assert.equal(branch.phone, '+91 90000 11111');
+  });
+
+  it('enforces SMM Taj Imperia 15 categories, 89 menu items, empty images, veg/non-veg rules, and variant pricing', async () => {
+    assert.equal(CATEGORIES.length, 15);
+    assert.equal(MENU_ITEMS.length, 89);
+    assert.equal(MENU_POLICIES.length, 14);
+    assert.ok(CATEGORIES.every(c => (c.image || '') === ''));
+    assert.ok(MENU_ITEMS.every(d => (d.image || '') === ''));
+
+    // Empty image in DB must normalize to empty string (no stock/other dish image leakage)
+    const emptyImgDish = normalizeDishFromDb({
+      id: 'chicken-65',
+      name: 'Chicken 65',
+      category: 'chinese-dry',
+      price: 350,
+      image: '',
+      diet: 'Non-Veg',
+      in_stock: true,
+    });
+    assert.equal(emptyImgDish.image, '');
+    assert.deepEqual(emptyImgDish.spiceLevels, []);
+
+    // Food classification rules (Seafood & Egg must NOT be Vegetarian)
+    const seafoodItems = MENU_ITEMS.filter(d => d.category === 'seafood-seasonal');
+    const eggItems = MENU_ITEMS.filter(d => d.category === 'egg-items');
+    assert.equal(seafoodItems.length, 10);
+    assert.equal(eggItems.length, 5);
+    assert.ok(seafoodItems.every(d => d.dietary === 'Non-Veg'));
+    assert.ok(eggItems.every(d => d.dietary === 'Non-Veg'));
+
+    const vegIds = new Set([
+      ...MENU_ITEMS.filter(d => ['indian-bread', 'vegetarian-items', 'desserts'].includes(d.category)).map(d => d.id),
+      'jeera-rice',
+      'ghee-rice-gr',
+      'veg-fried-rice',
+      'paneer-fried-rice',
+    ]);
+    assert.equal(vegIds.size, 18);
+    assert.ok(MENU_ITEMS.every(d => d.dietary === (vegIds.has(d.id) ? 'Veg' : 'Non-Veg')));
+
+    const variantItems = MENU_ITEMS.filter(d => Array.isArray(d.portions) && d.portions.length > 0);
+    assert.equal(variantItems.length, 11);
+    assert.equal(variantItems.reduce((acc, d) => acc + d.portions.length, 0), 22);
+
+    const platter = MENU_ITEMS.find(d => d.id === 'tandoor-non-veg-platter');
+    assert.ok(platter);
+    assert.equal(platter.price, 2200);
+    assert.equal(platter.isCombo, true);
+    assert.equal(platter.comboItems.length, 4);
+    assert.equal(platter.dietary, 'Non-Veg');
+
+    // Authoritative checkout quote with Half/Full, Mandi Regular/Large, and Combo Platter
+    const quoteRes = await checkoutHandler({
+      request: jsonReq('https://smmtaj-ramanagara.foodbliz.in/api/checkout', 'POST', {
+        items: [
+          { id: 'tandoori-chicken', quantity: 1, portionId: 'full' }, // 299 + 251 = 550
+          { id: 'mutton-mandi', quantity: 1, portionId: 'large' }, // 1370 + 430 = 1800
+          { id: 'tandoor-non-veg-platter', quantity: 1 }, // 2200
+        ],
+        lat: 12.7214574,
+        lng: 77.2829333,
+        catalogDishes: MENU_ITEMS,
+      }),
+      env: TEST_ENV,
+    });
+    assert.equal(quoteRes.status, 200);
+    const quote = await quoteRes.json();
+    assert.equal(quote.subtotal, 4550);
+    assert.equal(quote.items[0].price, 550);
+    assert.equal(quote.items[0].portionLabel, 'Full');
+    assert.equal(quote.items[1].price, 1800);
+    assert.equal(quote.items[1].portionLabel, 'Large');
+    assert.equal(quote.items[2].price, 2200);
+    assert.equal(quote.items[2].comboItems.length, 4);
   });
 });

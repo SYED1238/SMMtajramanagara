@@ -311,15 +311,8 @@ export const DEFAULT_RIDERS = [
 ];
 
 export const CANONICAL_CATEGORY_IMAGES = {
-  'all': '/images/hero-taj.jpg',
-  'cat-all': '/images/hero-taj.jpg',
-  'royal-bowls': '/images/hero-taj.jpg',
-  'fresh-harvest': '/images/bowl-harvest.jpg',
-  'charcoal-grill': '/images/grill-platter.jpg',
-  'dum-biryani': '/images/nizami-biryani.jpg',
-  'artisanal-wraps': '/images/wrap-melt.jpg',
-  'desserts': '/images/dessert-saffron.jpg',
-  'coolers': '/images/cooler-drinks.jpg'
+  'all': '/images/taj-logo.png',
+  'cat-all': '/images/taj-logo.png'
 };
 
 export function isComboCategory(cat) {
@@ -390,6 +383,43 @@ export function parseComboItemsFromText(text) {
     .slice(0, 40);
 }
 
+export function normalizePortions(raw) {
+  let arr = raw;
+  if (typeof arr === 'string') {
+    const trimmed = arr.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        arr = JSON.parse(trimmed);
+      } catch {
+        arr = [];
+      }
+    } else {
+      arr = [];
+    }
+  }
+  if (!Array.isArray(arr)) return [];
+  const seen = new Set();
+  const portions = [];
+  for (let i = 0; i < arr.length; i++) {
+    const entry = arr[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const label = String(entry.label ?? entry.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 48);
+    if (!label) continue;
+    const rawId = String(entry.id || label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `opt-${i + 1}`).slice(0, 32);
+    let id = rawId;
+    let suffix = 2;
+    while (seen.has(id)) {
+      id = `${rawId}-${suffix++}`;
+    }
+    seen.add(id);
+    const parsedDelta = Number(entry.delta ?? 0);
+    const delta = Number.isFinite(parsedDelta) ? Math.max(-500, Math.min(2000, Math.round(parsedDelta))) : 0;
+    portions.push({ id, label, delta });
+    if (portions.length >= 12) break;
+  }
+  return portions;
+}
+
 export const DEFAULT_CATEGORIES = TAJ_CATEGORIES.map((c, idx) => ({
   id: c.id,
   name: c.label,
@@ -408,40 +438,27 @@ export const DEFAULT_DISHES = TAJ_MENU_ITEMS.map((d, idx) => ({
   categoryName: d.categoryName,
   price: d.price,
   originalPrice: d.originalPrice,
-  badge: d.badge,
-  time: d.prepTime || '18-24 min',
-  prepTime: d.prepTime || '18-24 min',
-  calories: d.calories,
-  diet: d.diet,
-  dietary: d.dietary,
-  shortDesc: d.shortDesc,
-  description: d.description,
-  desc: d.description,
-  image: d.image,
-  portions: d.portions,
-  spiceLevels: d.spiceLevels,
-  ingredients: d.ingredients,
-  inStock: true,
+  isCombo: Boolean(d.isCombo),
+  comboItems: normalizeComboItems(d.comboItems),
+  badge: d.badge || '',
+  time: d.prepTime || '15-20 min',
+  prepTime: d.prepTime || '15-20 min',
+  calories: d.calories || '',
+  diet: d.diet || 'Non-Veg',
+  dietary: d.dietary || d.diet || 'Non-Veg',
+  shortDesc: d.shortDesc || '',
+  description: d.description || '',
+  desc: d.description || '',
+  image: sanitizeDishImageUrl(d.image || ''),
+  portions: normalizePortions(d.portions),
+  spiceLevels: Array.isArray(d.spiceLevels) ? d.spiceLevels : [],
+  ingredients: Array.isArray(d.ingredients) ? d.ingredients : [],
+  inStock: d.inStock !== false,
   sortOrder: idx + 1
 }));
 
-// Available food images for quick selection in Admin
-export const PRESET_FOOD_IMAGES = [
-  { name: 'Taj Royal Bowl', path: '/images/hero-taj.jpg' },
-  { name: 'Harvest Grain Bowl', path: '/images/bowl-harvest.jpg' },
-  { name: 'Charcoal Grill Platter', path: '/images/grill-platter.jpg' },
-  { name: 'Nizami Dum Biryani', path: '/images/nizami-biryani.jpg' },
-  { name: 'Melt Artisanal Wrap', path: '/images/wrap-melt.jpg' },
-  { name: 'Saffron Tres Leches', path: '/images/dessert-saffron.jpg' },
-  { name: 'Rose Mint Cooler', path: '/images/cooler-drinks.jpg' },
-  { name: 'Hyderabadi Dum Biryani', path: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=500&auto=format&fit=crop&q=80' },
-  { name: 'Royal Mutton Biryani', path: 'https://images.unsplash.com/photo-1633945274405-b6c8069047b0?w=500&auto=format&fit=crop&q=80' },
-  { name: 'Arabian Mandi Platter', path: 'https://images.unsplash.com/photo-1544025162-d76694265947?w=500&auto=format&fit=crop&q=80' },
-  { name: 'Tandoori Chicken Clay Oven', path: 'https://images.unsplash.com/photo-1599488615731-7e5c2823ff28?w=500&auto=format&fit=crop&q=80' },
-  { name: 'Chicken Tikka Skewers', path: 'https://images.unsplash.com/photo-1626777552726-4a6b54c97e46?w=500&auto=format&fit=crop&q=80' },
-  { name: 'Royal Butter Chicken Gravy', path: 'https://images.unsplash.com/photo-1603894584373-5ac82b2ae398?w=500&auto=format&fit=crop&q=80' },
-  { name: 'Butter Naan Tandoori', path: 'https://images.unsplash.com/photo-1626074353765-517a681e40be?w=500&auto=format&fit=crop&q=80' }
-];
+// Presets are populated dynamically from manually uploaded restaurant R2 gallery photos
+export const PRESET_FOOD_IMAGES = [];
 
 /**
  * Sanitizes dish image URLs to ensure they never expire.
@@ -1038,7 +1055,7 @@ class QuickBiteDataService {
         }
       }
 
-      const MENU_VERSION = 'smm_taj_v1';
+      const MENU_VERSION = 'smm_taj_v2';
       const storedVersion = localStorage.getItem('cryspy_menu_version');
 
       const hasOldDishes = (this.dishesCache || []).some(d => d.id && (
@@ -1066,7 +1083,8 @@ class QuickBiteDataService {
           'dish-burger-', 'dish-pizza-', 'dish-sandwich-', 'dish-bites-', 'dish-fries-', 'dish-momos-', 'dish-roll-',
           'dish-chicken-hyd-biryani', 'dish-mutton-', 'dish-grill-mandi', 'dish-tandoori-chick-half'
         ];
-        const customDishes = (this.dishesCache || []).filter(d => 
+          const legacyCategories = new Set(['royal-bowls', 'fresh-harvest', 'charcoal-grill', 'dum-biryani', 'artisanal-wraps', 'coolers', 'cat-mandi', 'cat-mutton', 'cat-soups']);
+        const customDishes = (this.dishesCache || []).filter(d => d && !legacyCategories.has(String(d.category || '').toLowerCase()) && 
           d.id && !oldDefaultPrefixes.some(p => d.id.startsWith(p)) && !DEFAULT_DISHES.some(nd => nd.id === d.id)
         );
 
@@ -1074,6 +1092,7 @@ class QuickBiteDataService {
         try {
           localStorage.setItem(STORAGE_KEYS.DISHES, JSON.stringify(this.dishesCache));
           localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
+          localStorage.removeItem(STORAGE_KEYS.CATEGORY_IMAGES);
           idbSet('dishes', this.dishesCache).catch(() => {});
         } catch {}
         localStorage.setItem('cryspy_menu_version', MENU_VERSION);
@@ -1482,7 +1501,7 @@ class QuickBiteDataService {
           }
           const mapped = data.map(d => {
             const localMatch = localMap.get(String(d.id));
-            const finalImage = sanitizeDishImageUrl(d.image) || 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=500&auto=format&fit=crop&q=80';
+            const finalImage = sanitizeDishImageUrl(d.image) || '';
             const rawInStock = d.in_stock !== false;
             const stockOutDate = normalizeOperationalDayKey(d.stock_out_date !== undefined ? d.stock_out_date : localMatch?.stockOutDate) || null;
             const stockOutMode = (d.stock_out_mode !== undefined ? d.stock_out_mode : (d.stockOutMode ?? localMatch?.stockOutMode)) || null;
@@ -1537,7 +1556,9 @@ class QuickBiteDataService {
               time: d.time || '10 - 15 mins',
               calories: d.calories || '',
               diet: d.diet || '',
+              shortDesc: d.short_desc || d.shortDesc || localMatch?.shortDesc || '',
               desc: d.description || d.desc || (comboItems.length > 0 ? comboItems.join(' + ') : ''),
+              portions: normalizePortions(d.portions !== undefined ? d.portions : localMatch?.portions),
               comboItems,
               rawInStock,
               stockOutDate,
@@ -4313,7 +4334,7 @@ class QuickBiteDataService {
     try {
       const data = localStorage.getItem(STORAGE_KEYS.CATEGORIES);
       let list = data ? JSON.parse(data) : DEFAULT_CATEGORIES;
-      if (!Array.isArray(list) || list.length === 0 || list.some(c => c.id === 'cat-mandi' || c.id === 'cat-mutton' || c.id === 'cat-soups')) {
+      if (!Array.isArray(list) || list.length === 0 || list.some(c => c.id === 'cat-mandi' || c.id === 'cat-mutton' || c.id === 'cat-soups' || c.id === 'royal-bowls' || c.id === 'charcoal-grill')) {
         list = DEFAULT_CATEGORIES;
         localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(DEFAULT_CATEGORIES));
       }
@@ -4732,14 +4753,6 @@ class QuickBiteDataService {
     if (!Array.isArray(list) || list.length === 0) {
       list = [...DEFAULT_DISHES];
     }
-    const defaultDishMap = new Map(DEFAULT_DISHES.map(d => [d.id, d]));
-    list = list.map(d => {
-      const def = defaultDishMap.get(d.id);
-      if (def && (!d.image || (d.image.includes('unsplash.com') && !def.image.includes('unsplash.com')))) {
-        d.image = def.image;
-      }
-      return d;
-    });
     list = this._sortDishesList(list);
     this.dishesCache = list.map(d => {
       const rawInStock = d.rawInStock !== undefined ? d.rawInStock !== false : (d.in_stock !== false && d.inStock !== false);
@@ -4754,7 +4767,9 @@ class QuickBiteDataService {
         stockOutMode,
         inStock: resolveEffectiveDishInStock({ inStock: rawInStock, stockOutDate, stockOutMode }, currentSettings),
         isCombo: isComboDish(d),
+        portions: normalizePortions(d.portions),
         comboItems: normalizeComboItems(d.comboItems ?? d.combo_items),
+        shortDesc: d.shortDesc || d.short_desc || '',
         sortOrder: normalizeSortOrder(d.sortOrder ?? d.sort_order),
         image: sanitizeDishImageUrl(d.image),
           availableDays: (Array.isArray(d.availableDays) && d.availableDays.length > 0) ? d.availableDays : ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'],
@@ -4876,7 +4891,7 @@ class QuickBiteDataService {
 
   addDish(dishData) {
     const list = this.getDishes();
-    const sanitizedImage = sanitizeDishImageUrl(dishData.image) || '/api/r2-image?key=dishes/crispy-chicken.jpg';
+    const sanitizedImage = sanitizeDishImageUrl(dishData.image) || '';
     const rawInStock = dishData.inStock !== false;
     const stockOutMode = rawInStock ? null : ((dishData.stockOutMode ?? dishData.stock_out_mode) || null);
     const stockOutDate = rawInStock
@@ -4888,7 +4903,9 @@ class QuickBiteDataService {
       dishIdTs += 1;
     }
     const comboItems = normalizeComboItems(dishData.comboItems ?? dishData.combo_items);
+    const portions = normalizePortions(dishData.portions);
     const trimmedDesc = typeof dishData.desc === 'string' ? dishData.desc.trim() : '';
+    const trimmedShortDesc = typeof dishData.shortDesc === 'string' ? dishData.shortDesc.trim() : '';
     const newDish = {
       id: 'item-' + dishIdTs,
       createdAt: new Date().toISOString(),
@@ -4908,10 +4925,12 @@ class QuickBiteDataService {
       image: sanitizedImage,
       badge: dishData.badge !== undefined ? dishData.badge : '',
       r2Key: dishData.r2Key || '',
-      time: dishData.time || '10 - 15 mins',
-      calories: dishData.calories || '520 kcal',
-      diet: dishData.diet || 'Fresh Daily',
-      desc: trimmedDesc || (comboItems.length > 0 ? comboItems.join(' + ') : `${dishData.name} prepared fresh in our kitchen with premium ingredients.`),
+      time: dishData.time !== undefined ? String(dishData.time).trim() : '15 - 20 mins',
+      calories: dishData.calories !== undefined ? String(dishData.calories).trim() : '',
+      diet: dishData.diet || 'Non-Veg',
+      shortDesc: trimmedShortDesc,
+      desc: trimmedDesc || (comboItems.length > 0 ? comboItems.join(' + ') : ''),
+      portions,
       comboItems,
       rawInStock,
       stockOutDate,
@@ -4928,7 +4947,7 @@ class QuickBiteDataService {
     // Asynchronously insert into Supabase (Guard: NEVER save raw Base64 data to Supabase)
     const remoteDishImage = (newDish.image && !newDish.image.startsWith('data:'))
       ? sanitizeDishImageUrl(newDish.image)
-      : '/api/r2-image?key=dishes/crispy-chicken.jpg';
+      : '';
 
     const dishPayload = {
       id: newDish.id,
@@ -4946,7 +4965,9 @@ class QuickBiteDataService {
       time: newDish.time,
       calories: newDish.calories,
       diet: newDish.diet,
+      short_desc: newDish.shortDesc,
       description: newDish.desc,
+      portions: newDish.portions,
       combo_items: newDish.comboItems.length > 0 ? newDish.comboItems : null,
       in_stock: newDish.inStock,
       stock_out_date: newDish.stockOutDate,
@@ -4995,6 +5016,9 @@ class QuickBiteDataService {
       }
       const previousDish = { ...list[idx] };
       const normalizedUpdated = { ...updatedData };
+      if (updatedData.portions !== undefined) {
+        normalizedUpdated.portions = normalizePortions(updatedData.portions);
+      }
       if (updatedData.comboItems !== undefined || updatedData.combo_items !== undefined) {
         normalizedUpdated.comboItems = normalizeComboItems(updatedData.comboItems ?? updatedData.combo_items);
         if ((normalizedUpdated.desc === undefined || String(normalizedUpdated.desc).trim() === '') && normalizedUpdated.comboItems.length > 0) {
@@ -5032,6 +5056,7 @@ class QuickBiteDataService {
 
       const d = list[idx];
       const dComboItems = normalizeComboItems(d.comboItems ?? d.combo_items);
+      const dPortions = normalizePortions(d.portions);
       const updatePayload = {
         name: d.name,
         category: d.category,
@@ -5045,7 +5070,9 @@ class QuickBiteDataService {
         time: d.time,
         calories: d.calories,
         diet: d.diet,
+        short_desc: d.shortDesc || d.short_desc || '',
         description: d.desc,
+        portions: dPortions,
         combo_items: dComboItems.length > 0 ? dComboItems : null,
         in_stock: d.rawInStock !== undefined ? d.rawInStock !== false : d.inStock,
         stock_out_date: normalizeOperationalDayKey(d.stockOutDate ?? d.stock_out_date) || null,
@@ -5058,7 +5085,7 @@ class QuickBiteDataService {
         ...(d.cornerPrice !== undefined ? { corner_price: d.cornerPrice } : {}),
         ...(d.ownerMarkup !== undefined ? { owner_markup: d.ownerMarkup } : {})
       };
-      if (d.image && !d.image.startsWith('data:')) {
+      if (d.image !== undefined && !String(d.image || '').startsWith('data:')) {
         updatePayload.image = sanitizeDishImageUrl(d.image);
       }
 

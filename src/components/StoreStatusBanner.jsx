@@ -1,11 +1,14 @@
 import React from 'react';
 import { Zap, Moon, Clock } from 'lucide-react';
 
-/**
- * Savera Paradise-style Store Rush & Kitchen Closed top alert banner (#store-rush-banner).
- * Automatically hides when store is open and normal; shows live ticking countdown in rush mode.
- */
-export function StoreStatusBanner({ statusMode, rushRemainingSeconds, openTime, closeTime }) {
+export function StoreStatusBanner({
+  statusMode,
+  rushRemainingSeconds,
+  openTime,
+  closeTime,
+  closedReason,
+  pauseReason,
+}) {
   if (statusMode === 'open') return null;
 
   const mins = Math.floor(Math.max(0, rushRemainingSeconds) / 60);
@@ -40,8 +43,8 @@ export function StoreStatusBanner({ statusMode, rushRemainingSeconds, openTime, 
             </p>
             <p className="text-[10px] md:text-[11px] opacity-85 truncate">
               {isRush
-                ? 'Orders paused briefly so our chefs maintain peak freshness. Resuming shortly:'
-                : `Schedule: ${openTime} – ${closeTime}. Your basket stays saved until reopen.`}
+                ? (pauseReason || 'Orders paused briefly so our chefs maintain peak freshness. Resuming shortly:')
+                : (closedReason || `Schedule: ${openTime} – ${closeTime}. Your basket stays saved until reopen.`)}
             </p>
           </div>
         </div>

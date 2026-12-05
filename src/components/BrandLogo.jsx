@@ -1,14 +1,15 @@
 import React from 'react';
 import { MapPin } from 'lucide-react';
-import { r2Media } from '../data/tajData';
+import { applyImageFallback } from '../services/dataService';
 
-export function BrandLogo({ addressLabel, mapUrl }) {
+export function BrandLogo({ addressLabel, mapUrl, logoImage = '/images/taj-logo.png' }) {
   return (
     <div className="flex items-center gap-2.5 select-none shrink-0">
       <span className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-[#2B0E1A] border border-[#D4AA5E]/55 shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
         <img
-          src={r2Media('menu/taj-logo.png?v=3')}
+          src={logoImage || '/images/taj-logo.png'}
           alt="SMM Taj Imperia Logo"
+          onError={(e) => applyImageFallback(e, '/images/taj-logo.png')}
           className="w-full h-full object-contain"
           loading="eager"
           decoding="async"

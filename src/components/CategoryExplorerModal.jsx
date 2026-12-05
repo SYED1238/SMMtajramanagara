@@ -1,31 +1,31 @@
 import React from 'react';
 import { X, Utensils, Check, ChevronRight } from 'lucide-react';
-import { CATEGORIES, MENU_ITEMS, r2Media } from '../data/tajData';
+import { DishImage } from './DishImage';
 
 export function CategoryExplorerModal({
   open,
-  categories = CATEGORIES,
-  items = MENU_ITEMS,
+  categories = [],
+  items = [],
   activeCategory,
+  mainCornerImage = '/images/taj-logo.png',
   onSelectCategory,
   onClose,
 }) {
   if (!open) return null;
 
-  const activeCats = Array.isArray(categories) && categories.length > 0 ? categories : CATEGORIES;
-  const activeItems = Array.isArray(items) && items.length > 0 ? items : MENU_ITEMS;
-
   const allEntries = [
     {
       id: null,
       label: 'All Dishes',
-      subtitle: 'Complete SMM Taj Imperia bowls, grills, biryani & sweets',
-      image: r2Media('menu/hero-taj.jpg'),
-      count: activeItems.length,
+      subtitle: 'Complete live SMM Taj Imperia menu',
+      image: mainCornerImage || '/images/taj-logo.png',
+      emoji: '🍽️',
+      tint: '#2B0E1A',
+      count: items.length,
     },
-    ...activeCats.map((cat) => ({
+    ...categories.map((cat) => ({
       ...cat,
-      count: activeItems.filter((i) => i.category === cat.id).length,
+      count: items.filter((i) => i.category === cat.id).length,
     })),
   ];
 
@@ -48,7 +48,7 @@ export function CategoryExplorerModal({
               <Utensils className="w-3 h-3" /> Kitchen Explorer
             </span>
             <h3 className="text-[19px] font-extrabold text-[var(--taj-ink)] mt-1">
-              All Categories
+              All Categories ({categories.length})
             </h3>
           </div>
           <button
@@ -78,8 +78,14 @@ export function CategoryExplorerModal({
                     : 'bg-[var(--taj-surface)] border-[var(--taj-border)] hover:border-[var(--taj-coral)]'
                 }`}
               >
-                <div className="w-14 h-14 rounded-[14px] overflow-hidden shrink-0 relative">
-                  <img src={entry.image} alt={entry.label} className="w-full h-full object-cover" />
+                <div className="w-14 h-14 rounded-[14px] overflow-hidden shrink-0 relative border border-[var(--taj-border)]/70">
+                  <DishImage
+                    src={entry.image}
+                    alt={entry.label}
+                    tint={entry.tint}
+                    emoji={entry.emoji || '🍽️'}
+                    className={`w-full h-full ${entry.id === null ? 'object-contain bg-[#2B0E1A] p-1' : 'object-cover'}`}
+                  />
                   {isSelected && (
                     <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[var(--taj-pine)] text-white flex items-center justify-center border border-white">
                       <Check className="w-3 h-3 stroke-[3]" />
@@ -88,16 +94,18 @@ export function CategoryExplorerModal({
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2">
-                    <h4 className="text-[13.5px] font-extrabold text-[var(--taj-ink)]">
+                    <h4 className="text-[13.5px] font-extrabold text-[var(--taj-ink)] truncate">
                       {entry.label}
                     </h4>
-                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-[var(--taj-surface-soft)] text-[var(--taj-ink-muted)]">
+                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-[var(--taj-surface-soft)] text-[var(--taj-ink-muted)] shrink-0">
                       {entry.count}
                     </span>
                   </div>
-                  <p className="text-[11px] text-[var(--taj-ink-muted)] truncate mt-0.5">
-                    {entry.subtitle}
-                  </p>
+                  {entry.subtitle && (
+                    <p className="text-[11px] text-[var(--taj-ink-muted)] truncate mt-0.5">
+                      {entry.subtitle}
+                    </p>
+                  )}
                 </div>
                 <ChevronRight className="w-4 h-4 text-[var(--taj-ink-muted)] shrink-0" />
               </button>

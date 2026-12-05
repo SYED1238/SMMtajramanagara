@@ -1,9 +1,18 @@
 import React, { useState } from 'react';
-import { X, RotateCcw, Bike, ShoppingBag } from 'lucide-react';
+import { X, RotateCcw, Bike, ShoppingBag, Loader2 } from 'lucide-react';
+
+function getStatusBadgeStyle(status, isLive) {
+  if (isLive) return 'bg-[var(--taj-coral-soft)] text-[var(--taj-plum)]';
+  if (status === 'Delivered') return 'bg-[#ECFDF5] text-[#15803D]';
+  if (status === 'Cancelled') return 'bg-[#FEF2F2] text-[#B91C1C]';
+  if (status === 'Undelivered') return 'bg-[#FFFBEB] text-[#B45309]';
+  return 'bg-[var(--taj-surface-soft)] text-[var(--taj-ink-muted)]';
+}
 
 export function MyOrdersModal({
   open,
-  orders,
+  orders = [],
+  loading = false,
   onClose,
   onReorder,
   onTrackOrder,
@@ -41,7 +50,7 @@ export function MyOrdersModal({
                 My Orders
               </h3>
               <p className="text-[11px] text-[var(--taj-ink-muted)]">
-                Active deliveries, past bowls &amp; receipts
+                Active deliveries, past orders &amp; receipts
               </p>
             </div>
           </div>
@@ -80,12 +89,20 @@ export function MyOrdersModal({
         </div>
 
         <div className="flex-1 overflow-y-auto no-scrollbar p-5 pt-2 space-y-3">
-          {filtered.length === 0 ? (
+          {loading && orders.length === 0 ? (
+            <div className="taj-surface rounded-[22px] p-8 text-center space-y-2">
+              <Loader2 className="w-6 h-6 animate-spin text-[var(--taj-pine)] mx-auto" />
+              <p className="text-[12px] font-semibold text-[var(--taj-ink-muted)]">Loading your orders...</p>
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="taj-surface rounded-[22px] p-6 text-center space-y-2.5">
               <ShoppingBag className="w-9 h-9 text-[var(--taj-coral)] mx-auto" />
               <h4 className="text-[15px] font-extrabold text-[var(--taj-ink)]">
                 No Orders Found
               </h4>
+              <p className="text-[11.5px] text-[var(--taj-ink-muted)]">
+                Orders placed from this device or signed-in Google account appear here automatically.
+              </p>
               <button
                 type="button"
                 onClick={() => {
@@ -110,11 +127,7 @@ export function MyOrdersModal({
                       <p className="text-[10.5px] text-[var(--taj-ink-muted)]">{ord.date}</p>
                     </div>
                     <span
-                      className={`text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                        isLive
-                          ? 'bg-[var(--taj-coral-soft)] text-[var(--taj-plum)]'
-                          : 'bg-[#ECFDF5] text-[#15803D]'
-                      }`}
+                      className={`text-[10.5px] font-extrabold px-2.5 py-0.5 rounded-full ${getStatusBadgeStyle(ord.status, isLive)}`}
                     >
                       {ord.status}
                     </span>
@@ -122,10 +135,25 @@ export function MyOrdersModal({
                   <p className="text-[12px] font-semibold text-[var(--taj-ink)]">
                     {ord.items.join(' • ')}
                   </p>
+                  {ord.address && (
+                    <p className="text-[10.5px] text-[var(--taj-ink-muted)] truncate">
+                      📍 {ord.address}
+                    </p>
+                  )}
+                  {ord.refundMessage && (
+                    <p className="text-[10.5px] font-semibold text-[#15803D]">
+                      💳 {ord.refundMessage}
+                    </p>
+                  )}
                   <div className="pt-2 border-t border-[var(--taj-border)] flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-black text-[var(--taj-ink)] tabular-nums">
-                      ₹{Number(ord.total || 0).toFixed(0)}
-                    </span>
+                    <div>
+                      <span className="text-[13px] font-black text-[var(--taj-ink)] tabular-nums">
+                        ₹{Number(ord.total || 0).toFixed(0)}
+                      </span>
+                      <span className="ml-2 text-[10px] font-semibold text-[var(--taj-ink-muted)]">
+                        {ord.paymentStatus || ord.paymentMethod}
+                      </span>
+                    </div>
                     <div className="flex items-center gap-2">
                       {isLive && (
                         <button

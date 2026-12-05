@@ -8,6 +8,7 @@ export function BottomNav({
   onOpenTrack,
   cartCount,
   cartTotal,
+  storeSettings = {},
   hasActiveOrder,
   activeAvatar,
   isLoggedIn,
@@ -22,11 +23,26 @@ export function BottomNav({
 
   const isProfileActive = activeTab === 'profile';
 
-  // Savera-style unified deal progress strip (shown on Home/Menu mobile when items are in cart)
-  const unlockTarget = 299;
+  const s = storeSettings || {};
+  let unlockTarget = 0;
+  let unlockLabel = '';
+  if (s.unlockedDealsEnabled) {
+    unlockTarget = Number(s.unlockedDealsMinOrder) || 299;
+    unlockLabel = `${Number(s.unlockedDealsDiscountPct) || 15}% OFF`;
+  } else if (s.offerActive !== false && (s.offerCode || s.offerPromoCode)) {
+    unlockTarget = Number(s.offerMinOrder) || 299;
+    const code = String(s.offerCode || s.offerPromoCode).trim().toUpperCase();
+    const isFlat = ['flat', 'fixed', 'amount'].includes(String(s.offerDiscountType || 'percent').toLowerCase());
+    const valText = isFlat ? `₹${Number(s.offerDiscountAmount) || 50} OFF` : `${Number(s.offerDiscountPercent) || 15}% OFF`;
+    unlockLabel = `${code} (${valText})`;
+  } else if (s.freeDeliveryEnabled !== false && Number(s.freeDeliveryThreshold) > 0) {
+    unlockTarget = Number(s.freeDeliveryThreshold);
+    unlockLabel = 'FREE DELIVERY';
+  }
+
   const showDealStrip = (activeTab === 'home' || activeTab === 'menu') && cartCount > 0;
-  const remaining = Math.max(0, unlockTarget - cartTotal);
-  const progressPct = Math.min(100, Math.round((cartTotal / unlockTarget) * 100));
+  const remaining = unlockTarget > 0 ? Math.max(0, unlockTarget - cartTotal) : 0;
+  const progressPct = unlockTarget > 0 ? Math.min(100, Math.round((cartTotal / unlockTarget) * 100)) : 100;
 
   return (
     <div className="md:hidden shrink-0 z-30 flex flex-col">
@@ -44,18 +60,22 @@ export function BottomNav({
                 </span>
                 <span className="opacity-50">•</span>
                 <span className="text-[var(--taj-coral)] tabular-nums">₹{cartTotal.toFixed(0)}</span>
-                <span className="text-[10px] font-semibold text-white/80 truncate">
-                  {remaining > 0
-                    ? `Add ₹${remaining.toFixed(0)} for TAJ15 (15% OFF)`
-                    : 'Unlocked TAJ15 15% OFF!'}
-                </span>
+                {unlockLabel && (
+                  <span className="text-[10px] font-semibold text-white/80 truncate">
+                    {remaining > 0
+                      ? `Add ₹${remaining.toFixed(0)} for ${unlockLabel}`
+                      : `Unlocked ${unlockLabel}!`}
+                  </span>
+                )}
               </div>
-              <div className="mt-1 h-1 w-full rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[var(--taj-coral)] transition-all duration-300"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
+              {unlockTarget > 0 && (
+                <div className="mt-1 h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[var(--taj-coral)] transition-all duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              )}
             </div>
             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--taj-coral)] text-[var(--taj-plum-deep)] text-[10.5px] font-extrabold shrink-0">
               <span>View Cart</span>
@@ -65,7 +85,6 @@ export function BottomNav({
         </div>
       )}
 
-      {/* Savera-Style Floating Glass Capsule + Standalone Circular Profile Action Button */}
       <nav
         aria-label="Bottom Navigation"
         className="px-3 pb-3 pt-1 flex items-center justify-center gap-2.5"
@@ -127,7 +146,6 @@ export function BottomNav({
           })}
         </div>
 
-        {/* Standalone Floating Profile Action Button */}
         <button
           type="button"
           onClick={() => onChangeTab('profile')}

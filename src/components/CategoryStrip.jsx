@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { ChevronRight, ChevronDown, ChevronUp, Check } from 'lucide-react';
-import { CATEGORIES, r2Media } from '../data/tajData';
+import { DishImage } from './DishImage';
 
 export function CategoryStrip({
-  categories = CATEGORIES,
+  categories = [],
   activeCategory,
   onSelectCategory,
   onOpenAllCategories,
@@ -11,15 +11,15 @@ export function CategoryStrip({
   const [expanded, setExpanded] = useState(false);
 
   const entries = [
-    { id: null, label: 'All', image: r2Media('menu/hero-taj.jpg'), tint: '#F4EAE6' },
-    ...(Array.isArray(categories) && categories.length > 0 ? categories : CATEGORIES),
+    { id: null, label: 'All', image: '/images/taj-logo.png', emoji: '🍽️', tint: '#F4EAE6' },
+    ...categories,
   ];
 
   return (
     <section className="max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pt-2">
       <div className="flex items-center justify-between mb-1.5">
         <h2 className="text-[14px] md:text-[16px] font-extrabold text-[var(--taj-ink)]">
-          Categories
+          Categories ({categories.length})
         </h2>
         <button
           type="button"
@@ -57,12 +57,15 @@ export function CategoryStrip({
                       : 'bg-[var(--taj-surface)] border border-[var(--taj-border)] shadow-xs group-hover:-translate-y-0.5'
                   }`}
                 >
-                  <img
-                    src={cat.image}
-                    alt={cat.label}
-                    className="w-full h-full rounded-[13px] object-cover"
-                    loading="lazy"
-                  />
+                  <div className="w-full h-full rounded-[13px] overflow-hidden">
+                    <DishImage
+                      src={cat.image}
+                      alt={cat.label}
+                      tint={cat.tint}
+                      emoji={cat.emoji || '🍽️'}
+                      className={`w-full h-full ${cat.id === null ? 'object-contain bg-[#2B0E1A] p-1' : 'object-cover'}`}
+                    />
+                  </div>
                   {isActive && (
                     <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[var(--taj-pine)] text-white border-2 border-[var(--taj-surface)] flex items-center justify-center shadow">
                       <Check className="w-2.5 h-2.5 stroke-[3.2]" />
@@ -70,7 +73,7 @@ export function CategoryStrip({
                   )}
                 </div>
                 <span
-                  className={`mt-1.5 text-[10.5px] md:text-[11.5px] leading-tight text-center transition-colors ${
+                  className={`mt-1.5 text-[10.5px] md:text-[11.5px] leading-tight text-center line-clamp-2 transition-colors ${
                     isActive
                       ? 'font-extrabold text-[var(--taj-ink)]'
                       : 'font-semibold text-[var(--taj-ink-muted)] group-hover:text-[var(--taj-ink)]'

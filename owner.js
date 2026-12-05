@@ -2159,7 +2159,7 @@ function openInvoiceModal(order) {
           return `
             <div style="display: flex; flex-direction: column; gap: 4px;">
               <div style="display: flex; justify-content: space-between; font-size: 0.84rem;">
-                <span><strong style="color: #D97706;">${it.quantity || 1}x</strong> ${escapeHtml(it.name)}</span>
+                <span><strong style="color: #D97706;">${it.quantity || 1}x</strong> ${escapeHtml((() => { const pl = String(it.portionLabel || it.portion_label || '').trim(); const bn = it.name || 'Item'; return pl && !bn.toLowerCase().includes('(' + pl.toLowerCase() + ')') ? bn + ' (' + pl + ')' : bn; })())}</span>
                 <span style="font-weight: 600; color: var(--owner-text);">₹${Number(it.price || 0) * (it.quantity || 1)}</span>
               </div>
               ${comboParts.length > 0 ? `<div style="font-size: 0.75rem; color: #9A3412; background: #FFF7ED; border: 1px solid #FED7AA; border-radius: 6px; padding: 4px 8px;">🍱 ${comboParts.map(p => escapeHtml(p)).join(' · ')}</div>` : ''}

@@ -1,28 +1,15 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "smmtaj-ramanagara",
-  "main": "worker.js",
+  "pages_build_output_dir": "./dist",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  "routes": [
-    {
-      "pattern": "smmtaj-ramanagara.foodbliz.in",
-      "custom_domain": true
-    }
-  ],
-  "assets": {
-    "directory": "./dist",
-    "binding": "ASSETS",
-    "html_handling": "auto-trailing-slash",
-    "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/menu/*"]
-  },
   "vars": {
     "VITE_R2_PUBLIC_URL": "https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev",
     "VITE_R2_PUBLIC_DOMAIN": "https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev",
     "VITE_SUPABASE_URL": "https://opksznsulrbygvtqbngd.supabase.co",
     "VITE_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9wa3N6bnN1bHJieWd2dHFibmdkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzNzg4OTIsImV4cCI6MjExMTk1NDg5Mn0.pk52ARhji_uz81_LmnQilpQIvv2zY-4zRf77kUsx-gg",
-    "VITE_TURNSTILE_SITE_KEY": "0x4AAAAAAGfpHnybphyXSebl",
+    "VITE_TURNSTILE_SITE_KEY": "0x4AAAAAAGgJ1A401TmFW89q",
     "SUPABASE_URL": "https://opksznsulrbygvtqbngd.supabase.co",
     "R2_ACCOUNT_ID": "594fb1fe5e75db0d4448d2adc893ed6c",
     "R2_BUCKET_NAME": "smm-taj-media",

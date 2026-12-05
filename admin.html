@@ -2023,8 +2023,11 @@
           </div>
 
           <div class="form-group">
-            <label for="dish-diet-input">Dietary Note</label>
-            <input type="text" id="dish-diet-input" placeholder="e.g. 100% Angus Beef, Fresh Crispy" value="Fresh Daily">
+            <label for="dish-diet-input">Food Type</label>
+            <select id="dish-diet-input">
+              <option value="Non-Veg">Non-Veg</option>
+              <option value="Veg">Veg</option>
+            </select>
           </div>
         </div>
 
@@ -2056,6 +2059,22 @@
             <span>Found <code>+</code> items in old description.</span>
             <button type="button" class="btn-split-combo-desc" id="btn-split-combo-desc">Convert into boxes</button>
           </div>
+        </div>
+
+        <!-- SIZE / SERVING VARIANTS BUILDER -->
+        <div class="form-group dish-variants-builder-group" id="dish-variants-group">
+          <div class="variants-header-row">
+            <label>Size / Serving Variants (Optional)</label>
+            <div class="variants-quick-actions">
+              <button type="button" class="btn-variant-preset" id="btn-preset-half-full">+ Half / Full</button>
+              <button type="button" class="btn-variant-preset" id="btn-preset-regular-large">+ Regular / Large</button>
+              <button type="button" class="btn-add-variant" id="btn-add-variant">
+                <i class="fa-solid fa-plus"></i> Add Variant
+              </button>
+            </div>
+          </div>
+          <p class="variants-hint">Add variants like Half / Full or Regular / Large with exact selling prices (₹). Leave empty for single-price dishes.</p>
+          <div class="dish-variants-list" id="dish-variants-list"></div>
         </div>
 
         <!-- DISH SCHEDULE & SERVING AVAILABILITY -->
@@ -2130,14 +2149,18 @@
         <!-- FOOD IMAGE SELECTION SECTION -->
         <div class="form-group image-selection-group">
           <div class="image-section-header-row">
-            <label>Food Dish Image *</label>
+            <label>Food Dish Image (Optional until uploaded)</label>
           </div>
           
           <div class="image-preview-and-options">
             <!-- Current Image Preview -->
             <div class="dish-img-preview-box">
-              <img id="dish-preview-img" src="/images/crispy-chicken.jpg" alt="Preview">
-              <span class="preview-overlay-tag">Active Image</span>
+              <img id="dish-preview-img" src="" alt="Preview" style="display: none;">
+              <div id="dish-empty-preview" class="dish-empty-preview">
+                <i class="fa-regular fa-image"></i>
+                <span>No Photo</span>
+              </div>
+              <span class="preview-overlay-tag" id="dish-preview-tag">No Image</span>
             </div>
 
             <div class="image-pick-controls">
@@ -2146,16 +2169,19 @@
                 <label for="dish-file-upload" class="btn-file-upload">
                   <i class="fa-solid fa-cloud-arrow-up"></i> Upload From Device
                 </label>
+                <button type="button" class="btn-clear-dish-image" id="btn-clear-dish-image" style="display: none;" title="Remove image from this dish">
+                  <i class="fa-solid fa-xmark"></i> Clear
+                </button>
                 <input type="file" id="dish-file-upload" accept="image/*" style="display: none;">
                 <span class="upload-spinner" id="dish-upload-spinner" style="display: none;">
                   <i class="fa-solid fa-circle-notch fa-spin"></i> Uploading photo...
                 </span>
                 <span class="file-chosen-text" id="file-chosen-text" style="display: none;"></span>
-                <input type="hidden" id="dish-image-url" value="/images/crispy-chicken.jpg">
+                <input type="hidden" id="dish-image-url" value="">
               </div>
 
               <!-- Quick Presets Carousel -->
-              <div class="preset-images-title">Or pick from restaurant photo gallery:</div>
+              <div class="preset-images-title">Or pick from uploaded restaurant gallery:</div>
               <div class="preset-images-strip" id="preset-images-strip">
                 <!-- Dynamically populated presets -->
               </div>

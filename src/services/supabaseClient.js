@@ -1,8 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
 
-const SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const SUPABASE_ANON_KEY = String(import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
-const R2_PUBLIC_URL = String(import.meta.env.VITE_R2_PUBLIC_URL || '').trim().replace(/\/+$/, '');
+const metaEnv = (typeof import.meta !== 'undefined' && import.meta.env) ? import.meta.env : {};
+const SUPABASE_URL = String(metaEnv.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = String(metaEnv.VITE_SUPABASE_ANON_KEY || '').trim();
+const R2_PUBLIC_URL = String(metaEnv.VITE_R2_PUBLIC_URL || '').trim().replace(/\/+$/, '');
 
 export const supabase = (SUPABASE_URL && SUPABASE_ANON_KEY)
   ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -45,6 +46,21 @@ export async function getCustomerSession() {
   if (!supabase) return null;
   const { data } = await supabase.auth.getSession();
   return data?.session || null;
+}
+
+export async function updateCustomerMetadata(patch = {}) {
+  if (!supabase || !patch || typeof patch !== 'object') return null;
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (!sessionData?.session?.user) return null;
+    const { data, error } = await supabase.auth.updateUser({
+      data: patch
+    });
+    if (error) return null;
+    return data?.user || null;
+  } catch {
+    return null;
+  }
 }
 
 export function subscribeCustomerAuth(callback) {

@@ -10102,3 +10102,218 @@ body.admin-body .kitchen-toast-close:hover {
   accent-color: #DC2626;
 }
 
+
+
+/* ========================================================
+   EMPTY DISH MEDIA PLACEHOLDER & VARIANTS EDITOR
+   ======================================================== */
+.dish-card-empty-media {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(155deg, #27221E 0%, #171412 100%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding-bottom: 58px;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.dish-card-empty-media i {
+  font-size: 1.55rem;
+  opacity: 0.55;
+}
+
+.dish-variants-summary-chip {
+  display: inline-block;
+  margin-top: 3px;
+  margin-bottom: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(4px);
+  color: #FDE68A;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.dish-empty-preview {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(145deg, #27221E, #181512);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding-bottom: 18px;
+  color: rgba(255, 255, 255, 0.58);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.dish-empty-preview i {
+  font-size: 1.35rem;
+  opacity: 0.65;
+}
+
+.btn-clear-dish-image {
+  background: #FEF2F2;
+  color: #B91C1C;
+  border: 1px solid #FECACA;
+  border-radius: 10px;
+  padding: 7px 11px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.btn-clear-dish-image:hover {
+  background: #FEE2E2;
+}
+
+.preset-empty-note {
+  font-size: 0.76rem;
+  color: #6B7280;
+  padding: 8px 10px;
+  background: #F9FAFB;
+  border: 1px dashed #D1D5DB;
+  border-radius: 10px;
+  width: 100%;
+}
+
+.dish-variants-builder-group {
+  background: linear-gradient(145deg, #F8FAFC, #F1F5F9);
+  border: 1.5px solid #CBD5E1;
+  border-radius: 14px;
+  padding: 13px 14px;
+}
+
+.variants-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.variants-header-row label {
+  margin-bottom: 0 !important;
+  font-weight: 800 !important;
+  color: #0F172A !important;
+}
+
+.variants-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-variant-preset {
+  background: #FFFFFF;
+  color: #334155;
+  border: 1px solid #CBD5E1;
+  border-radius: 8px;
+  padding: 4px 9px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-variant-preset:hover {
+  background: #FFF7ED;
+  border-color: #EA580C;
+  color: #9A3412;
+}
+
+.btn-add-variant {
+  background: #0F172A;
+  color: #FFFFFF;
+  border: none;
+  border-radius: 8px;
+  padding: 4px 10px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.variants-hint {
+  margin: 0 0 10px 0;
+  font-size: 0.75rem;
+  color: #475569;
+  line-height: 1.35;
+}
+
+.dish-variants-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.variants-empty-state {
+  font-size: 0.76rem;
+  color: #64748B;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px dashed #CBD5E1;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.dish-variant-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 10px;
+  padding: 6px 8px;
+}
+
+.dish-variant-row input.variant-label-input {
+  flex: 1.4;
+  min-width: 90px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #E2E8F0;
+  font-size: 0.84rem;
+}
+
+.dish-variant-row input.variant-price-input {
+  width: 96px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #E2E8F0;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.variant-row-btn {
+  background: #F1F5F9;
+  color: #334155;
+  border: none;
+  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 0.75rem;
+}
+
+.variant-row-btn.remove {
+  background: #FEF2F2;
+  color: #DC2626;
+}
