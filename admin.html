@@ -2147,14 +2147,15 @@
         </div>
 
         <!-- FOOD IMAGE SELECTION SECTION -->
-        <div class="form-group image-selection-group">
+        <div class="form-group image-selection-group" id="dish-image-selection-group">
           <div class="image-section-header-row">
             <label>Food Dish Image (Optional until uploaded)</label>
+            <span class="paste-shortcut-badge"><i class="fa-regular fa-clipboard"></i> Ctrl+V to paste photo</span>
           </div>
           
           <div class="image-preview-and-options">
             <!-- Current Image Preview -->
-            <div class="dish-img-preview-box">
+            <div class="dish-img-preview-box" id="dish-preview-dropzone" title="Paste (Ctrl+V) or drop a dish photo here">
               <img id="dish-preview-img" src="" alt="Preview" style="display: none;">
               <div id="dish-empty-preview" class="dish-empty-preview">
                 <i class="fa-regular fa-image"></i>
@@ -2164,11 +2165,14 @@
             </div>
 
             <div class="image-pick-controls">
-              <!-- Upload Custom File -->
+              <!-- Upload Custom File or Paste Copied Image -->
               <div class="upload-file-option">
                 <label for="dish-file-upload" class="btn-file-upload">
                   <i class="fa-solid fa-cloud-arrow-up"></i> Upload From Device
                 </label>
+                <button type="button" class="btn-paste-image" id="btn-paste-dish-image" title="Paste copied image from clipboard (or press Ctrl+V anywhere here)">
+                  <i class="fa-regular fa-paste"></i> Paste Image
+                </button>
                 <button type="button" class="btn-clear-dish-image" id="btn-clear-dish-image" style="display: none;" title="Remove image from this dish">
                   <i class="fa-solid fa-xmark"></i> Clear
                 </button>
