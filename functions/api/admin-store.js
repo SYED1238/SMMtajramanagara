@@ -32,6 +32,7 @@ import {
   getOperationalDayKey,
   resolveEffectiveDishInStock,
   applyCornerPrepTimesMap,
+  applyCornerDistanceConfigsMap,
   parseOptionalPrepMins
 } from './_corners.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
@@ -98,6 +99,44 @@ async function syncCornerPrepTimeInSettings(sb, cornerId, prepMinMins, prepMaxMi
       prevMap[cleanCid] = { minMins: effMin, maxMins: effMax };
     }
     const nextSettings = { ...baseSettings, cornerPrepTimes: prevMap };
+    await sb.from('store_settings').upsert({ id: 'restaurant_config', settings: nextSettings, updated_at: new Date().toISOString() });
+    try {
+      await sb.from('store_settings').upsert({ id: 'main_settings', settings: nextSettings, updated_at: new Date().toISOString() });
+    } catch {}
+    return prevMap;
+  } catch {
+    return {};
+  }
+}
+
+async function syncCornerDistanceConfigInSettings(sb, cornerId, cleanCorner = null) {
+  const cleanCid = String(cornerId || '').trim().toLowerCase();
+  if (!sb || !cleanCid) return {};
+  try {
+    const { data: cfgRow } = await sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle();
+    let baseSettings = cfgRow?.settings && typeof cfgRow.settings === 'object' ? { ...cfgRow.settings } : null;
+    if (!baseSettings) {
+      const { data: mainRow } = await sb.from('store_settings').select('settings').eq('id', 'main_settings').maybeSingle();
+      baseSettings = mainRow?.settings && typeof mainRow.settings === 'object' ? { ...mainRow.settings } : {};
+    }
+    const prevMap = (baseSettings.cornerDistanceConfigs && typeof baseSettings.cornerDistanceConfigs === 'object')
+      ? { ...baseSettings.cornerDistanceConfigs }
+      : {};
+    const customEnabled = Boolean(cleanCorner && cleanCorner.custom_delivery_rules_enabled === true && cleanCorner.corner_type !== 'personal');
+    if (!customEnabled) {
+      if (!(cleanCid in prevMap)) return prevMap;
+      delete prevMap[cleanCid];
+    } else {
+      prevMap[cleanCid] = {
+        customDeliveryRulesEnabled: true,
+        deliveryBaseRadiusKm: cleanCorner.delivery_base_radius_km,
+        deliveryMaxRadiusKm: cleanCorner.delivery_max_radius_km,
+        deliveryExtraPerKmFee: cleanCorner.delivery_extra_per_km_fee,
+        codDistanceLimitEnabled: Boolean(cleanCorner.cod_distance_limit_enabled),
+        codMaxDistanceKm: cleanCorner.cod_max_distance_km
+      };
+    }
+    const nextSettings = { ...baseSettings, cornerDistanceConfigs: prevMap };
     await sb.from('store_settings').upsert({ id: 'restaurant_config', settings: nextSettings, updated_at: new Date().toISOString() });
     try {
       await sb.from('store_settings').upsert({ id: 'main_settings', settings: nextSettings, updated_at: new Date().toISOString() });
@@ -463,6 +502,23 @@ function sanitizeCategoryFields(input) {
   return clean;
 }
 
+function sanitizeReorderItems(rawItems) {
+  const list = Array.isArray(rawItems) ? rawItems : [];
+  const clean = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const id = String(entry?.id || '').trim();
+    if (!id || id.length > 120 || !/^[a-zA-Z0-9_.:-]+$/.test(id) || seen.has(id)) continue;
+    const rawOrder = entry?.sort_order ?? entry?.sortOrder;
+    const sortOrder = (rawOrder === null || rawOrder === undefined || rawOrder === '')
+      ? null
+      : (Number.isFinite(Number(rawOrder)) && Number(rawOrder) >= 1 ? Math.floor(Number(rawOrder)) : null);
+    seen.add(id);
+    clean.push({ id, sort_order: sortOrder });
+  }
+  return clean;
+}
+
 const CORNER_ALLOWED_ACTIONS = [
   'corner_get_portal_data',
   'corner_toggle_open',
@@ -493,7 +549,13 @@ function isMissingColumnError(error) {
     msg.includes('instructions') ||
     msg.includes('subtitle') ||
     msg.includes('prep_min_mins') ||
-    msg.includes('prep_max_mins');
+    msg.includes('prep_max_mins') ||
+    msg.includes('custom_delivery_rules_enabled') ||
+    msg.includes('delivery_base_radius_km') ||
+    msg.includes('delivery_max_radius_km') ||
+    msg.includes('delivery_extra_per_km_fee') ||
+    msg.includes('cod_distance_limit_enabled') ||
+    msg.includes('cod_max_distance_km');
 }
 
 function resolveCornerScopeId(body, auth, userRole) {
@@ -648,9 +710,13 @@ export async function onRequest(context) {
       const supabaseUrl = env?.VITE_SUPABASE_URL || env?.SUPABASE_URL;
       const serviceKey = env?.SUPABASE_SERVICE_ROLE_KEY || env?.SUPABASE_SERVICE_KEY;
       if (!supabaseUrl || !serviceKey) {
-        const sim = applyCornerPrepTimesMap(
+        const simPrep = applyCornerPrepTimesMap(
           Array.isArray(globalThis.__TEST_CORNERS__) ? globalThis.__TEST_CORNERS__ : [],
           globalThis.__TEST_CORNER_PREP_TIMES__
+        );
+        const sim = applyCornerDistanceConfigsMap(
+          simPrep,
+          globalThis.__TEST_CORNER_DISTANCE_CONFIGS__
         ).map(toStorefrontCorner).filter(Boolean);
         return jsonResponse({
           success: true,
@@ -678,9 +744,9 @@ export async function onRequest(context) {
           }
           throw error;
         }
-        const safeCorners = applyCornerPrepTimesMap(
-          data || [],
-          cfgRes?.data?.settings?.cornerPrepTimes
+        const safeCorners = applyCornerDistanceConfigsMap(
+          applyCornerPrepTimesMap(data || [], cfgRes?.data?.settings?.cornerPrepTimes),
+          cfgRes?.data?.settings?.cornerDistanceConfigs
         ).map(toStorefrontCorner).filter(Boolean);
         const mainCornerImage = String(cfgRes?.data?.settings?.mainCornerImage || '').trim() || '/images/taj-logo.png';
         publicCornersCache = safeCorners;
@@ -871,7 +937,7 @@ export async function onRequest(context) {
   if (action === 'save_settings' && userRole !== 'owner' && userRole !== 'admin') {
     return jsonResponse({ error: `Forbidden: Staff or Owner role required for ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
-  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'add_category', 'update_category', 'save_category', 'delete_category', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
+  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
     return jsonResponse({ error: `Forbidden: Staff or Owner role required for ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
 
@@ -1033,6 +1099,21 @@ export async function onRequest(context) {
         }
         return jsonResponse({ success: true, data: [sanitizeCategoryFields(cat)] }, 200, Object.fromEntries(corsHeaders.entries()));
       }
+      if (action === 'reorder_categories' || action === 'reorder_dishes') {
+        const cleanItems = sanitizeReorderItems(body.items);
+        if (cleanItems.length === 0) {
+          return jsonResponse({ error: 'Valid non-empty items array is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (cleanItems.length > 500) {
+          return jsonResponse({ error: 'Too many items in reorder batch (max 500)' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        return jsonResponse({
+          success: true,
+          updatedCount: cleanItems.length,
+          items: cleanItems,
+          simulated: true
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
       if (action === 'settle_rider_cash') {
         const pin = String(body.riderPin || body.pin || '').trim();
         if (!pin) return jsonResponse({ error: 'Rider PIN is required' }, 400, Object.fromEntries(corsHeaders.entries()));
@@ -1047,9 +1128,12 @@ export async function onRequest(context) {
         return jsonResponse({ success: true, message: 'Store reset successfully' }, 200, Object.fromEntries(corsHeaders.entries()));
       }
       if (action === 'list_corners') {
-        const simCorners = applyCornerPrepTimesMap(
-          Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
-          body.simulateSettings?.cornerPrepTimes
+        const simCorners = applyCornerDistanceConfigsMap(
+          applyCornerPrepTimesMap(
+            Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
+            body.simulateSettings?.cornerPrepTimes
+          ),
+          body.simulateSettings?.cornerDistanceConfigs
         );
         const safeCorners = simCorners.map(c => ({
           ...normalizeCornerRecord(c),
@@ -1108,9 +1192,12 @@ export async function onRequest(context) {
       if (action === 'corner_get_portal_data') {
         const scope = resolveCornerScopeId(body, auth, userRole);
         if (scope.error) return jsonResponse({ error: scope.error }, scope.status, Object.fromEntries(corsHeaders.entries()));
-        const simCorners = applyCornerPrepTimesMap(
-          Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
-          body.simulateSettings?.cornerPrepTimes
+        const simCorners = applyCornerDistanceConfigsMap(
+          applyCornerPrepTimesMap(
+            Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
+            body.simulateSettings?.cornerPrepTimes
+          ),
+          body.simulateSettings?.cornerDistanceConfigs
         );
         const rawCorner = simCorners.find(c => String(c.id || '').trim().toLowerCase() === scope.cornerId);
         if (!rawCorner) return jsonResponse({ error: 'Corner not found' }, 404, Object.fromEntries(corsHeaders.entries()));
@@ -1145,9 +1232,12 @@ export async function onRequest(context) {
       if (action === 'corner_toggle_open') {
         const scope = resolveCornerScopeId(body, auth, userRole);
         if (scope.error) return jsonResponse({ error: scope.error }, scope.status, Object.fromEntries(corsHeaders.entries()));
-        const simCorners = applyCornerPrepTimesMap(
-          Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
-          body.simulateSettings?.cornerPrepTimes
+        const simCorners = applyCornerDistanceConfigsMap(
+          applyCornerPrepTimesMap(
+            Array.isArray(body.simulateCorners) ? body.simulateCorners : [],
+            body.simulateSettings?.cornerPrepTimes
+          ),
+          body.simulateSettings?.cornerDistanceConfigs
         );
         const rawCorner = simCorners.find(c => String(c.id || '').trim().toLowerCase() === scope.cornerId);
         if (!rawCorner) return jsonResponse({ error: 'Corner not found' }, 404, Object.fromEntries(corsHeaders.entries()));
@@ -1610,6 +1700,46 @@ export async function onRequest(context) {
         return jsonResponse({ success: true, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
+      case 'reorder_categories':
+      case 'reorder_dishes': {
+        const table = action === 'reorder_categories' ? 'categories' : 'dishes';
+        const cleanItems = sanitizeReorderItems(body.items);
+        if (cleanItems.length === 0) {
+          return jsonResponse({ error: 'Valid non-empty items array is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (cleanItems.length > 500) {
+          return jsonResponse({ error: 'Too many items in reorder batch (max 500)' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const orderMap = new Map(cleanItems.map(item => [item.id, item.sort_order]));
+        const ids = cleanItems.map(item => item.id);
+        const { data: existingRows, error: fetchErr } = await sb
+          .from(table)
+          .select('*')
+          .in('id', ids);
+        if (fetchErr) throw fetchErr;
+
+        const rowsToUpsert = (Array.isArray(existingRows) ? existingRows : []).map(row => ({
+          ...row,
+          sort_order: orderMap.get(String(row.id))
+        }));
+        let updatedCount = 0;
+        if (rowsToUpsert.length > 0) {
+          const { data: upsertedRows, error: upsertErr } = await sb
+            .from(table)
+            .upsert(rowsToUpsert, { onConflict: 'id' })
+            .select('id, sort_order');
+          if (upsertErr) {
+            if (isMissingColumnError(upsertErr)) {
+              return jsonResponse({ error: 'Menu ordering requires sort_order column (apply Migration 17 in Supabase)' }, 400, Object.fromEntries(corsHeaders.entries()));
+            }
+            throw upsertErr;
+          }
+          updatedCount = Array.isArray(upsertedRows) ? upsertedRows.length : rowsToUpsert.length;
+        }
+        await purgePublicMenuEdgeCache(request, context);
+        return jsonResponse({ success: true, updatedCount, items: cleanItems }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
       case 'delete_category': {
         const { id, catKey } = body;
         if (!id) {
@@ -1686,9 +1816,30 @@ export async function onRequest(context) {
             if (existingSettings.cornerPrepTimes && typeof existingSettings.cornerPrepTimes === 'object') {
               settings.cornerPrepTimes = existingSettings.cornerPrepTimes;
             }
+            if (existingSettings.cornerDistanceConfigs && typeof existingSettings.cornerDistanceConfigs === 'object') {
+              settings.cornerDistanceConfigs = existingSettings.cornerDistanceConfigs;
+            }
             if (existingSettings.mainCornerImage && !settings.mainCornerImage) {
               settings.mainCornerImage = existingSettings.mainCornerImage;
             }
+            if (settings.codEnabled === undefined && existingSettings.codEnabled !== undefined) {
+              settings.codEnabled = existingSettings.codEnabled !== false;
+            }
+            if (settings.deliveryBaseRadiusKm === undefined && existingSettings.deliveryBaseRadiusKm !== undefined) {
+              settings.deliveryBaseRadiusKm = existingSettings.deliveryBaseRadiusKm;
+            }
+            if (settings.deliveryExtraPerKmFee === undefined && existingSettings.deliveryExtraPerKmFee !== undefined) {
+              settings.deliveryExtraPerKmFee = existingSettings.deliveryExtraPerKmFee;
+            }
+            if (settings.codDistanceLimitEnabled === undefined && existingSettings.codDistanceLimitEnabled !== undefined) {
+              settings.codDistanceLimitEnabled = Boolean(existingSettings.codDistanceLimitEnabled);
+            }
+            if (settings.codMaxDistanceKm === undefined && existingSettings.codMaxDistanceKm !== undefined) {
+              settings.codMaxDistanceKm = existingSettings.codMaxDistanceKm;
+            }
+          }
+          if (settings.codEnabled !== undefined) {
+            settings.codEnabled = settings.codEnabled !== false;
           }
         } catch (preserveErr) {
           console.warn('[AdminStore] Could not inspect existing payoutConfig before save_settings:', preserveErr?.message || preserveErr);
@@ -1960,6 +2111,7 @@ export async function onRequest(context) {
         }
         let pricingRows = [];
         let cornerPrepTimes = null;
+        let cornerDistanceConfigs = null;
         try {
           const [{ data: pRows }, { data: cfgRow }] = await Promise.all([
             sb.from('corner_dish_pricing').select('*'),
@@ -1969,8 +2121,14 @@ export async function onRequest(context) {
           if (cfgRow?.settings?.cornerPrepTimes && typeof cfgRow.settings.cornerPrepTimes === 'object') {
             cornerPrepTimes = cfgRow.settings.cornerPrepTimes;
           }
+          if (cfgRow?.settings?.cornerDistanceConfigs && typeof cfgRow.settings.cornerDistanceConfigs === 'object') {
+            cornerDistanceConfigs = cfgRow.settings.cornerDistanceConfigs;
+          }
         } catch {}
-        const safeCorners = applyCornerPrepTimesMap(cornersRows || [], cornerPrepTimes).map(row => ({
+        const safeCorners = applyCornerDistanceConfigsMap(
+          applyCornerPrepTimesMap(cornersRows || [], cornerPrepTimes),
+          cornerDistanceConfigs
+        ).map(row => ({
           ...normalizeCornerRecord(row),
           hasPin: Boolean(row.pin_hash)
         }));
@@ -2031,6 +2189,12 @@ export async function onRequest(context) {
         if (saveErr && isMissingColumnError(saveErr)) {
           delete upsertRow.prep_min_mins;
           delete upsertRow.prep_max_mins;
+          delete upsertRow.custom_delivery_rules_enabled;
+          delete upsertRow.delivery_base_radius_km;
+          delete upsertRow.delivery_max_radius_km;
+          delete upsertRow.delivery_extra_per_km_fee;
+          delete upsertRow.cod_distance_limit_enabled;
+          delete upsertRow.cod_max_distance_km;
           const retrySave = await sb
             .from('corners')
             .upsert([upsertRow], { onConflict: 'id' })
@@ -2041,14 +2205,31 @@ export async function onRequest(context) {
         }
         if (saveErr) throw saveErr;
         await syncCornerPrepTimeInSettings(sb, clean.id, clean.prep_min_mins, clean.prep_max_mins);
-        const enrichedSavedRow = applyCornerPrepTimesMap(
+        await syncCornerDistanceConfigInSettings(sb, clean.id, clean);
+        const prepEnriched = applyCornerPrepTimesMap(
           [{ ...savedRow }],
           clean.prep_min_mins !== null || clean.prep_max_mins !== null
             ? { [clean.id]: { minMins: clean.prep_min_mins, maxMins: clean.prep_max_mins } }
             : null
         )[0] || savedRow;
+        const enrichedSavedRow = applyCornerDistanceConfigsMap(
+          [prepEnriched],
+          clean.custom_delivery_rules_enabled
+            ? {
+                [clean.id]: {
+                  customDeliveryRulesEnabled: true,
+                  deliveryBaseRadiusKm: clean.delivery_base_radius_km,
+                  deliveryMaxRadiusKm: clean.delivery_max_radius_km,
+                  deliveryExtraPerKmFee: clean.delivery_extra_per_km_fee,
+                  codDistanceLimitEnabled: Boolean(clean.cod_distance_limit_enabled),
+                  codMaxDistanceKm: clean.cod_max_distance_km
+                }
+              }
+            : null
+        )[0] || prepEnriched;
         await purgePublicCornersEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
+        invalidateCheckoutSettingsCache();
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
         return jsonResponse({
           success: true,
@@ -2063,11 +2244,13 @@ export async function onRequest(context) {
         try { await sb.from('categories').update({ corner_id: null }).eq('corner_id', cleanCid); } catch {}
         try { await sb.from('corner_dish_pricing').delete().eq('corner_id', cleanCid); } catch {}
         await syncCornerPrepTimeInSettings(sb, cleanCid, null, null);
+        await syncCornerDistanceConfigInSettings(sb, cleanCid, null);
         const { error: delErr } = await sb.from('corners').delete().eq('id', cleanCid);
         if (delErr) throw delErr;
         await purgePublicCornersEdgeCache(request, context);
         await purgePublicMenuEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
+        invalidateCheckoutSettingsCache();
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
         return jsonResponse({ success: true, id: cleanCid }, 200, Object.fromEntries(corsHeaders.entries()));
       }
@@ -2135,7 +2318,8 @@ export async function onRequest(context) {
           } catch {}
         }
         const storeRules = sanitizeStoreRulesForCorner(rawSettings || {});
-        const mergedCornerRow = applyCornerPrepTimesMap([cornerRow], rawSettings?.cornerPrepTimes)[0] || cornerRow;
+        const prepMergedRow = applyCornerPrepTimesMap([cornerRow], rawSettings?.cornerPrepTimes)[0] || cornerRow;
+        const mergedCornerRow = applyCornerDistanceConfigsMap([prepMergedRow], rawSettings?.cornerDistanceConfigs)[0] || prepMergedRow;
         const ledger = buildCornerPartnerLedger(
           Array.isArray(ordersRes?.data) ? ordersRes.data : [],
           mergedCornerRow,
@@ -2180,10 +2364,11 @@ export async function onRequest(context) {
           .single();
         if (uErr) throw uErr;
         let enrichedUpdated = updated;
-        if (updated && updated.prep_min_mins === undefined && updated.prep_max_mins === undefined) {
+        if (updated && (updated.prep_min_mins === undefined || updated.custom_delivery_rules_enabled === undefined)) {
           try {
             const { data: cfgRow } = await sb.from('store_settings').select('settings').eq('id', 'restaurant_config').maybeSingle();
-            enrichedUpdated = applyCornerPrepTimesMap([updated], cfgRow?.settings?.cornerPrepTimes)[0] || updated;
+            const prepEnriched = applyCornerPrepTimesMap([updated], cfgRow?.settings?.cornerPrepTimes)[0] || updated;
+            enrichedUpdated = applyCornerDistanceConfigsMap([prepEnriched], cfgRow?.settings?.cornerDistanceConfigs)[0] || prepEnriched;
           } catch {}
         }
         await purgePublicCornersEdgeCache(request, context);

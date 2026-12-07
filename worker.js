@@ -12,6 +12,7 @@ import { onRequest as checkout } from './functions/api/checkout.js';
 import { onRequest as olaMaps } from './functions/api/ola-maps.js';
 import { onRequest as orderAction } from './functions/api/order-action.js';
 import { onRequest as r2Audio } from './functions/api/r2-audio.js';
+import { onRequest as deleteAccount } from './functions/api/delete-account.js';
 import { onRequest as r2Delete } from './functions/api/r2-delete.js';
 import { onRequest as r2Image } from './functions/api/r2-image.js';
 import { onRequest as r2List } from './functions/api/r2-list.js';
@@ -26,6 +27,7 @@ const API_ROUTES = {
   '/api/cashfree-payout': cashfreePayout,
   '/api/cashfree-webhook': cashfreeWebhook,
   '/api/checkout': checkout,
+  '/api/delete-account': deleteAccount,
   '/api/ola-maps': olaMaps,
   '/api/order-action': orderAction,
   '/api/r2-audio': r2Audio,
@@ -48,6 +50,7 @@ const CLEAN_HTML_ROUTES = {
   '/privacy': '/privacy.html',
   '/refund': '/refund.html',
   '/shipping': '/shipping.html',
+  '/delete-account': '/delete-account.html',
   '/poster': '/qr-standee.html',
   '/rider-qr': '/rider-qr-standee.html',
   '/rider-apk': '/rider-qr-standee.html'

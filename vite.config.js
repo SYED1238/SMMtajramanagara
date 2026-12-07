@@ -14,6 +14,7 @@ const API_FILES = {
   '/api/cashfree-payout': 'cashfree-payout.js',
   '/api/cashfree-webhook': 'cashfree-webhook.js',
   '/api/checkout': 'checkout.js',
+  '/api/delete-account': 'delete-account.js',
   '/api/ola-maps': 'ola-maps.js',
   '/api/order-action': 'order-action.js',
   '/api/r2-audio': 'r2-audio.js',
@@ -36,6 +37,7 @@ const CLEAN_HTML_ROUTES = {
   '/privacy': '/privacy.html',
   '/refund': '/refund.html',
   '/shipping': '/shipping.html',
+  '/delete-account': '/delete-account.html',
   '/poster': '/qr-standee.html',
   '/rider-qr': '/rider-qr-standee.html',
   '/rider-apk': '/rider-qr-standee.html'
@@ -192,7 +194,8 @@ export default defineConfig(({ mode }) => {
           terms: path.resolve(rootDir, 'terms.html'),
           privacy: path.resolve(rootDir, 'privacy.html'),
           refund: path.resolve(rootDir, 'refund.html'),
-          shipping: path.resolve(rootDir, 'shipping.html')
+          shipping: path.resolve(rootDir, 'shipping.html'),
+          deleteAccount: path.resolve(rootDir, 'delete-account.html')
         }
       }
     }

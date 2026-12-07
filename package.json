@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint src",
-    "test": "node --test test/backend-api.test.js",
+    "test": "node --test test/*.test.js",
     "r2:upload": "node scripts/upload-r2.mjs",
     "preview": "vite preview",
     "deploy": "npm run build && node scripts/deploy-pages.mjs"

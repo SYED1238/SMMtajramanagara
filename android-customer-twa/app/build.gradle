@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+def envKeystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+def releaseKeystoreFile = (envKeystorePath != null && !envKeystorePath.trim().isEmpty())
+        ? file(envKeystorePath.trim())
+        : file("release.jks")
+def hasReleaseSigning = releaseKeystoreFile.exists() &&
+        (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").length() > 0 &&
+        (System.getenv("ANDROID_KEY_ALIAS") ?: "").length() > 0
+
+android {
+    namespace 'com.foodbliz.smmtaj'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.foodbliz.smmtaj"
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName "1.0.0"
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile releaseKeystoreFile
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+    implementation 'androidx.browser:browser:1.8.0'
+}

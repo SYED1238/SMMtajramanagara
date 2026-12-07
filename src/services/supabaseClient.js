@@ -36,9 +36,11 @@ export async function signInWithGoogle() {
   return data;
 }
 
-export async function signOutCustomer() {
+export async function signOutCustomer(options = undefined) {
   if (!supabase) return;
-  const { error } = await supabase.auth.signOut();
+  const { error } = options
+    ? await supabase.auth.signOut(options)
+    : await supabase.auth.signOut();
   if (error) throw error;
 }
 

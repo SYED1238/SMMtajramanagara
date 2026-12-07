@@ -121,6 +121,12 @@
   font-weight: 600;
 }
 
+.ios-passcode-subtitle.verifying {
+  color: #D9F93B;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
 /* 4-Dot Passcode Display */
 .ios-passcode-dots {
   display: flex;
@@ -162,6 +168,31 @@
   border-color: #10B981;
   background: #10B981;
   box-shadow: 0 0 14px rgba(16, 185, 129, 0.75);
+}
+
+.ios-passcode-dots.verifying .ios-dot {
+  border-color: #D9F93B;
+  background: #D9F93B;
+  box-shadow: 0 0 16px rgba(217, 249, 59, 0.75);
+  animation: ios-dot-wave 0.65s ease-in-out infinite;
+}
+
+.ios-passcode-dots.verifying .ios-dot:nth-child(2) { animation-delay: 0.09s; }
+.ios-passcode-dots.verifying .ios-dot:nth-child(3) { animation-delay: 0.18s; }
+.ios-passcode-dots.verifying .ios-dot:nth-child(4) { animation-delay: 0.27s; }
+.ios-passcode-dots.verifying .ios-dot:nth-child(5) { animation-delay: 0.36s; }
+.ios-passcode-dots.verifying .ios-dot:nth-child(6) { animation-delay: 0.45s; }
+
+@keyframes ios-dot-wave {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.38);
+    opacity: 1;
+    box-shadow: 0 0 22px rgba(217, 249, 59, 0.95);
+  }
 }
 
 @keyframes ios-shake {

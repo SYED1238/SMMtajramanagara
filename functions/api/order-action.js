@@ -17,7 +17,10 @@ import {
 import {
   buildOrderCornerRouting,
   extractOrderCornerIds,
-  applyCornerLobbyTransition
+  applyCornerLobbyTransition,
+  normalizeCornerRecord,
+  applyCornerDistanceConfigsMap,
+  resolveOrderDistanceAndRules
 } from './_corners.js';
 import {
   checkCustomerCodBlocked,
@@ -53,6 +56,11 @@ let sharedActiveOrdersSnapshot = null;
 let sharedActiveOrdersSnapshotAt = 0;
 let kitchenPollStoreSettingsCache = null;
 let kitchenPollStoreSettingsCachedAt = 0;
+const COD_SETTINGS_CACHE_TTL_MS = 5000;
+let codStoreSettingsCache = null;
+let codStoreSettingsCachedAt = 0;
+let codCornersCache = null;
+let codCornersCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
 let lastPendingCashfreeSweepAt = 0;
@@ -134,7 +142,7 @@ function computeOrdersVersion(orders) {
     if (!o) continue;
     const stage = o.address_details?.riderPickupStage || o.riderPickupStage || '';
     const waitTs = o.address_details?.waitingStartedAt || '';
-    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
+    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
     for (let j = 0; j < str.length; j++) {
       hash = ((hash << 5) + hash) + str.charCodeAt(j);
       hash = hash & hash;
@@ -152,6 +160,10 @@ export function invalidateOrderActionMemoryCache(options = {}) {
   if (options?.invalidateSettings === true) {
     kitchenPollStoreSettingsCachedAt = 0;
     kitchenPollStoreSettingsCache = null;
+    codStoreSettingsCachedAt = 0;
+    codStoreSettingsCache = null;
+    codCornersCachedAt = 0;
+    codCornersCache = null;
   }
   if (options?.preserveSyncOrders !== true) {
     syncOrdersCacheByKey.clear();
@@ -173,6 +185,10 @@ export const invalidateKitchenPollCache = invalidateOrderActionMemoryCache;
 export function invalidateKitchenStoreSettingsCache() {
   kitchenPollStoreSettingsCachedAt = 0;
   kitchenPollStoreSettingsCache = null;
+  codStoreSettingsCachedAt = 0;
+  codStoreSettingsCache = null;
+  codCornersCachedAt = 0;
+  codCornersCache = null;
 }
 
 export function invalidateRiderDutyCache(riderPin = null) {
@@ -771,6 +787,93 @@ async function getCachedKitchenStoreSettings(sb, now = Date.now(), request = nul
   return kitchenPollStoreSettingsCache;
 }
 
+async function getCodStoreSettings(sb, now = Date.now(), isTestMode = false) {
+  if (!isTestMode && codStoreSettingsCache && (now - codStoreSettingsCachedAt < COD_SETTINGS_CACHE_TTL_MS)) {
+    return codStoreSettingsCache;
+  }
+  try {
+    const { data, error } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'restaurant_config')
+      .maybeSingle();
+    if (!error && data?.settings && typeof data.settings === 'object') {
+      codStoreSettingsCache = data.settings;
+      codStoreSettingsCachedAt = now;
+      return codStoreSettingsCache;
+    }
+    return null;
+  } catch {
+    return isTestMode ? null : codStoreSettingsCache;
+  }
+}
+
+async function getCodCornersMap(sb, now = Date.now(), isTestMode = false, storeSettings = null, simulateCorners = null) {
+  const map = new Map();
+  let rows = null;
+  if (!isTestMode && codCornersCache && (now - codCornersCachedAt < COD_SETTINGS_CACHE_TTL_MS)) {
+    rows = codCornersCache;
+  } else if (sb) {
+    try {
+      const { data, error } = await sb.from('corners').select('*');
+      if (!error && Array.isArray(data)) {
+        rows = data;
+        if (!isTestMode) {
+          codCornersCache = data;
+          codCornersCachedAt = now;
+        }
+      }
+    } catch {}
+  }
+  if ((!Array.isArray(rows) || rows.length === 0) && isTestMode && Array.isArray(simulateCorners)) {
+    rows = simulateCorners;
+  }
+  const hydrated = applyCornerDistanceConfigsMap(rows || [], storeSettings?.cornerDistanceConfigs);
+  for (const r of hydrated) {
+    const norm = normalizeCornerRecord(r);
+    if (norm) map.set(norm.id, norm);
+  }
+  return map;
+}
+
+function evaluateCodDistanceBlock({ items = [], lat = null, lng = null, cornersMap = new Map(), storeSettings = {} } = {}) {
+  const numLat = (lat === null || lat === undefined || lat === '') ? NaN : Number(lat);
+  const numLng = (lng === null || lng === undefined || lng === '') ? NaN : Number(lng);
+  if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) {
+    return {
+      codDisabledByDistance: false,
+      codMaxDistanceKm: null,
+      codDistanceKm: null,
+      codDistanceOriginType: 'kitchen',
+      codDistanceOriginName: 'SMM Taj Main Kitchen',
+      codDistanceReason: null
+    };
+  }
+  const distEval = resolveOrderDistanceAndRules({
+    items: Array.isArray(items) ? items : [],
+    cornersMap: cornersMap instanceof Map ? cornersMap : new Map(),
+    storeSettings: storeSettings || {},
+    customerCoords: { lat: numLat, lng: numLng },
+    anchorCoords: RESTAURANT_COORDINATES
+  });
+  const codDisabledByDistance = Boolean(distEval.codDisabledByDistance);
+  const codMaxDistanceKm = distEval.codDistanceLimitEnabled ? distEval.codMaxDistanceKm : null;
+  const codDistanceKm = distEval.distanceKm ?? null;
+  const codDistanceOriginType = distEval.distanceOriginType || 'kitchen';
+  const codDistanceOriginName = distEval.distanceOriginName || 'SMM Taj Main Kitchen';
+  const codDistanceReason = codDisabledByDistance
+    ? `Cash on Delivery is available only within ${codMaxDistanceKm} km${codDistanceOriginType === 'corner' ? ` of ${codDistanceOriginName}` : ''}. Your location is ${codDistanceKm} km away.`
+    : null;
+  return {
+    codDisabledByDistance,
+    codMaxDistanceKm,
+    codDistanceKm,
+    codDistanceOriginType,
+    codDistanceOriginName,
+    codDistanceReason
+  };
+}
+
 const RESTAURANT_COORDINATES = { lat: 12.7214574, lng: 77.2829333 };
 const MAX_RIDER_PICKUP_RADIUS_KM = 3.0;
 
@@ -998,12 +1101,31 @@ export async function onRequest(context) {
         userId: body.userId || body.user_id,
         isTestEnv: true
       });
+      const codDisabledGlobal = Boolean(body?.storeSettings?.codEnabled === false || globalThis.__TEST_COD_ENABLED__ === false);
+      const testCornersMap = await getCodCornersMap(null, Date.now(), true, body?.storeSettings || {}, body?.simulateCorners);
+      const distCheck = evaluateCodDistanceBlock({
+        items: Array.isArray(body?.items) ? body.items : [],
+        lat: body?.lat ?? body?.customerLat,
+        lng: body?.lng ?? body?.customerLng,
+        cornersMap: testCornersMap,
+        storeSettings: body?.storeSettings || {}
+      });
       const noStoreHeaders = Object.fromEntries(corsHeaders.entries());
       noStoreHeaders['Cache-Control'] = 'private, no-store';
       return jsonResponse({
         success: true,
+        codEnabled: !codDisabledGlobal,
+        codDisabledGlobal,
         codBlocked: Boolean(checkRes.blocked),
-        reason: checkRes.entry?.reason || null
+        codDisabledByDistance: distCheck.codDisabledByDistance,
+        codMaxDistanceKm: distCheck.codMaxDistanceKm,
+        codDistanceKm: distCheck.codDistanceKm,
+        codDistanceOriginType: distCheck.codDistanceOriginType,
+        codDistanceOriginName: distCheck.codDistanceOriginName,
+        codDistanceReason: distCheck.codDistanceReason,
+        reason: codDisabledGlobal
+          ? (checkRes.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen')
+          : (checkRes.entry?.reason || distCheck.codDistanceReason || null)
       }, 200, noStoreHeaders);
     }
 
@@ -1102,6 +1224,21 @@ export async function onRequest(context) {
       const isStaff = auth && auth.valid;
 
       if (!isStaff) {
+        const codDisabledGlobal = Boolean(
+          decoded?.codDisabledGlobal === true ||
+          decoded?.codEnabled === false ||
+          body?.storeSettings?.codEnabled === false ||
+          globalThis.__TEST_COD_ENABLED__ === false
+        );
+        if (codDisabledGlobal) {
+          return jsonResponse({
+            error: 'Cash on Delivery Disabled',
+            code: 'COD_DISABLED_GLOBAL',
+            codBlocked: true,
+            codDisabledGlobal: true,
+            message: 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI/Cards to place your order.'
+          }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
         const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
         const orderUserId = orderData.user_id || orderData.userId || '';
         const codCheck = await checkCustomerCodBlocked(null, { phone: orderPhone, userId: orderUserId, isTestEnv: true });
@@ -1112,6 +1249,29 @@ export async function onRequest(context) {
             code: 'COD_BLOCKED',
             codBlocked: true,
             message: `Cash on Delivery is disabled for your number (${blockReason}). Please pay online via UPI/Cards to place your order.`
+          }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const testItemsForCod = (Array.isArray(decoded?.items) && decoded.items.length > 0) ? decoded.items : (orderData.items || []);
+        const testLat = orderData.lat ?? orderData.address_details?.lat ?? orderData.addressDetails?.lat;
+        const testLng = orderData.lng ?? orderData.address_details?.lng ?? orderData.addressDetails?.lng;
+        const testCornersMap = await getCodCornersMap(null, Date.now(), true, body?.storeSettings || {}, body?.simulateCorners);
+        const testDistCheck = evaluateCodDistanceBlock({
+          items: testItemsForCod,
+          lat: testLat,
+          lng: testLng,
+          cornersMap: testCornersMap,
+          storeSettings: body?.storeSettings || {}
+        });
+        if (decoded?.codDisabledByDistance === true || testDistCheck.codDisabledByDistance === true) {
+          const distMsg = testDistCheck.codDistanceReason || decoded?.codDistanceReason || 'Cash on Delivery is not available at this delivery distance. Please pay online via UPI/Cards to place your order.';
+          return jsonResponse({
+            error: 'Cash on Delivery Disabled',
+            code: 'COD_DISABLED_DISTANCE',
+            codBlocked: true,
+            codDisabledByDistance: true,
+            codMaxDistanceKm: testDistCheck.codMaxDistanceKm ?? decoded?.codMaxDistanceKm ?? null,
+            codDistanceKm: testDistCheck.codDistanceKm ?? decoded?.distanceKm ?? null,
+            message: distMsg
           }, 403, Object.fromEntries(corsHeaders.entries()));
         }
       }
@@ -1590,12 +1750,12 @@ export async function onRequest(context) {
         const testCancelReason = body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason;
         const testWaitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
         let testAddressDetails = { ...(existing.address_details || {}) };
-        if (testWaitingStartedAt || (testCancelReason && String(testCancelReason).includes('[DOORSTEP_WAIT]'))) {
-          testAddressDetails.waitingStartedAt = testWaitingStartedAt || Date.now();
-          testAddressDetails.riderWaitingAtDoorstep = true;
-        } else if (testCancelReason === null || status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
+        if (status === 'delivered' || status === 'undelivered' || status === 'cancelled' || testCancelReason === null) {
           delete testAddressDetails.waitingStartedAt;
           testAddressDetails.riderWaitingAtDoorstep = false;
+        } else if (testWaitingStartedAt || (testCancelReason && String(testCancelReason).includes('[DOORSTEP_WAIT]'))) {
+          testAddressDetails.waitingStartedAt = testWaitingStartedAt || Date.now();
+          testAddressDetails.riderWaitingAtDoorstep = true;
         }
 
         let finalTestStatus = status;
@@ -1615,6 +1775,20 @@ export async function onRequest(context) {
           }
         }
 
+        const resolvedTestCancelReason = status === 'delivered'
+          ? (
+              (testCancelReason && !String(testCancelReason).includes('[DOORSTEP_WAIT]'))
+                ? testCancelReason
+                : (
+                    (existing.cancellation_reason && String(existing.cancellation_reason).includes('[DOORSTEP_WAIT]')) ||
+                    testCancelReason === null ||
+                    String(testCancelReason || '').includes('[DOORSTEP_WAIT]')
+                      ? null
+                      : existing.cancellation_reason
+                  )
+            )
+          : (testCancelReason !== undefined ? testCancelReason : existing.cancellation_reason);
+
         const updated = {
           ...existing,
           status: finalTestStatus,
@@ -1627,7 +1801,7 @@ export async function onRequest(context) {
           doorstep_upi: enforcedDoorstepUpi,
           payment_method: enforcedPaymentMethod,
           address_details: testAddressDetails,
-          ...(body.cancellationReason !== undefined || body.cancellation_reason !== undefined ? { cancellation_reason: body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason } : {}),
+          ...(resolvedTestCancelReason !== undefined ? { cancellation_reason: resolvedTestCancelReason } : {}),
           ...(status === 'delivered' ? { delivered_at: Date.now() } : {}),
           ...(status === 'undelivered' ? { undelivered_at: Date.now() } : {})
         };
@@ -2142,10 +2316,11 @@ export async function onRequest(context) {
           return jsonResponse(projectPollRows(kitchenPollCache).filter((_, idx) => isRiderCaller || kitchenPollCache[idx]?.order_scope !== 'outside_only'), 200, pollHeaders);
         }
 
-        // Fast clock check: between 1:00 AM and 9:00 AM IST (closed night quiet hours), short-circuit with 0 DB queries
+        // Fast clock check: during closed overnight hours (3:00 AM - 9:00 AM IST, unless cached schedule says open), short-circuit with 0 DB queries
         const istHour = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' })).getHours();
         const hasWarmEmptyCache = kitchenPollCache !== null && Array.isArray(kitchenPollCache) && kitchenPollCache.length === 0;
-        if (istHour >= 1 && istHour < 9 && !hasRecentActiveOrderInMemory(now) && hasWarmEmptyCache) {
+        const cachedScheduleSaysOpen = Boolean(kitchenPollStoreSettingsCache && isKitchenScheduleOpenIST(kitchenPollStoreSettingsCache));
+        if (istHour >= 3 && istHour < 9 && !cachedScheduleSaysOpen && !hasRecentActiveOrderInMemory(now) && hasWarmEmptyCache) {
           kitchenPollCache = [];
           kitchenPollCachedAt = now;
           await putKitchenPollEdgeCache(request, context, kitchenPollCache, false);
@@ -2176,13 +2351,14 @@ export async function onRequest(context) {
               sb,
               orders: null,
               env,
+              context,
               maxChecks: 3,
               cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
               maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
             });
             await recordPendingCashfreeSweepOutcome(request, context, sweep, now);
             if (sweep?.promotedIds?.length > 0) {
-              invalidateOrderActionMemoryCache();
+              await purgeKitchenPollEdgeCache(request, context);
             }
           } catch {}
         }
@@ -2427,14 +2603,16 @@ export async function onRequest(context) {
                 syncOrdersCacheByKey.set(cacheKey, {
                   orders: edgePayload.orders,
                   cachedAt: now,
-                  limit: edgePayload.orders.length > 100 ? 500 : 100,
+                  limit: Math.max(edgePayload.orders.length > 100 ? 500 : 100, cacheBucket),
                   version: resolvedVersion
                 });
                 updateActiveOrderTracker(edgePayload.orders, now);
                 if (clientVersion && clientVersion === resolvedVersion) {
                   return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
                 }
-                sourceOrders = edgePayload.orders.slice(0, limit);
+                sourceOrders = (syncMode === 'history' && limit >= cacheBucket && edgePayload.orders.length > limit)
+                  ? edgePayload.orders
+                  : edgePayload.orders.slice(0, limit);
               }
             }
           } catch {}
@@ -2445,7 +2623,9 @@ export async function onRequest(context) {
             if (clientVersion && clientVersion === resolvedVersion) {
               return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
             }
-            sourceOrders = ramHit.orders.slice(0, limit);
+            sourceOrders = (syncMode === 'history' && limit >= cacheBucket && ramHit.orders.length > limit)
+              ? ramHit.orders
+              : ramHit.orders.slice(0, limit);
           }
         }
 
@@ -2457,6 +2637,7 @@ export async function onRequest(context) {
                 sb,
                 orders: null,
                 env,
+                context,
                 maxChecks: 3,
                 cooldownMs: PENDING_CASHFREE_SWEEP_COOLDOWN_MS,
                 maxAgeMs: ACTIVE_ORDER_LOOKBACK_MS
@@ -2473,13 +2654,43 @@ export async function onRequest(context) {
             .select('*')
             .neq('status', 'pending_payment');
           if (syncMode === 'recent') {
-            ordersQuery = ordersQuery.or(`created_at.gte.${recentCutoffMs},status.in.(pending,accepted,cooking,ready_for_pickup,on_the_way)`);
+            ordersQuery = ordersQuery.or(`created_at.gte.${recentCutoffMs},delivered_at.gte.${recentCutoffMs},status.in.(pending,accepted,cooking,ready_for_pickup,on_the_way)`);
           }
           const { data, error } = await ordersQuery
             .order('created_at', { ascending: false })
             .limit(fetchLimit);
           if (error) throw error;
           const rows = data || [];
+          let supplementalHistoryFetched = false;
+          if (syncMode === 'history' && rows.length >= fetchLimit) {
+            let minCreatedAt = Infinity;
+            for (let i = 0; i < rows.length; i++) {
+              const ts = Number(rows[i]?.created_at);
+              if (Number.isFinite(ts) && ts > 0 && ts < minCreatedAt) minCreatedAt = ts;
+            }
+            if (Number.isFinite(minCreatedAt) && minCreatedAt < Infinity) {
+              try {
+                const { data: extraRows, error: extraErr } = await sb
+                  .from('orders')
+                  .select('*')
+                  .in('status', ['delivered', 'undelivered'])
+                  .lt('created_at', minCreatedAt)
+                  .order('created_at', { ascending: false })
+                  .limit(500);
+                if (!extraErr && Array.isArray(extraRows) && extraRows.length > 0) {
+                  const seenIds = new Set(rows.map(r => String(r?.id || '')));
+                  for (const er of extraRows) {
+                    const eid = String(er?.id || '');
+                    if (eid && !seenIds.has(eid)) {
+                      seenIds.add(eid);
+                      rows.push(er);
+                    }
+                  }
+                  supplementalHistoryFetched = true;
+                }
+              } catch (_) {}
+            }
+          }
           resolvedVersion = String(computeOrdersVersion(rows));
           syncOrdersCacheByKey.set(cacheKey, {
             orders: rows,
@@ -2501,7 +2712,7 @@ export async function onRequest(context) {
           if (clientVersion && clientVersion === resolvedVersion) {
             return jsonResponse({ success: true, unchanged: true, version: resolvedVersion, mode: syncMode }, 200, Object.fromEntries(corsHeaders.entries()));
           }
-          sourceOrders = rows.slice(0, limit);
+          sourceOrders = supplementalHistoryFetched ? rows : rows.slice(0, limit);
         }
 
         if (auth.payload?.role === 'corner') {
@@ -2524,7 +2735,31 @@ export async function onRequest(context) {
 
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
-          return jsonResponse({ success: true, orders: filterOrdersForRider(sourceOrders, riderPin), version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
+          let riderOrdersSource = sourceOrders;
+          if (syncMode === 'history' && riderPin && /^[A-Za-z0-9_-]+$/.test(riderPin) && sourceOrders.length >= limit) {
+            try {
+              const { data: riderExtra, error: riderExtraErr } = await sb
+                .from('orders')
+                .select('*')
+                .eq('assigned_rider_pin', riderPin)
+                .neq('status', 'pending_payment')
+                .order('created_at', { ascending: false })
+                .limit(500);
+              if (!riderExtraErr && Array.isArray(riderExtra) && riderExtra.length > 0) {
+                const merged = [...sourceOrders];
+                const seen = new Set(merged.map(r => String(r?.id || '')));
+                for (const r of riderExtra) {
+                  const id = String(r?.id || '');
+                  if (id && !seen.has(id)) {
+                    seen.add(id);
+                    merged.push(r);
+                  }
+                }
+                riderOrdersSource = merged;
+              }
+            } catch (_) {}
+          }
+          return jsonResponse({ success: true, orders: filterOrdersForRider(riderOrdersSource, riderPin), version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
         }
 
         return jsonResponse({ success: true, orders: sourceOrders, version: resolvedVersion, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
@@ -2641,6 +2876,7 @@ export async function onRequest(context) {
               sb,
               orders: verifiedOrders,
               env,
+              context,
               maxChecks: 3,
               cooldownMs: 15000,
               maxAgeMs: 24 * 60 * 60 * 1000
@@ -2773,30 +3009,43 @@ export async function onRequest(context) {
         }
 
         if (deliveredAt || status === 'delivered') updatePayload.delivered_at = Number(deliveredAt) || Date.now();
-        if (hasCancellationReason || status === 'undelivered') updatePayload.cancellation_reason = hasCancellationReason ? cancellationReason : (status === 'undelivered' ? 'Marked undelivered by rider' : existing.cancellation_reason);
+        if (status === 'delivered') {
+          if (hasCancellationReason && cancellationReason && !String(cancellationReason).includes('[DOORSTEP_WAIT]')) {
+            updatePayload.cancellation_reason = cancellationReason;
+          } else if (
+            (existing.cancellation_reason && String(existing.cancellation_reason).includes('[DOORSTEP_WAIT]')) ||
+            (hasCancellationReason && (cancellationReason === null || String(cancellationReason || '').includes('[DOORSTEP_WAIT]')))
+          ) {
+            updatePayload.cancellation_reason = null;
+          }
+        } else if (hasCancellationReason || status === 'undelivered') {
+          updatePayload.cancellation_reason = hasCancellationReason
+            ? cancellationReason
+            : (status === 'undelivered' ? 'Marked undelivered by rider' : existing.cancellation_reason);
+        }
         if (status !== 'delivered' && typeof doorstepUpi === 'boolean' && auth.payload?.role === 'owner') updatePayload.doorstep_upi = doorstepUpi;
         if (typeof isPaidOnline === 'boolean' && auth.payload?.role === 'owner') updatePayload.is_paid_online = isPaidOnline;
 
         const waitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
-        if (waitingStartedAt || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))) {
-          const waitTs = waitingStartedAt || Date.now();
-          updatePayload.address_details = {
-            ...(existing.address_details || {}),
-            waitingStartedAt: waitTs,
-            riderWaitingAtDoorstep: true
-          };
-        } else if (hasCancellationReason && cancellationReason === null && (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep)) {
-          const cleanedAddr = { ...(existing.address_details || {}) };
-          delete cleanedAddr.waitingStartedAt;
-          cleanedAddr.riderWaitingAtDoorstep = false;
-          updatePayload.address_details = cleanedAddr;
-        } else if (status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
+        if (status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
           if (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep) {
-            const cleanedAddr = { ...(existing.address_details || {}) };
+            const cleanedAddr = { ...(updatePayload.address_details || existing.address_details || {}) };
             delete cleanedAddr.waitingStartedAt;
             cleanedAddr.riderWaitingAtDoorstep = false;
             updatePayload.address_details = cleanedAddr;
           }
+        } else if (waitingStartedAt || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))) {
+          const waitTs = waitingStartedAt || Date.now();
+          updatePayload.address_details = {
+            ...(updatePayload.address_details || existing.address_details || {}),
+            waitingStartedAt: waitTs,
+            riderWaitingAtDoorstep: true
+          };
+        } else if (hasCancellationReason && cancellationReason === null && (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep)) {
+          const cleanedAddr = { ...(updatePayload.address_details || existing.address_details || {}) };
+          delete cleanedAddr.waitingStartedAt;
+          cleanedAddr.riderWaitingAtDoorstep = false;
+          updatePayload.address_details = cleanedAddr;
         }
 
         if (safeDrop !== undefined || safeDropNote !== undefined) {
@@ -2929,17 +3178,45 @@ export async function onRequest(context) {
       }
 
       case 'check_cod_eligibility': {
-        const res = await checkCustomerCodBlocked(sb, {
-          phone: body.phone || body.customerPhone,
-          userId: body.userId || body.user_id,
-          isTestEnv
+        const reqItems = Array.isArray(body.items) ? body.items : [];
+        const reqLat = body.lat ?? body.customerLat;
+        const reqLng = body.lng ?? body.customerLng;
+        const [res, storeSettings] = await Promise.all([
+          checkCustomerCodBlocked(sb, {
+            phone: body.phone || body.customerPhone,
+            userId: body.userId || body.user_id,
+            isTestEnv
+          }),
+          getCodStoreSettings(sb, Date.now(), isTestEnv)
+        ]);
+        const hasCornersInItems = reqItems.some(it => Boolean(it && (it.cornerId || it.corner_id)));
+        const cornersMap = (hasCornersInItems && reqLat !== undefined && reqLng !== undefined)
+          ? await getCodCornersMap(sb, Date.now(), isTestEnv, storeSettings, body?.simulateCorners)
+          : new Map();
+        const distCheck = evaluateCodDistanceBlock({
+          items: reqItems,
+          lat: reqLat,
+          lng: reqLng,
+          cornersMap,
+          storeSettings: storeSettings || {}
         });
+        const codDisabledGlobal = Boolean(storeSettings && storeSettings.codEnabled === false);
         const noStoreHeaders = Object.fromEntries(corsHeaders.entries());
         noStoreHeaders['Cache-Control'] = 'private, no-store';
         return jsonResponse({
           success: true,
+          codEnabled: !codDisabledGlobal,
+          codDisabledGlobal,
           codBlocked: Boolean(res.blocked),
-          reason: res.entry?.reason || null
+          codDisabledByDistance: distCheck.codDisabledByDistance,
+          codMaxDistanceKm: distCheck.codMaxDistanceKm,
+          codDistanceKm: distCheck.codDistanceKm,
+          codDistanceOriginType: distCheck.codDistanceOriginType,
+          codDistanceOriginName: distCheck.codDistanceOriginName,
+          codDistanceReason: distCheck.codDistanceReason,
+          reason: codDisabledGlobal
+            ? (res.entry?.reason || 'Cash on Delivery is currently turned off by the kitchen')
+            : (res.entry?.reason || distCheck.codDistanceReason || null)
         }, 200, noStoreHeaders);
       }
 
@@ -4011,6 +4288,7 @@ export async function onRequest(context) {
         let enforcedRouting = null;
         let enforcedCornerAccounting = null;
         let enforcedEta = orderData.eta ? String(orderData.eta).trim().slice(0, 60) : '';
+        let decoded = null;
 
         if (!isStaff) {
           if (!checkoutToken) {
@@ -4020,7 +4298,7 @@ export async function onRequest(context) {
             }, 400, Object.fromEntries(corsHeaders.entries()));
           }
 
-          const decoded = verifySignedPayload(checkoutToken, env);
+          decoded = verifySignedPayload(checkoutToken, env);
           if (!decoded || typeof decoded.numericTotal !== 'number' || decoded.numericTotal < 0) {
             return jsonResponse({
               error: 'Invalid Token',
@@ -4050,7 +4328,7 @@ export async function onRequest(context) {
           enforcedPlatformFee = typeof decoded.platformFee === 'number' ? decoded.platformFee : 0;
           enforcedRouting = decoded.routing || null;
           enforcedCornerAccounting = decoded.cornerAccounting || null;
-          if (!enforcedEta && decoded.eta) {
+          if (decoded.eta) {
             enforcedEta = String(decoded.eta).trim().slice(0, 60);
           }
 
@@ -4065,7 +4343,24 @@ export async function onRequest(context) {
 
           const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
           const orderUserId = orderData.user_id || orderData.userId || '';
-          const codCheck = await checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv });
+          const [codCheck, storeSettings] = await Promise.all([
+            checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv }),
+            getCodStoreSettings(sb, Date.now(), isTestEnv)
+          ]);
+          const codDisabledGlobal = Boolean(
+            decoded.codDisabledGlobal === true ||
+            decoded.codEnabled === false ||
+            (storeSettings && storeSettings.codEnabled === false)
+          );
+          if (codDisabledGlobal) {
+            return jsonResponse({
+              error: 'Cash on Delivery Disabled',
+              code: 'COD_DISABLED_GLOBAL',
+              codBlocked: true,
+              codDisabledGlobal: true,
+              message: 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI/Cards to place your order.'
+            }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
           if (decoded.codBlocked || codCheck.blocked) {
             const blockReason = codCheck.entry?.reason || decoded.codBlockedReason || 'COD disabled for this customer';
             return jsonResponse({
@@ -4122,6 +4417,9 @@ export async function onRequest(context) {
         const addressDetails = (orderData.address_details || orderData.addressDetails) ? { ...(orderData.address_details || orderData.addressDetails) } : {};
         if (enforcedDiscount) addressDetails.discount = enforcedDiscount;
         if (enforcedDeliveryFee) addressDetails.deliveryFee = enforcedDeliveryFee;
+        if (typeof decoded?.baseDeliveryFee === 'number') addressDetails.baseDeliveryFee = decoded.baseDeliveryFee;
+        if (typeof decoded?.extendedDistanceFee === 'number' && decoded.extendedDistanceFee > 0) addressDetails.extendedDistanceFee = decoded.extendedDistanceFee;
+        if (typeof decoded?.distanceKm === 'number') addressDetails.distanceKm = decoded.distanceKm;
         if (enforcedPlatformFee) addressDetails.platformFee = enforcedPlatformFee;
         if (enforcedCornerAccounting && Object.keys(enforcedCornerAccounting).length > 0) {
           addressDetails.cornerAccounting = enforcedCornerAccounting;

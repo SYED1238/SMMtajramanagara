@@ -1,0 +1,937 @@
+/**
+ * Serverless Checkout Verification & Price Tamper Defense
+ * POST /api/checkout
+ * Validates order item prices, enforces store Minimum Order Value (MOV),
+ * clamps quantities, and issues an HMAC signature for authoritative orders.
+ */
+import { signPayload } from './_auth.js';
+import { verifyTurnstileToken, getClientIp, checkOrderVelocity, recordOrderVelocity } from './_turnstile.js';
+import {
+  resolveEffectiveDishInStock,
+  normalizeCornerRecord,
+  evaluateCornerAwareCheckout,
+  computeRoadDistanceKm,
+  applyCornerPrepTimesMap,
+  applyCornerDistanceConfigsMap,
+  resolveOrderDistanceAndRules,
+  computeBagPrepTimeRange
+} from './_corners.js';
+import { checkCustomerCodBlockedRest } from './_codBlock.js';
+
+const ALLOWED_ORIGINS = [
+  'https://smmtaj-ramanagara.foodbliz.in',
+  'https://smmtaj-ramanagara.pages.dev',
+  'https://smm-taj.foodbliz01.workers.dev',
+  'https://smmtaj-ramanagara.motionauralis.workers.dev',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173',
+  'http://localhost:3000',
+  'http://localhost:8788',
+  'http://127.0.0.1:8788'
+];
+
+function isOriginAllowed(origin) {
+  if (!origin) return false;
+  if (ALLOWED_ORIGINS.includes(origin)) return true;
+  try {
+    const url = new URL(origin);
+    const host = url.hostname.toLowerCase();
+    if (
+      host === 'smmtaj-ramanagara.foodbliz.in' ||
+      host === 'smmtaj-ramanagara.pages.dev' ||
+      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
+      host === 'smm-taj.foodbliz01.workers.dev' ||
+      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
+      host === 'localhost' ||
+      host === '127.0.0.1'
+    ) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+
+function getSupabaseCreds(preferServiceRole = false) {
+  const supabaseUrl = (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) || '';
+  const serviceKey = (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY) || '';
+  const anonKey = (typeof process !== 'undefined' && process.env && process.env.VITE_SUPABASE_ANON_KEY) || '';
+  return {
+    supabaseUrl: String(supabaseUrl || '').replace(/\/+$/, ''),
+    apiKey: preferServiceRole ? serviceKey : (serviceKey || anonKey)
+  };
+}
+
+function parseJsonArrayField(rawVal) {
+  if (Array.isArray(rawVal)) return rawVal;
+  if (typeof rawVal === 'string' && rawVal.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(rawVal);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function resolveDishCustomizationPricing(matchedDish, item) {
+  const dishName = matchedDish?.name || item?.name || 'dish';
+  let extraDelta = 0;
+  let portionMeta = null;
+  const portions = parseJsonArrayField(matchedDish?.portions);
+  const rawPortionId = item?.portionId ?? item?.portion_id ?? item?.selectedPortion?.id ?? null;
+
+  if (rawPortionId !== null && rawPortionId !== undefined && String(rawPortionId).trim() !== '') {
+    const cleanPortionId = String(rawPortionId).trim();
+    if (portions.length > 0) {
+      const foundPortion = portions.find(p => String(p?.id ?? '').trim() === cleanPortionId);
+      if (!foundPortion) {
+        return { error: `Invalid portion option "${cleanPortionId}" for "${dishName}"` };
+      }
+      const delta = Number(foundPortion.delta);
+      if (!Number.isFinite(delta) || delta < -500 || delta > 2000) {
+        return { error: `Invalid portion price delta for "${dishName}"` };
+      }
+      extraDelta += delta;
+      portionMeta = {
+        id: String(foundPortion.id),
+        label: String(foundPortion.label || foundPortion.id).slice(0, 60),
+        delta
+      };
+    }
+  }
+
+  const ingredients = parseJsonArrayField(matchedDish?.ingredients);
+  const rawIngredientInput = item?.ingredientQuantities ?? item?.ingredientExtras ?? item?.ingredients;
+  const customizedIngredients = [];
+  if (rawIngredientInput && typeof rawIngredientInput === 'object') {
+    const ingMap = new Map(
+      ingredients
+        .filter(ing => ing && ing.id)
+        .map(ing => [String(ing.id).trim(), ing])
+    );
+    const entries = Array.isArray(rawIngredientInput)
+      ? rawIngredientInput.map(entry => [entry?.id, entry?.qty ?? entry?.quantity ?? 0])
+      : Object.entries(rawIngredientInput);
+
+    for (const [rawIngId, rawQty] of entries) {
+      const ingId = String(rawIngId ?? '').trim();
+      if (!ingId) continue;
+      const qty = Number(rawQty);
+      if (!Number.isInteger(qty) || qty < 0) {
+        return { error: `Invalid ingredient quantity for "${dishName}"` };
+      }
+      if (ingMap.size === 0) {
+        if (qty === 0) continue;
+        return { error: `Dish "${dishName}" does not support ingredient add-ons` };
+      }
+      const ing = ingMap.get(ingId);
+      if (!ing) {
+        return { error: `Unknown ingredient "${ingId}" for "${dishName}"` };
+      }
+      const maxQty = Number.isFinite(Number(ing.maxQty ?? ing.max_qty)) ? Number(ing.maxQty ?? ing.max_qty) : 10;
+      if (qty > maxQty) {
+        return { error: `Ingredient "${ing.name || ingId}" exceeds max quantity (${maxQty}) for "${dishName}"` };
+      }
+      const defaultQty = Number.isFinite(Number(ing.defaultQty ?? ing.default_qty))
+        ? Math.max(0, Number(ing.defaultQty ?? ing.default_qty))
+        : 0;
+      const extraPrice = Math.max(0, Number(ing.extraPrice ?? ing.extra_price ?? 0) || 0);
+      const extraCount = Math.max(0, qty - defaultQty);
+      extraDelta += extraCount * extraPrice;
+      if (qty !== defaultQty) {
+        customizedIngredients.push({
+          id: String(ing.id),
+          name: String(ing.name || ing.id).slice(0, 60),
+          qty,
+          extraQty: extraCount,
+          extraPrice
+        });
+      }
+    }
+  }
+
+  return {
+    extraDelta: Math.round(extraDelta * 100) / 100,
+    portionMeta,
+    customizedIngredients
+  };
+}
+
+let authoritativeDishesCache = null;
+let authoritativeDishesCachedAt = 0;
+
+let authoritativeSettingsCache = null;
+let authoritativeSettingsCachedAt = 0;
+
+export function invalidateCheckoutSettingsCache() {
+  authoritativeSettingsCache = null;
+  authoritativeSettingsCachedAt = 0;
+}
+
+async function fetchAuthoritativeSettings() {
+  const now = Date.now();
+  if (authoritativeSettingsCache && (now - authoritativeSettingsCachedAt < 5000)) {
+    return authoritativeSettingsCache;
+  }
+  const { supabaseUrl, apiKey } = getSupabaseCreds(false);
+  if (!supabaseUrl || !apiKey) return authoritativeSettingsCache;
+  try {
+    const cleanUrl = String(supabaseUrl).replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/rest/v1/store_settings?id=eq.restaurant_config&select=settings`, {
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined
+    });
+    if (!res.ok) return authoritativeSettingsCache;
+    const data = await res.json();
+    if (Array.isArray(data) && data[0]?.settings && typeof data[0].settings === 'object') {
+      authoritativeSettingsCache = data[0].settings;
+      authoritativeSettingsCachedAt = now;
+      return authoritativeSettingsCache;
+    }
+    return authoritativeSettingsCache;
+  } catch {
+    return authoritativeSettingsCache;
+  }
+}
+
+let authoritativeCornersCache = null;
+let authoritativeCornersCachedAt = 0;
+let authoritativeCornerPricingCache = null;
+let authoritativeCornerPricingCachedAt = 0;
+
+async function fetchAuthoritativeCorners() {
+  const now = Date.now();
+  if (authoritativeCornersCache && (now - authoritativeCornersCachedAt < 5000)) {
+    return authoritativeCornersCache;
+  }
+  const { supabaseUrl, apiKey: serviceKey } = getSupabaseCreds(true);
+  if (!supabaseUrl || !serviceKey) return authoritativeCornersCache;
+  try {
+    const cleanUrl = supabaseUrl;
+    const res = await fetch(`${cleanUrl}/rest/v1/corners?select=*`, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json'
+      },
+      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined
+    });
+    if (!res.ok) return authoritativeCornersCache;
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      authoritativeCornersCache = data;
+      authoritativeCornersCachedAt = now;
+      return authoritativeCornersCache;
+    }
+    return authoritativeCornersCache;
+  } catch {
+    return authoritativeCornersCache;
+  }
+}
+
+async function fetchAuthoritativeCornerPricing() {
+  const now = Date.now();
+  if (authoritativeCornerPricingCache && (now - authoritativeCornerPricingCachedAt < 5000)) {
+    return authoritativeCornerPricingCache;
+  }
+  const { supabaseUrl, apiKey: serviceKey } = getSupabaseCreds(true);
+  if (!supabaseUrl || !serviceKey) return authoritativeCornerPricingCache;
+  try {
+    const cleanUrl = supabaseUrl;
+    const res = await fetch(`${cleanUrl}/rest/v1/corner_dish_pricing?select=*`, {
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json'
+      },
+      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined
+    });
+    if (!res.ok) return authoritativeCornerPricingCache;
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      authoritativeCornerPricingCache = data;
+      authoritativeCornerPricingCachedAt = now;
+      return authoritativeCornerPricingCache;
+    }
+    return authoritativeCornerPricingCache;
+  } catch {
+    return authoritativeCornerPricingCache;
+  }
+}
+
+function isDishAvailableNow(dish, now = new Date(), settings = null) {
+  if (!dish) return true;
+  if (!resolveEffectiveDishInStock(dish, settings, now.getTime())) return false;
+
+  const timeRestricted = Boolean(dish.timeRestricted ?? dish.time_restricted);
+  const availableDays = dish.availableDays ?? dish.available_days;
+  const availableFrom = dish.availableFrom ?? dish.available_from;
+  const availableTo = dish.availableTo ?? dish.available_to;
+
+  const istString = now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+  const istNow = new Date(istString);
+  const currentDay = istNow.getDay();
+  const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  const currentDayCode = DAY_NAMES[currentDay];
+
+  if (Array.isArray(availableDays) && availableDays.length > 0 && availableDays.length < 7) {
+    const normalizedDays = availableDays.map(d => typeof d === 'number' ? DAY_NAMES[d] : String(d).toLowerCase().trim());
+    if (!normalizedDays.includes(currentDayCode) && !availableDays.includes(currentDay)) {
+      return false;
+    }
+  }
+
+  if (timeRestricted && availableFrom && availableTo) {
+    const [fromH, fromM] = String(availableFrom).split(':').map(Number);
+    const [toH, toM] = String(availableTo).split(':').map(Number);
+
+    const startTime = new Date(istNow);
+    startTime.setHours(fromH || 0, fromM || 0, 0, 0);
+
+    const endTime = new Date(istNow);
+    endTime.setHours(toH || 0, toM || 0, 0, 0);
+
+    if (endTime <= startTime) {
+      if (istNow.getHours() < toH || (istNow.getHours() === toH && istNow.getMinutes() < toM)) {
+        startTime.setDate(startTime.getDate() - 1);
+      } else {
+        endTime.setDate(endTime.getDate() + 1);
+      }
+    }
+
+    const currentMillis = istNow.getTime();
+    if (currentMillis < startTime.getTime() || currentMillis > endTime.getTime()) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+async function fetchAuthoritativeDishes() {
+  const now = Date.now();
+  if (authoritativeDishesCache && (now - authoritativeDishesCachedAt < 5000)) {
+    return authoritativeDishesCache;
+  }
+  const { supabaseUrl, apiKey } = getSupabaseCreds(false);
+  if (!supabaseUrl || !apiKey) return authoritativeDishesCache;
+  try {
+    const cleanUrl = String(supabaseUrl).replace(/\/+$/, '');
+    const res = await fetch(`${cleanUrl}/rest/v1/dishes?select=*`, {
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json'
+      },
+      signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(3000) : undefined
+    });
+    if (!res.ok) return authoritativeDishesCache;
+    const data = await res.json();
+    if (Array.isArray(data) && data.length > 0) {
+      authoritativeDishesCache = data;
+      authoritativeDishesCachedAt = now;
+      return authoritativeDishesCache;
+    }
+    return authoritativeDishesCache;
+  } catch {
+    return authoritativeDishesCache;
+  }
+}
+
+export default async function handler(req, res) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, cf-turnstile-response');
+  }
+
+  if (req.method === 'OPTIONS') {
+    return res.status(204).end();
+  }
+
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  let body = req.body;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return res.status(400).json({ error: 'Invalid JSON payload' });
+    }
+  }
+
+  const { items, promoCode, appliedPromo, storeSettings, catalogDishes, turnstileToken, userPhone, clientOrderThresholdDeal, lat, lng } = body || {};
+
+  // Cloudflare Turnstile & Velocity-Based Bot Defense (Adaptive Rate Limiting)
+  const clientToken = turnstileToken || req.headers?.['cf-turnstile-response'] || body?.['cf-turnstile-response'];
+  const clientIp = getClientIp(req);
+  const rawPhone = userPhone || body?.userPhone || body?.phone || body?.customerPhone;
+  const phoneDigits = (rawPhone !== undefined && rawPhone !== null && String(rawPhone).trim() !== '')
+    ? String(rawPhone).replace(/\D/g, '').slice(-10)
+    : '';
+
+  // Adaptive Velocity: Allow 1st order per 60s without token.
+  // Trigger Turnstile verification requirement when 2 or more orders are placed within 60s.
+  const isTestLocalhost = isTestEnv && (clientIp === '127.0.0.1' || clientIp === '');
+  const ipVelocity = isTestLocalhost ? { allowedWithoutToken: true } : checkOrderVelocity('ip:' + (clientIp || 'unknown'));
+  const phoneVelocity = (isTestLocalhost || !phoneDigits) ? { allowedWithoutToken: true } : checkOrderVelocity('phone:' + phoneDigits);
+  const isRapidOrderBurst = (!ipVelocity.allowedWithoutToken || !phoneVelocity.allowedWithoutToken);
+
+  if (clientToken) {
+    const botCheck = await verifyTurnstileToken(clientToken, clientIp);
+    if (!botCheck.success) {
+      return res.status(403).json({
+        error: botCheck.error || 'Bot verification failed. Automated traffic blocked.',
+        botBlocked: true
+      });
+    }
+  } else if (isRapidOrderBurst) {
+    return res.status(403).json({
+      error: 'Rapid orders detected (2+ orders in under a minute). Please complete the Cloudflare security verification challenge.',
+      challengeRequired: true,
+      botBlocked: true
+    });
+  }
+
+  // 10-digit Indian Mobile Validation
+  if (phoneDigits && !/^[6-9]\d{9}$/.test(phoneDigits)) {
+    return res.status(400).json({ error: 'A valid 10-digit Indian mobile number (starting with 6-9) is required' });
+  }
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'Order must contain at least one item' });
+  }
+
+  if (items.length > 50) {
+    return res.status(400).json({ error: 'Exceeded maximum order item limit (50)' });
+  }
+
+  const isProd = (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  const allowTestOverrides = !isProd && isTestEnv;
+
+  const DEFAULT_SETTINGS_FALLBACK = {
+    freeDeliveryEnabled: true,
+    freeDeliveryThreshold: 349,
+    deliveryFeeStandard: 35,
+    deliveryRadiusKm: 7,
+    deliveryBaseRadiusKm: 7,
+    deliveryExtraPerKmFee: 0,
+    codDistanceLimitEnabled: false,
+    codMaxDistanceKm: 3,
+    cornerDistanceConfigs: {},
+    unlockedDealsEnabled: false,
+    unlockedDealsMinOrder: 299,
+    unlockedDealsDiscountPct: 15,
+    returnStockEveryDay: false,
+    returnStockEnabledDate: null,
+    minOrderValue: 0,
+    offerActive: true,
+    offerCode: 'TAJ15',
+    offerPromoCode: 'TAJ15',
+    freeDeliveryPromoCode: 'FREETAJ',
+    offerMinOrder: 299,
+    offerDiscountPercent: 15,
+    offerFreeDelivery: false,
+    kitchenPrepMinMins: 15,
+    kitchenPrepMaxMins: 25,
+    codEnabled: true
+  };
+  const [dishesRes, serverSettings, serverCorners, serverCornerPricing] = await Promise.all([
+    fetchAuthoritativeDishes().catch(() => null),
+    fetchAuthoritativeSettings().catch(() => null),
+    fetchAuthoritativeCorners().catch(() => null),
+    fetchAuthoritativeCornerPricing().catch(() => null)
+  ]);
+  const serverDishes = dishesRes;
+  const settings = (serverSettings && typeof serverSettings === 'object' && Object.keys(serverSettings).length > 0)
+    ? { ...DEFAULT_SETTINGS_FALLBACK, ...(allowTestOverrides ? (storeSettings && typeof storeSettings === 'object' ? storeSettings : {}) : {}), ...serverSettings }
+    : (allowTestOverrides
+        ? { ...DEFAULT_SETTINGS_FALLBACK, ...(storeSettings && typeof storeSettings === 'object' ? storeSettings : {}) }
+        : { ...DEFAULT_SETTINGS_FALLBACK });
+  if (!allowTestOverrides && (!serverSettings || Object.keys(serverSettings).length === 0)) {
+    // In production and non-test environments, never trust unverified client-supplied settings if server settings are unavailable
+    for (const key of Object.keys(settings)) {
+      if (!(key in DEFAULT_SETTINGS_FALLBACK)) {
+        delete settings[key];
+      }
+    }
+    Object.assign(settings, DEFAULT_SETTINGS_FALLBACK);
+  }
+
+  const cornersMap = new Map();
+  const cornerSource = Array.isArray(serverCorners) && serverCorners.length > 0
+    ? serverCorners
+    : (allowTestOverrides && Array.isArray(body?.simulateCorners) ? body.simulateCorners : []);
+  const prepHydratedCorners = applyCornerPrepTimesMap(cornerSource, settings?.cornerPrepTimes);
+  for (const rawCorner of applyCornerDistanceConfigsMap(prepHydratedCorners, settings?.cornerDistanceConfigs)) {
+    const normalized = normalizeCornerRecord(rawCorner);
+    if (normalized) cornersMap.set(normalized.id, normalized);
+  }
+
+  const cornerPricingMap = new Map();
+  const pricingSource = Array.isArray(serverCornerPricing) && serverCornerPricing.length > 0
+    ? serverCornerPricing
+    : (allowTestOverrides && Array.isArray(body?.simulateCornerPricing) ? body.simulateCornerPricing : []);
+  for (const row of pricingSource) {
+    if (row && (row.dish_id || row.dishId)) {
+      cornerPricingMap.set(String(row.dish_id || row.dishId), row);
+    }
+  }
+
+  const catalogMap = new Map();
+
+  const hasAuthoritativeCatalog = Array.isArray(serverDishes) && serverDishes.length > 0;
+  if (hasAuthoritativeCatalog) {
+    // Authoritative database catalogue: strictly only load server-side dishes.
+    // Client-supplied catalogDishes MUST NEVER be merged into the authoritative catalogue.
+    serverDishes.forEach(d => {
+      if (d && d.id) catalogMap.set(String(d.id), d);
+      if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
+    });
+  } else if (allowTestOverrides && Array.isArray(catalogDishes)) {
+    // In local automated test environments only, fallback to test fixture catalog if server catalog is offline
+    catalogDishes.forEach(d => {
+      if (d && d.id) catalogMap.set(String(d.id), d);
+      if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
+    });
+  } else if (!allowTestOverrides) {
+    return res.status(503).json({ error: 'Authoritative menu catalog is temporarily unavailable. Please retry in a moment.' });
+  }
+
+  let computedSubtotal = 0;
+  const verifiedItems = [];
+  const dishQtyMap = new Map();
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') {
+      return res.status(400).json({ error: 'Malformed order item structure' });
+    }
+
+    const itemId = String(item.id || '');
+    const dish = catalogMap.get(itemId) || catalogMap.get(String(item.name || '').toLowerCase());
+
+    if (catalogMap.size > 0 && !dish) {
+      return res.status(400).json({ error: `Item '${item.name || 'dish'}' is not recognized in the active menu catalog` });
+    }
+
+    if (dish && !resolveEffectiveDishInStock(dish, settings)) {
+      return res.status(400).json({ error: `Item '${dish.name || item.name || 'Dish'}' will be back soon` });
+    }
+    if (dish && !isDishAvailableNow(dish, new Date(), settings)) {
+      return res.status(400).json({ error: `Item '${dish.name || item.name || 'Dish'}' is not currently being served (outside serving hours)` });
+    }
+    const rawCornerId = dish?.corner_id ?? dish?.cornerId ?? (allowTestOverrides ? item.cornerId : null);
+    const cornerId = rawCornerId && String(rawCornerId).trim() ? String(rawCornerId).trim().toLowerCase() : null;
+    if (!allowTestOverrides && cornerId && serverCorners === null) {
+      return res.status(503).json({ error: 'Kitchen availability cannot be verified. Please retry in a moment.' });
+    }
+    const cornerMeta = cornerId ? cornersMap.get(cornerId) : null;
+    if (cornerMeta && (!cornerMeta.isEnabledByKitchen || !cornerMeta.isOpenByCorner)) {
+      return res.status(400).json({
+        error: 'Corner Closed',
+        message: `${cornerMeta.name} is currently closed and not accepting orders.`,
+        cornerClosed: true,
+        cornerId: cornerMeta.id
+      });
+    }
+
+    let unitPrice = dish ? Math.max(0, Number(dish.price) || 0) : null;
+    if (unitPrice === null) {
+      if (!allowTestOverrides) {
+        return res.status(503).json({ error: `Item '${item.name || 'dish'}' price cannot be verified. Please retry in a moment.` });
+      }
+      unitPrice = Math.max(0, Number(item.price) || 0);
+    }
+
+    let cornerPrice = null;
+    let ownerMarkup = 0;
+    if (cornerMeta && cornerMeta.cornerType === 'outside') {
+      const pricingRow = cornerPricingMap.get(String(dish?.id || itemId || ''));
+      if (pricingRow) {
+        cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
+        ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
+        unitPrice = Math.max(1, cornerPrice + ownerMarkup);
+      } else if (dish?.corner_price !== undefined || dish?.cornerPrice !== undefined || (allowTestOverrides && item.cornerPrice !== undefined)) {
+        cornerPrice = Math.max(0, Number(dish?.corner_price ?? dish?.cornerPrice ?? item.cornerPrice ?? unitPrice));
+        ownerMarkup = Math.max(0, Number(dish?.owner_markup ?? dish?.ownerMarkup ?? item.ownerMarkup ?? 0));
+        unitPrice = Math.max(1, cornerPrice + ownerMarkup);
+      } else {
+        cornerPrice = unitPrice;
+        ownerMarkup = 0;
+      }
+    }
+
+    const customPricing = dish ? resolveDishCustomizationPricing(dish, item) : { extraDelta: 0, portionMeta: null, customizedIngredients: [] };
+    if (customPricing.error) {
+      return res.status(400).json({ error: customPricing.error });
+    }
+    if (customPricing.extraDelta !== 0) {
+      unitPrice = Math.max(1, Math.round((unitPrice + customPricing.extraDelta) * 100) / 100);
+      if (cornerMeta && cornerMeta.cornerType === 'outside' && cornerPrice !== null) {
+        cornerPrice = Math.max(0, Math.round((cornerPrice + customPricing.extraDelta) * 100) / 100);
+      }
+    }
+
+    if (unitPrice < 1) {
+      return res.status(400).json({ error: `Item '${item.name || 'Unknown'}' has an invalid price (must be at least ₹1)` });
+    }
+
+    const rawQty = item.qty ?? item.quantity ?? 1;
+    const quantity = Number(rawQty);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+      return res.status(400).json({ error: `Invalid quantity for '${item.name || 'Item'}'. Must be an integer between 1 and 50.` });
+    }
+
+    // Aggregate quantity cap per dish
+    const aggregateKey = String(dish?.id || itemId || item.name || 'dish').toLowerCase();
+    const curQty = (dishQtyMap.get(aggregateKey) || 0) + quantity;
+    if (curQty > 50) {
+      return res.status(400).json({ error: `Maximum quantity per item is 50 (exceeded for '${item.name || 'Item'}')` });
+    }
+    dishQtyMap.set(aggregateKey, curQty);
+
+    const itemTotal = Math.round(unitPrice * quantity * 100) / 100;
+    computedSubtotal = Math.round((computedSubtotal + itemTotal) * 100) / 100;
+    const rawSpice = item.spiceLevel ?? item.spice;
+    const safeSpice = (typeof rawSpice === 'string' && rawSpice.trim()) ? rawSpice.trim().slice(0, 40) : undefined;
+    const safeSauce = (typeof item.sauce === 'string' && item.sauce.trim()) ? item.sauce.trim().slice(0, 40) : undefined;
+    const safeInstructions = (typeof item.instructions === 'string' && item.instructions.trim()) ? item.instructions.trim().slice(0, 160) : undefined;
+    let rawComboSource = dish?.combo_items ?? dish?.comboItems;
+    if (typeof rawComboSource === 'string' && rawComboSource.trim().startsWith('[')) {
+      try { rawComboSource = JSON.parse(rawComboSource); } catch { rawComboSource = []; }
+    }
+    const comboSourceArr = Array.isArray(rawComboSource)
+      ? rawComboSource
+      : (allowTestOverrides && Array.isArray(item.comboItems) ? item.comboItems : []);
+    const safeComboItems = comboSourceArr
+      .map(x => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 120))
+      .filter(Boolean)
+      .slice(0, 40);
+    verifiedItems.push({
+      id: dish?.id || item.id,
+      name: String(dish?.name || item.name || 'Special Dish').slice(0, 100),
+      quantity: quantity,
+      price: unitPrice,
+      total: itemTotal,
+      ...(cornerId ? { cornerId, cornerName: cornerMeta?.name || cornerId, cornerType: cornerMeta?.cornerType || 'outside' } : {}),
+      ...(cornerMeta?.cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {}),
+      ...(customPricing.portionMeta ? { portionId: customPricing.portionMeta.id, portionLabel: customPricing.portionMeta.label, portionDelta: customPricing.portionMeta.delta } : {}),
+      ...(customPricing.customizedIngredients.length > 0 ? { ingredients: customPricing.customizedIngredients } : {}),
+      ...(safeSpice ? { spice: safeSpice, spiceLevel: safeSpice } : {}),
+      ...(safeSauce ? { sauce: safeSauce } : {}),
+      ...(safeInstructions ? { instructions: safeInstructions } : {}),
+      ...(safeComboItems.length > 0 ? { comboItems: safeComboItems } : {})
+    });
+  }
+
+  // Authoritative Kitchen Availability Verification
+  if (!allowTestOverrides) {
+    if (settings.storeOpen === false) {
+      const reason = settings.storeClosedReason || 'The restaurant is currently closed for orders.';
+      return res.status(400).json({
+        error: 'Store Closed',
+        message: reason,
+        storeClosed: true
+      });
+    }
+
+    // Validate operating hours schedule against IST
+    const parseTimeToMinutes = (str, defaultMins) => {
+      if (!str) return defaultMins;
+      const m = String(str).match(/(\d{1,2}):?(\d{2})?\s*(AM|PM)?/i);
+      if (!m) return defaultMins;
+      let h = parseInt(m[1], 10);
+      const min = parseInt(m[2] || '0', 10);
+      const mod = (m[3] || '').toUpperCase();
+      if (mod === 'PM' && h < 12) h += 12;
+      if (mod === 'AM' && h === 12) h = 0;
+      return h * 60 + min;
+    };
+
+    const openStr = (settings.openTime || settings.storeOpenTime || '11:00 AM').trim();
+    const closeStr = (settings.closeTime || settings.storeCloseTime || '11:30 PM').trim();
+    const openMinutes = parseTimeToMinutes(openStr, 660);
+    const closeMinutes = parseTimeToMinutes(closeStr, 1380);
+
+    // Convert current time to Asia/Kolkata (UTC+5:30)
+    const istDate = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+    const currentMinutes = istDate.getHours() * 60 + istDate.getMinutes();
+
+    let isClockOpen = true;
+    if (openMinutes < closeMinutes) {
+      isClockOpen = currentMinutes >= openMinutes && currentMinutes < closeMinutes;
+    } else if (openMinutes > closeMinutes) {
+      isClockOpen = currentMinutes >= openMinutes || currentMinutes < closeMinutes;
+    }
+
+    if (!isClockOpen) {
+      return res.status(400).json({
+        error: 'Store Closed',
+        message: `The kitchen is currently closed for orders. Operating hours are ${openStr} to ${closeStr}.`,
+        storeClosed: true,
+        scheduledClosed: true,
+        openTime: openStr,
+        closeTime: closeStr
+      });
+    }
+
+    const hasMainOrPersonalItems = verifiedItems.some(it => (it.cornerType || null) !== 'outside');
+    const pauseUntil = Number(settings.pauseUntil || 0);
+    if (hasMainOrPersonalItems && settings.isRushPaused && pauseUntil > Date.now()) {
+      const remainingMins = Math.max(1, Math.ceil((pauseUntil - Date.now()) / 60000));
+      const reason = settings.pauseReason || `Orders temporarily paused due to high kitchen rush. Please try again in ${remainingMins} minute${remainingMins > 1 ? 's' : ''}.`;
+      return res.status(400).json({
+        error: 'Kitchen Rush Pause',
+        message: reason,
+        rushPaused: true,
+        remainingMinutes: remainingMins
+      });
+    }
+  }
+
+
+
+  const activePromo = appliedPromo || promoCode || null;
+
+  // Geofence Delivery Availability Validation
+  let roadDist = null;
+  let customerCoords = null;
+  const storeLat = Number(process.env.STORE_LAT || settings?.storeLat || 12.7214574);
+  const storeLng = Number(process.env.STORE_LNG || settings?.storeLng || 77.2829333);
+  const anchorCoords = {
+    lat: Number.isFinite(storeLat) ? storeLat : 12.7214574,
+    lng: Number.isFinite(storeLng) ? storeLng : 77.2829333
+  };
+  if (lat !== undefined || lng !== undefined || body?.lat !== undefined || body?.lng !== undefined || body?.deliveryLat !== undefined || body?.deliveryLng !== undefined) {
+    const rawLat = Number(lat ?? body?.lat ?? body?.deliveryLat);
+    const rawLng = Number(lng ?? body?.lng ?? body?.deliveryLng);
+
+    if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng) || (rawLat === 0 && rawLng === 0)) {
+      return res.status(400).json({ error: 'Delivery pin coordinates are required to verify delivery distance' });
+    }
+
+    customerCoords = { lat: rawLat, lng: rawLng };
+    const preDistEval = resolveOrderDistanceAndRules({
+      items: verifiedItems,
+      cornersMap,
+      storeSettings: settings,
+      customerCoords,
+      anchorCoords
+    });
+
+    if (preDistEval.orderScope === 'outside_only') {
+      roadDist = preDistEval.distanceKm;
+      if (!preDistEval.deliverable) {
+        const originLabel = preDistEval.failingCornerName || preDistEval.distanceOriginName || 'Corner';
+        return res.status(400).json({
+          error: `Address is outside ${originLabel}'s delivery area (${preDistEval.distanceKm} km exceeds our ${preDistEval.maxRadiusKm} km limit)`
+        });
+      }
+    } else {
+      const maxRadiusKm = Number(settings.deliveryRadiusKm || settings.deliveryRadius || 7);
+      roadDist = computeRoadDistanceKm(anchorCoords.lat, anchorCoords.lng, rawLat, rawLng);
+      if (roadDist > maxRadiusKm) {
+        return res.status(400).json({
+          error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
+        });
+      }
+    }
+  } else if (!allowTestOverrides) {
+    return res.status(400).json({ error: 'Delivery pin coordinates are required to verify delivery distance' });
+  }
+
+  // Minimum Order Value (MOV) validation
+  const minOrderValue = Number(settings.minOrderValue) || 0;
+  if (minOrderValue > 0 && computedSubtotal < minOrderValue) {
+    return res.status(400).json({
+      error: `Minimum order amount is ₹${minOrderValue}. Current order subtotal: ₹${computedSubtotal}.`
+    });
+  }
+
+  // Clamping and free-delivery flag guards evaluated before delegating to shared corner-aware engine
+  const rawPct = Number(settings.offerDiscountPercent || settings.offerDiscountAmount);
+  const normalizedOfferPct = Number.isFinite(rawPct) ? Math.min(50, Math.max(1, rawPct)) : 15;
+  const offerAllowFreeDelivery = Boolean(settings.offerFreeDelivery);
+  const serverDealsEnabled = Boolean(settings.unlockedDealsEnabled);
+  const dealsMin = (settings.unlockedDealsMinOrder !== null && settings.unlockedDealsMinOrder !== undefined && settings.unlockedDealsMinOrder !== '' && Number.isFinite(Number(settings.unlockedDealsMinOrder)))
+    ? Math.max(10, Number(settings.unlockedDealsMinOrder))
+    : 299;
+  if (serverDealsEnabled) {
+    // Authoritative server threshold deals evaluated via evaluateCornerAwareCheckout (never clientOrderThresholdDeal)
+  }
+
+  const cornerEval = evaluateCornerAwareCheckout({
+    verifiedItems,
+    cornersMap,
+    storeSettings: {
+      ...settings,
+      unlockedDealsEnabled: serverDealsEnabled,
+      unlockedDealsMinOrder: dealsMin,
+      offerDiscountPercent: normalizedOfferPct,
+      offerFreeDelivery: offerAllowFreeDelivery
+    },
+    activePromo,
+    roadDistFromAnchor: roadDist,
+    customerCoords,
+    anchorCoords
+  });
+
+  const deliveryFee = cornerEval.deliveryFee;
+  const baseDeliveryFee = cornerEval.baseDeliveryFee ?? deliveryFee;
+  const extendedDistanceFee = cornerEval.extendedDistanceFee ?? 0;
+  const distEval = cornerEval.distanceEval || resolveOrderDistanceAndRules({
+    items: verifiedItems,
+    cornersMap,
+    storeSettings: settings,
+    customerCoords,
+    anchorCoords,
+    roadDistOverride: roadDist
+  });
+  const effectiveDiscount = cornerEval.discount;
+  const finalAppliedType = cornerEval.discountType;
+  const activeAppliedPromo = cornerEval.appliedPromo;
+  const appliedDeal = cornerEval.appliedDeal;
+
+  // Platform fee: configurable via storeSettings or environment; defaults to 0 to prevent hidden charges
+  const rawPlatformFee = typeof settings.platformFee === 'number'
+    ? settings.platformFee
+    : ((process.env.PLATFORM_FEE !== undefined) ? Number(process.env.PLATFORM_FEE) : 0);
+  const platformFee = Number.isFinite(rawPlatformFee) ? Math.max(0, Math.round(rawPlatformFee)) : 0;
+
+  const calculatedTotal = Math.max(0, computedSubtotal - effectiveDiscount + deliveryFee + platformFee);
+  const authoritativeTotal = `₹${Math.round(calculatedTotal)}`;
+
+  const catalogDishesForPrep = Array.from(new Set(catalogMap.values()));
+  const itemsForPrep = (hasAuthoritativeCatalog || !allowTestOverrides) ? verifiedItems : items;
+  const bagPrep = computeBagPrepTimeRange(itemsForPrep, catalogDishesForPrep, cornersMap, settings);
+  const prepMinMins = bagPrep.minMins;
+  const prepMaxMins = bagPrep.maxMins;
+  const etaRoadDist = distEval.distanceKm ?? roadDist;
+  const estRideMin = (etaRoadDist !== null && Number.isFinite(etaRoadDist))
+    ? (etaRoadDist <= 1.2 ? 4 : Math.max(3, Math.round(etaRoadDist * 2.8)))
+    : 5;
+  const estRideMax = (etaRoadDist !== null && Number.isFinite(etaRoadDist)) ? estRideMin : 8;
+  const etaTotalMin = prepMinMins + estRideMin;
+  const etaTotalMax = Math.max(etaTotalMin, prepMaxMins + estRideMax);
+  const authoritativeEta = etaTotalMin === etaTotalMax ? `${etaTotalMin} Minutes` : `${etaTotalMin} - ${etaTotalMax} Minutes`;
+
+  const { supabaseUrl: supabaseUrlCod, apiKey: serviceKeyCod } = getSupabaseCreds(true);
+  const codBlockStatus = await checkCustomerCodBlockedRest({
+    supabaseUrl: supabaseUrlCod,
+    serviceKey: serviceKeyCod,
+    phone: phoneDigits,
+    userId: body?.userId || body?.user_id || '',
+    isTestEnv
+  });
+
+  const codDisabledGlobal = Boolean(settings?.codEnabled === false);
+  const codDisabledByDistance = Boolean(distEval.codDisabledByDistance);
+  const codMaxDistanceKm = distEval.codDistanceLimitEnabled ? distEval.codMaxDistanceKm : null;
+  const codDistanceKm = distEval.distanceKm ?? null;
+  const codDistanceOriginType = distEval.distanceOriginType || 'kitchen';
+  const codDistanceOriginName = distEval.distanceOriginName || 'SMM Taj Main Kitchen';
+  const codDistanceReason = codDisabledByDistance
+    ? `Cash on Delivery is available only within ${codMaxDistanceKm} km${codDistanceOriginType === 'corner' ? ` of ${codDistanceOriginName}` : ''}. Your location is ${codDistanceKm} km away.`
+    : null;
+
+  // Generate tamper-proof HMAC verification token
+  const checkoutPayload = {
+    subtotal: computedSubtotal,
+    deliveryFee,
+    baseDeliveryFee,
+    extendedDistanceFee,
+    distanceKm: codDistanceKm,
+    distanceOriginType: codDistanceOriginType,
+    distanceOriginName: codDistanceOriginName,
+    platformFee,
+    discount: effectiveDiscount,
+    discountType: finalAppliedType,
+    appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? activeAppliedPromo : null,
+    appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
+    total: authoritativeTotal,
+    numericTotal: calculatedTotal,
+    eta: authoritativeEta,
+    kitchenPrepMinMins: prepMinMins,
+    kitchenPrepMaxMins: prepMaxMins,
+    prepSource: bagPrep.source,
+    items: verifiedItems,
+    itemCount: verifiedItems.length,
+    routing: cornerEval.routing,
+    orderScope: cornerEval.routing.orderScope,
+    cornerStatuses: cornerEval.routing.cornerStatuses,
+    pickupLocationType: cornerEval.routing.pickupLocationType,
+    pickupCornerId: cornerEval.routing.pickupCornerId,
+    cornerAccounting: cornerEval.cornerAccounting,
+    userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
+    codEnabled: !codDisabledGlobal,
+    codDisabledGlobal,
+    codBlocked: Boolean(codBlockStatus.blocked),
+    codBlockedReason: codBlockStatus.entry?.reason || null,
+    codDisabledByDistance,
+    codMaxDistanceKm,
+    codDistanceReason,
+    verifiedAt: Date.now(),
+    timestamp: Date.now()
+  };
+  const checkoutToken = signPayload(checkoutPayload);
+
+  // Record order velocity for IP and Phone (skipped for local unit test runs)
+  if (!isTestLocalhost) {
+    recordOrderVelocity('ip:' + (clientIp || 'unknown'));
+    if (phoneDigits) recordOrderVelocity('phone:' + phoneDigits);
+  }
+
+  return res.status(200).json({
+    success: true,
+    verified: true,
+    subtotal: computedSubtotal,
+    deliveryFee,
+    baseDeliveryFee,
+    extendedDistanceFee,
+    distanceKm: codDistanceKm,
+    distanceOriginType: codDistanceOriginType,
+    distanceOriginName: codDistanceOriginName,
+    platformFee,
+    discount: effectiveDiscount,
+    discountType: finalAppliedType,
+    appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? activeAppliedPromo : null,
+    appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
+    routing: cornerEval.routing,
+    orderScope: cornerEval.routing.orderScope,
+    cornerStatuses: cornerEval.routing.cornerStatuses,
+    pickupLocationType: cornerEval.routing.pickupLocationType,
+    pickupCornerId: cornerEval.routing.pickupCornerId,
+    cornerAccounting: cornerEval.cornerAccounting,
+    total: authoritativeTotal,
+    numericTotal: calculatedTotal,
+    eta: authoritativeEta,
+    kitchenPrepMinMins: prepMinMins,
+    kitchenPrepMaxMins: prepMaxMins,
+    prepSource: bagPrep.source,
+    codEnabled: !codDisabledGlobal,
+    codDisabledGlobal,
+    codBlocked: Boolean(codBlockStatus.blocked),
+    codBlockedReason: codBlockStatus.entry?.reason || null,
+    codDisabledByDistance,
+    codMaxDistanceKm,
+    codDistanceReason,
+    signature: checkoutToken,
+    checkoutToken,
+    items: verifiedItems
+  });
+}

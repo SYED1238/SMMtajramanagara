@@ -4,7 +4,7 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(self)
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com https://sdk.cashfree.com https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:; img-src 'self' data: blob: https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev https://images.unsplash.com https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://basemaps.cartocdn.com https://*.google.com https://api.olamaps.io; media-src 'self' blob: https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev; connect-src 'self' https://opksznsulrbygvtqbngd.supabase.co wss://opksznsulrbygvtqbngd.supabase.co https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev https://challenges.cloudflare.com https://cloudflareinsights.com https://sdk.cashfree.com https://api.cashfree.com https://sandbox.cashfree.com https://api.olamaps.io https://photon.komoot.io https://router.project-osrm.org; frame-src 'self' https://challenges.cloudflare.com https://sdk.cashfree.com https://payments.cashfree.com https://payments-test.cashfree.com; object-src 'none'; base-uri 'self'; form-action 'self' https://payments.cashfree.com https://payments-test.cashfree.com;
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://static.cloudflareinsights.com https://sdk.cashfree.com https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com https://unpkg.com; font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com data:; img-src 'self' data: blob: https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev https://images.unsplash.com https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://basemaps.cartocdn.com https://*.google.com https://api.olamaps.io; media-src 'self' blob: https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev; connect-src 'self' https://opksznsulrbygvtqbngd.supabase.co wss://opksznsulrbygvtqbngd.supabase.co https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev https://challenges.cloudflare.com https://cloudflareinsights.com https://sdk.cashfree.com https://api.cashfree.com https://sandbox.cashfree.com https://api.olamaps.io https://photon.komoot.io https://router.project-osrm.org https://nominatim.openstreetmap.org https://api.bigdatacloud.net; frame-src 'self' https://challenges.cloudflare.com https://sdk.cashfree.com https://payments.cashfree.com https://payments-test.cashfree.com; object-src 'none'; base-uri 'self'; form-action 'self' https://payments.cashfree.com https://payments-test.cashfree.com;
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
@@ -14,6 +14,15 @@
 
 /audio/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/
+  Cache-Control: no-cache, no-store, must-revalidate, max-age=0
+
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate, max-age=0
+
+/version.json
+  Cache-Control: no-cache, no-store, must-revalidate, max-age=0
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate
@@ -48,4 +57,10 @@
 
 /corner.html
   X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/delete-account
+  Cache-Control: no-cache, no-store, must-revalidate
+
+/delete-account.html
   Cache-Control: no-cache, no-store, must-revalidate

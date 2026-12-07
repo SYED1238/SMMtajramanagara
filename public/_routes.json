@@ -7,5 +7,19 @@
     "/rider-qr",
     "/rider-apk"
   ],
-  "exclude": []
+  "exclude": [
+    "/assets/*",
+    "/favicon.ico",
+    "/manifest*.json",
+    "/sw.js",
+    "/version.json",
+    "/apk/*",
+    "/avatars/*",
+    "/images/*",
+    "/*.png",
+    "/*.svg",
+    "/*.jpg",
+    "/*.webp",
+    "/*.mp4"
+  ]
 }

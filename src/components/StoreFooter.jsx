@@ -108,6 +108,7 @@ export function StoreFooter({ selectedBranch, statusMode, openTime, closeTime, o
               { label: 'Refunds', path: '/refund' },
               { label: 'Shipping & Delivery', path: '/shipping' },
               { label: 'Contact', path: '/contact' },
+              { label: 'Delete Account', path: '/delete-account' },
             ].map((link) => (
               <a
                 key={link.path}

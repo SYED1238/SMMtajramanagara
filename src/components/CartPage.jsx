@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Minus,
   Plus,
@@ -17,8 +17,10 @@ import {
   RESTAURANT_ANCHOR,
   computeRoadDistanceKm,
   evaluateCornerAwareCheckout,
+  resolveOrderDistanceAndRules,
   verifyCheckoutCart,
   checkCodEligibility,
+  isCodEnabled,
   placeCustomerOrder,
   getCashfreeStatus,
   createCashfreeOrder,
@@ -50,6 +52,7 @@ export function CartPage({
   onEditAddressModal,
   resumeCheckoutNonce = 0,
   onNotify,
+  onRefreshSettings,
   activeOrdersCount = 0,
   includeCutlery = true,
   onUpdatePhone,
@@ -103,13 +106,122 @@ export function CartPage({
     return { lat: null, lng: null };
   });
 
-  const [paymentMethod, setPaymentMethod] = useState('cod');
+  const settingsCodOff = !isCodEnabled(storeSettings);
+  const [paymentMethod, setPaymentMethod] = useState(() => (settingsCodOff ? 'cashfree' : 'cod'));
   const [cashfreeStatus, setCashfreeStatus] = useState({ configured: false, env: 'TEST' });
-  const [codEligibility, setCodEligibility] = useState({ blocked: false, reason: null });
+  const [codEligibility, setCodEligibility] = useState(() => ({
+    blocked: settingsCodOff,
+    globalOff: settingsCodOff,
+    customerBlocked: false,
+    distanceBlocked: false,
+    distanceAuthoritativeKey: null,
+    maxDistanceKm: null,
+    distanceReason: null,
+    reason: null,
+  }));
+  const forcedOnlineByCodRef = useRef(settingsCodOff);
+  const prevSettingsCodOffRef = useRef(settingsCodOff);
   const [checkoutError, setCheckoutError] = useState('');
   const [placingOrder, setPlacingOrder] = useState(false);
   const [deliveryNote, setDeliveryNote] = useState(() => selectedAddress?.instructions || '');
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  const hasDeliveryPin =
+    Number.isFinite(Number(deliveryCoords.lat)) &&
+    Number.isFinite(Number(deliveryCoords.lng)) &&
+    (Number(deliveryCoords.lat) !== 0 || Number(deliveryCoords.lng) !== 0);
+
+  const storeLat = Number(selectedBranch?.lat) || RESTAURANT_ANCHOR.lat;
+  const storeLng = Number(selectedBranch?.lng) || RESTAURANT_ANCHOR.lng;
+  const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || selectedBranch?.deliveryRadiusKm || 7);
+
+  const roadDistanceKm = useMemo(() => {
+    if (!hasDeliveryPin) return null;
+    return computeRoadDistanceKm(storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng);
+  }, [hasDeliveryPin, storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng]);
+
+  const cornersMap = useMemo(() => {
+    const map = new Map();
+    for (const c of corners) {
+      if (c?.id) map.set(String(c.id).trim().toLowerCase(), c);
+    }
+    return map;
+  }, [corners]);
+
+  const itemsForEval = useMemo(() => cart.map((entry) => ({
+    id: entry.dish.id,
+    name: entry.dish.name,
+    price: entry.unitPrice,
+    quantity: entry.quantity,
+    total: entry.unitPrice * entry.quantity,
+    cornerId: entry.dish.cornerId || null,
+    cornerType: entry.dish.cornerType || null,
+    cornerPrice: entry.dish.cornerPrice ?? undefined,
+    ownerMarkup: entry.dish.ownerMarkup ?? 0,
+  })), [cart]);
+
+  const quotePreview = useMemo(() => evaluateCornerAwareCheckout({
+    verifiedItems: itemsForEval,
+    cornersMap,
+    storeSettings,
+    activePromo: appliedPromo,
+    roadDistFromAnchor: hasDeliveryPin ? roadDistanceKm : null,
+    customerCoords: hasDeliveryPin ? deliveryCoords : null,
+    anchorCoords: { lat: storeLat, lng: storeLng },
+  }), [itemsForEval, cornersMap, storeSettings, appliedPromo, hasDeliveryPin, roadDistanceKm, deliveryCoords, storeLat, storeLng]);
+
+  const distEval = useMemo(() => (
+    quotePreview.distanceEval || resolveOrderDistanceAndRules({
+      items: itemsForEval,
+      cornersMap,
+      storeSettings,
+      customerCoords: hasDeliveryPin ? deliveryCoords : null,
+      anchorCoords: { lat: storeLat, lng: storeLng },
+      roadDistOverride: hasDeliveryPin ? roadDistanceKm : null,
+    })
+  ), [quotePreview.distanceEval, itemsForEval, cornersMap, storeSettings, hasDeliveryPin, deliveryCoords, storeLat, storeLng, roadDistanceKm]);
+
+  const effectiveDistanceKm = distEval.distanceKm ?? roadDistanceKm;
+  const effectiveMaxRadiusKm = distEval.maxRadiusKm || maxRadiusKm;
+  const effectiveBaseRadiusKm = distEval.baseRadiusKm || effectiveMaxRadiusKm;
+  const distanceOriginType = distEval.distanceOriginType || 'kitchen';
+  const distanceOriginName = distEval.distanceOriginName || 'SMM Taj Main Kitchen';
+  const isOutOfZone = hasDeliveryPin && effectiveDistanceKm !== null && !distEval.deliverable;
+  const localCodDisabledByDistance = Boolean(hasDeliveryPin && distEval.codDisabledByDistance);
+  const localCodMaxDistanceKm = distEval.codDistanceLimitEnabled ? distEval.codMaxDistanceKm : null;
+  const localCodDistanceReason = localCodDisabledByDistance
+    ? `Cash on Delivery is available only within ${localCodMaxDistanceKm} km${distanceOriginType === 'corner' ? ` of ${distanceOriginName}` : ''}. Your location is ${effectiveDistanceKm} km away.`
+    : null;
+
+  const distCheckKey = useMemo(
+    () =>
+      JSON.stringify([
+        hasDeliveryPin ? `${deliveryCoords.lat},${deliveryCoords.lng}` : '',
+        itemsForEval.map((i) => `${i.id}:${i.quantity}:${i.cornerId || ''}`).join('|'),
+        Boolean(storeSettings?.codDistanceLimitEnabled),
+        storeSettings?.codMaxDistanceKm ?? null,
+        localCodDisabledByDistance,
+      ]),
+    [
+      hasDeliveryPin,
+      deliveryCoords.lat,
+      deliveryCoords.lng,
+      itemsForEval,
+      storeSettings?.codDistanceLimitEnabled,
+      storeSettings?.codMaxDistanceKm,
+      localCodDisabledByDistance,
+    ]
+  );
+
+  const hasFreshServerDistance = Boolean(
+    codEligibility.distanceAuthoritativeKey && codEligibility.distanceAuthoritativeKey === distCheckKey
+  );
+  const effectiveCodGlobalOff = Boolean(settingsCodOff || codEligibility.globalOff);
+  const effectiveCodCustomerBlocked = Boolean(codEligibility.customerBlocked);
+  const effectiveCodDistanceBlocked = hasFreshServerDistance
+    ? Boolean(codEligibility.distanceBlocked)
+    : Boolean(localCodDisabledByDistance);
+  const isCodBlockedForCheckout = Boolean(effectiveCodGlobalOff || effectiveCodCustomerBlocked || effectiveCodDistanceBlocked);
 
   const cleanPhone = sanitizePhone(phoneInput);
 
@@ -161,6 +273,13 @@ export function CartPage({
   useEffect(() => {
     if (resumeCheckoutNonce > 0 && cart.length > 0 && savedAddresses.length > 0) {
       setCheckoutError('');
+      if (isCodBlockedForCheckout) {
+        forcedOnlineByCodRef.current = true;
+        setPaymentMethod('cashfree');
+      } else {
+        forcedOnlineByCodRef.current = false;
+        setPaymentMethod('cod');
+      }
       setCheckoutOpen(true);
     }
   }, [resumeCheckoutNonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -169,70 +288,165 @@ export function CartPage({
     getCashfreeStatus().then(setCashfreeStatus).catch(() => {});
   }, []);
 
-  // Check live COD blocklist status when valid 10-digit phone is entered
+  const prevLocalCodDistRef = useRef(localCodDisabledByDistance);
+
+  // Keep checkout payment mode synced immediately when Kitchen toggles global COD OR distance cutoff changes
   useEffect(() => {
-    if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
-      setCodEligibility({ blocked: false, reason: null });
+    const wasGlobalOff = prevSettingsCodOffRef.current;
+    const wasDistOff = prevLocalCodDistRef.current;
+    prevSettingsCodOffRef.current = settingsCodOff;
+    prevLocalCodDistRef.current = localCodDisabledByDistance;
+
+    const distNow = hasFreshServerDistance
+      ? Boolean(codEligibility.distanceBlocked)
+      : Boolean(localCodDisabledByDistance);
+
+    setCodEligibility((prev) => {
+      const globalOffNow = settingsCodOff
+        ? true
+        : (wasGlobalOff ? false : Boolean(prev.globalOff));
+      return {
+        ...prev,
+        globalOff: globalOffNow,
+        distanceBlocked: distNow,
+        maxDistanceKm: hasFreshServerDistance ? prev.maxDistanceKm : localCodMaxDistanceKm,
+        distanceReason: hasFreshServerDistance ? prev.distanceReason : localCodDistanceReason,
+        blocked: globalOffNow || prev.customerBlocked || distNow,
+      };
+    });
+
+    if (settingsCodOff || distNow) {
+      forcedOnlineByCodRef.current = true;
+      setPaymentMethod('cashfree');
+      if (!wasGlobalOff && settingsCodOff && checkoutOpen) {
+        onNotify?.('🚫 Cash on Delivery was turned off by the kitchen. Switched to Online Payment.');
+      } else if (!wasDistOff && localCodDisabledByDistance && checkoutOpen) {
+        onNotify?.(
+          localCodDistanceReason ||
+            '🚫 Cash on Delivery is unavailable at this distance. Switched to Online Payment.'
+        );
+      }
+    } else if (
+      (wasGlobalOff || wasDistOff) &&
+      !codEligibility.customerBlocked &&
+      forcedOnlineByCodRef.current
+    ) {
+      forcedOnlineByCodRef.current = false;
+      setPaymentMethod('cod');
+    }
+  }, [
+    settingsCodOff,
+    localCodDisabledByDistance,
+    localCodMaxDistanceKm,
+    localCodDistanceReason,
+    hasFreshServerDistance,
+    codEligibility.distanceBlocked,
+    codEligibility.customerBlocked,
+    checkoutOpen,
+    onNotify,
+  ]);
+
+  // Refresh live settings whenever checkout opens so COD toggle reflects immediately
+  useEffect(() => {
+    if (checkoutOpen) {
+      onRefreshSettings?.();
+    }
+  }, [checkoutOpen, onRefreshSettings]);
+
+  // Check live global COD status, distance cutoff, & per-customer COD blocklist
+  useEffect(() => {
+    const validPhone = /^[6-9]\d{9}$/.test(cleanPhone) ? cleanPhone : '';
+    if (!validPhone && !authUser?.id && !checkoutOpen) {
+      setCodEligibility((prev) => ({
+        ...prev,
+        globalOff: settingsCodOff,
+        customerBlocked: false,
+        distanceBlocked: localCodDisabledByDistance,
+        distanceAuthoritativeKey: null,
+        maxDistanceKm: localCodMaxDistanceKm,
+        distanceReason: localCodDistanceReason,
+        blocked: settingsCodOff || localCodDisabledByDistance,
+        reason: localCodDistanceReason || null,
+      }));
       return undefined;
     }
     let active = true;
-    checkCodEligibility({ phone: cleanPhone, userId: authUser?.id || undefined })
+    checkCodEligibility({
+      phone: validPhone || undefined,
+      userId: authUser?.id || undefined,
+      lat: hasDeliveryPin ? deliveryCoords.lat : undefined,
+      lng: hasDeliveryPin ? deliveryCoords.lng : undefined,
+      items: itemsForEval,
+    })
       .then((res) => {
         if (!active) return;
+        const serverGlobalOff = Boolean(res?.codDisabledGlobal || res?.codEnabled === false);
+        const serverCustomerBlocked = Boolean(validPhone || authUser?.id) && Boolean(res?.codBlocked);
+        const hasServerDistance = typeof res?.codDisabledByDistance === 'boolean';
+        const serverDistanceBlocked = hasServerDistance
+          ? Boolean(res.codDisabledByDistance)
+          : localCodDisabledByDistance;
+        const nextBlocked = Boolean(serverGlobalOff || serverCustomerBlocked || serverDistanceBlocked);
         setCodEligibility({
-          blocked: Boolean(res?.codBlocked),
-          reason: res?.reason || null,
+          blocked: nextBlocked,
+          globalOff: serverGlobalOff,
+          customerBlocked: serverCustomerBlocked,
+          distanceBlocked: serverDistanceBlocked,
+          distanceAuthoritativeKey: hasServerDistance ? distCheckKey : null,
+          maxDistanceKm: res?.codMaxDistanceKm ?? localCodMaxDistanceKm,
+          distanceReason: res?.codDistanceReason || (serverDistanceBlocked ? localCodDistanceReason : null),
+          reason: res?.reason || (serverDistanceBlocked ? (res?.codDistanceReason || localCodDistanceReason) : null),
         });
+        if (
+          serverGlobalOff !== settingsCodOff ||
+          (hasServerDistance && serverDistanceBlocked !== localCodDisabledByDistance)
+        ) {
+          onRefreshSettings?.();
+        }
+        if (nextBlocked) {
+          forcedOnlineByCodRef.current = true;
+          setPaymentMethod('cashfree');
+        } else if (forcedOnlineByCodRef.current) {
+          forcedOnlineByCodRef.current = false;
+          setPaymentMethod('cod');
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!active) return;
+        setCodEligibility((prev) => {
+          const nextBlocked = Boolean(settingsCodOff || prev.customerBlocked || localCodDisabledByDistance);
+          return {
+            ...prev,
+            globalOff: settingsCodOff,
+            distanceBlocked: localCodDisabledByDistance,
+            distanceAuthoritativeKey: null,
+            maxDistanceKm: localCodMaxDistanceKm,
+            distanceReason: localCodDistanceReason,
+            blocked: nextBlocked,
+            reason: localCodDistanceReason || prev.reason || null,
+          };
+        });
+        if (settingsCodOff || localCodDisabledByDistance) {
+          forcedOnlineByCodRef.current = true;
+          setPaymentMethod('cashfree');
+        }
+      });
     return () => { active = false; };
-  }, [cleanPhone, authUser?.id]);
-
-  const hasDeliveryPin =
-    Number.isFinite(Number(deliveryCoords.lat)) &&
-    Number.isFinite(Number(deliveryCoords.lng)) &&
-    (Number(deliveryCoords.lat) !== 0 || Number(deliveryCoords.lng) !== 0);
-
-  const storeLat = Number(selectedBranch?.lat) || RESTAURANT_ANCHOR.lat;
-  const storeLng = Number(selectedBranch?.lng) || RESTAURANT_ANCHOR.lng;
-  const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || selectedBranch?.deliveryRadiusKm || 7);
-
-  const roadDistanceKm = useMemo(() => {
-    if (!hasDeliveryPin) return null;
-    return computeRoadDistanceKm(storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng);
-  }, [hasDeliveryPin, storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng]);
-
-  const isOutOfZone = hasDeliveryPin && roadDistanceKm !== null && roadDistanceKm > maxRadiusKm;
-
-  const cornersMap = useMemo(() => {
-    const map = new Map();
-    for (const c of corners) {
-      if (c?.id) map.set(String(c.id).trim().toLowerCase(), c);
-    }
-    return map;
-  }, [corners]);
-
-  const quotePreview = useMemo(() => {
-    const itemsForEval = cart.map((entry) => ({
-      id: entry.dish.id,
-      name: entry.dish.name,
-      price: entry.unitPrice,
-      quantity: entry.quantity,
-      total: entry.unitPrice * entry.quantity,
-      cornerId: entry.dish.cornerId || null,
-      cornerType: entry.dish.cornerType || null,
-      cornerPrice: entry.dish.cornerPrice ?? undefined,
-      ownerMarkup: entry.dish.ownerMarkup ?? 0,
-    }));
-    return evaluateCornerAwareCheckout({
-      verifiedItems: itemsForEval,
-      cornersMap,
-      storeSettings,
-      activePromo: appliedPromo,
-      roadDistFromAnchor: hasDeliveryPin ? roadDistanceKm : null,
-      customerCoords: hasDeliveryPin ? deliveryCoords : null,
-    });
-  }, [cart, cornersMap, storeSettings, appliedPromo, hasDeliveryPin, roadDistanceKm, deliveryCoords]);
+  }, [
+    cleanPhone,
+    authUser?.id,
+    checkoutOpen,
+    settingsCodOff,
+    onRefreshSettings,
+    hasDeliveryPin,
+    deliveryCoords.lat,
+    deliveryCoords.lng,
+    itemsForEval,
+    localCodDisabledByDistance,
+    localCodMaxDistanceKm,
+    localCodDistanceReason,
+    distCheckKey,
+  ]);
 
   const platformFee = useMemo(() => {
     const raw = Number(storeSettings?.platformFee);
@@ -241,6 +455,8 @@ export function CartPage({
 
   const displaySubtotal = quotePreview.subtotal;
   const displayDeliveryFee = cart.length === 0 ? 0 : quotePreview.deliveryFee;
+  const baseDeliveryFee = cart.length === 0 ? 0 : (quotePreview.baseDeliveryFee ?? quotePreview.deliveryFee);
+  const extendedDistanceFee = cart.length === 0 ? 0 : (quotePreview.extendedDistanceFee ?? 0);
   const displayDiscount = quotePreview.discount;
   const displayTotal = cart.length === 0
     ? 0
@@ -281,6 +497,7 @@ export function CartPage({
       activePromo: clean,
       roadDistFromAnchor: hasDeliveryPin ? roadDistanceKm : null,
       customerCoords: hasDeliveryPin ? deliveryCoords : null,
+      anchorCoords: { lat: storeLat, lng: storeLng },
     });
 
     if (evalRes.appliedPromo) {
@@ -336,6 +553,24 @@ export function CartPage({
     }
   };
 
+  const handleSelectPaymentMethod = (mode) => {
+    if (mode !== 'cashfree' && isCodBlockedForCheckout) {
+      forcedOnlineByCodRef.current = true;
+      setPaymentMethod('cashfree');
+      onNotify?.(
+        effectiveCodGlobalOff
+          ? '🚫 Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI or Cards.'
+          : (effectiveCodDistanceBlocked
+              ? (codEligibility.distanceReason || localCodDistanceReason || '🚫 Cash on Delivery is unavailable at this distance. Please pay online via UPI or Cards.')
+              : '🚫 Cash on Delivery is disabled for your number. Please pay online via UPI or Cards.')
+      );
+      return;
+    }
+    forcedOnlineByCodRef.current = false;
+    setPaymentMethod(mode === 'cashfree' ? 'cashfree' : 'cod');
+    setCheckoutError('');
+  };
+
   const handleProceedToCheckout = () => {
     if (isCheckoutBlocked || placingOrder) return;
     setCheckoutError('');
@@ -343,6 +578,13 @@ export function CartPage({
       onNotify?.('Pin your delivery location on the map to continue checkout');
       onOpenAddressModal?.({ returnToCheckout: true, reopenOnCancel: false });
       return;
+    }
+    if (isCodBlockedForCheckout) {
+      forcedOnlineByCodRef.current = true;
+      setPaymentMethod('cashfree');
+    } else {
+      forcedOnlineByCodRef.current = false;
+      setPaymentMethod('cod');
     }
     setCheckoutOpen(true);
   };
@@ -368,15 +610,33 @@ export function CartPage({
       return;
     }
     if (isOutOfZone) {
-      setCheckoutError(`Your pin is ${roadDistanceKm} km away (max delivery radius is ${maxRadiusKm} km).`);
+      setCheckoutError(`Your pin is ${effectiveDistanceKm} km away (max delivery radius from ${distanceOriginName} is ${effectiveMaxRadiusKm} km).`);
       return;
     }
 
     onUpdateCustomerName?.(nameClean);
     onUpdatePhone?.(cleanPhone);
 
-    if (paymentMethod === 'cashfree' && !cashfreeStatus.configured) {
-      setCheckoutError('Online UPI / Card payment is activating soon. Please use Cash on Delivery (COD).');
+    const activePaymentMethod = isCodBlockedForCheckout ? 'cashfree' : paymentMethod;
+    if (activePaymentMethod === 'cashfree' && paymentMethod !== 'cashfree') {
+      forcedOnlineByCodRef.current = true;
+      setPaymentMethod('cashfree');
+      setCheckoutError(
+        effectiveCodGlobalOff
+          ? 'Cash on Delivery is currently turned off by the kitchen. Switched to Online Payment — tap Place Order to pay online.'
+          : (effectiveCodDistanceBlocked
+              ? `${codEligibility.distanceReason || localCodDistanceReason || 'Cash on Delivery is unavailable at this distance.'} Switched to Online Payment — tap Place Order to pay online.`
+              : 'Cash on Delivery is disabled for your number. Switched to Online Payment — tap Place Order to pay online.')
+      );
+      return;
+    }
+
+    if (activePaymentMethod === 'cashfree' && !cashfreeStatus.configured) {
+      setCheckoutError(
+        isCodBlockedForCheckout
+          ? 'Cash on Delivery is currently unavailable and Online UPI / Card payment is activating soon.'
+          : 'Online UPI / Card payment is activating soon. Please use Cash on Delivery (COD).'
+      );
       return;
     }
 
@@ -401,7 +661,40 @@ export function CartPage({
         }).catch(() => {});
       }
 
-      if (paymentMethod === 'cashfree') {
+      const quoteGlobalOff = Boolean(quote.codDisabledGlobal || quote.codEnabled === false);
+      const quoteCustomerBlocked = Boolean(quote.codBlocked);
+      const quoteDistanceBlocked = Boolean(quote.codDisabledByDistance);
+      if (quoteGlobalOff || quoteCustomerBlocked || quoteDistanceBlocked) {
+        setCodEligibility({
+          blocked: true,
+          globalOff: quoteGlobalOff,
+          customerBlocked: quoteCustomerBlocked,
+          distanceBlocked: quoteDistanceBlocked,
+          maxDistanceKm: quote.codMaxDistanceKm ?? localCodMaxDistanceKm,
+          distanceReason: quote.codDistanceReason || localCodDistanceReason,
+          reason: quote.codBlockedReason || quote.codDistanceReason || null,
+        });
+        if (
+          quoteGlobalOff !== settingsCodOff ||
+          (typeof quote.codDisabledByDistance === 'boolean' && quoteDistanceBlocked !== localCodDisabledByDistance)
+        ) {
+          onRefreshSettings?.();
+        }
+        if (activePaymentMethod !== 'cashfree') {
+          forcedOnlineByCodRef.current = true;
+          setPaymentMethod('cashfree');
+          setCheckoutError(
+            quoteGlobalOff
+              ? 'Cash on Delivery is currently turned off by the kitchen. Switched to Online Payment — tap Place Order to pay online.'
+              : (quoteDistanceBlocked
+                  ? `${quote.codDistanceReason || 'Cash on Delivery is unavailable at this distance.'} Switched to Online Payment — tap Place Order to pay online.`
+                  : `Cash on Delivery is disabled for your number (${quote.codBlockedReason || codEligibility.reason || 'policy limit'}). Switched to Online Payment — tap Place Order to pay online.`)
+          );
+          return;
+        }
+      }
+
+      if (activePaymentMethod === 'cashfree') {
         const clientOrderId = `#TAJ-${Math.floor(100000 + Math.random() * 900000)}`;
         const returnUrl = `${window.location.origin}/?cf_return=1&cf_order_id={order_id}`;
         const cfRes = await createCashfreeOrder({
@@ -424,7 +717,13 @@ export function CartPage({
               branch: selectedBranch?.id || 'branch-ramanagara',
               lat: deliveryCoords.lat,
               lng: deliveryCoords.lng,
-              distanceKm: roadDistanceKm,
+              distanceKm: quote.distanceKm ?? effectiveDistanceKm,
+              distanceOriginType: quote.distanceOriginType || distanceOriginType,
+              distanceOriginName: quote.distanceOriginName || distanceOriginName,
+              baseDeliveryFee: quote.baseDeliveryFee ?? baseDeliveryFee,
+              ...(Number(quote.extendedDistanceFee ?? extendedDistanceFee) > 0
+                ? { extendedDistanceFee: quote.extendedDistanceFee ?? extendedDistanceFee }
+                : {}),
               includeCutlery,
               deliveryNote: deliveryNote.trim() || undefined,
             },
@@ -446,9 +745,24 @@ export function CartPage({
         return;
       }
 
-      if (quote.codBlocked || codEligibility.blocked) {
+      const quoteGlobalOffFinal = quote.codDisabledGlobal !== undefined || quote.codEnabled !== undefined
+        ? Boolean(quote.codDisabledGlobal || quote.codEnabled === false)
+        : effectiveCodGlobalOff;
+      const quoteCustomerBlockedFinal = quote.codBlocked !== undefined
+        ? Boolean(quote.codBlocked)
+        : effectiveCodCustomerBlocked;
+      const quoteDistanceBlockedFinal = typeof quote.codDisabledByDistance === 'boolean'
+        ? Boolean(quote.codDisabledByDistance)
+        : effectiveCodDistanceBlocked;
+      if (quoteGlobalOffFinal || quoteCustomerBlockedFinal || quoteDistanceBlockedFinal) {
+        const gOff = quoteGlobalOffFinal;
+        const dOff = quoteDistanceBlockedFinal;
         setCheckoutError(
-          `Cash on Delivery is disabled for your number (${quote.codBlockedReason || codEligibility.reason || 'policy limit'}).`
+          gOff
+            ? 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI or Cards to place your order.'
+            : (dOff
+                ? (quote.codDistanceReason || codEligibility.distanceReason || localCodDistanceReason || 'Cash on Delivery is unavailable at this distance. Please pay online via UPI or Cards.')
+                : `Cash on Delivery is disabled for your number (${quote.codBlockedReason || codEligibility.reason || 'policy limit'}).`)
         );
         return;
       }
@@ -472,7 +786,13 @@ export function CartPage({
             branch: selectedBranch?.id || 'branch-ramanagara',
             lat: deliveryCoords.lat,
             lng: deliveryCoords.lng,
-            distanceKm: roadDistanceKm,
+            distanceKm: quote.distanceKm ?? effectiveDistanceKm,
+            distanceOriginType: quote.distanceOriginType || distanceOriginType,
+            distanceOriginName: quote.distanceOriginName || distanceOriginName,
+            baseDeliveryFee: quote.baseDeliveryFee ?? baseDeliveryFee,
+            ...(Number(quote.extendedDistanceFee ?? extendedDistanceFee) > 0
+              ? { extendedDistanceFee: quote.extendedDistanceFee ?? extendedDistanceFee }
+              : {}),
             includeCutlery,
             deliveryNote: deliveryNote.trim() || undefined,
           },
@@ -514,6 +834,26 @@ export function CartPage({
       onOrderCreated?.(normalizedOrder);
       onClearCart();
     } catch (err) {
+      const errCode = err?.code || err?.payload?.code;
+      const errGlobalOff = errCode === 'COD_DISABLED_GLOBAL' || Boolean(err?.payload?.codDisabledGlobal);
+      const errDistBlocked = errCode === 'COD_DISABLED_DISTANCE' || Boolean(err?.payload?.codDisabledByDistance);
+      const errCustBlocked = !errGlobalOff && !errDistBlocked && (errCode === 'COD_BLOCKED' || Boolean(err?.payload?.codBlocked));
+      if (errGlobalOff || errCustBlocked || errDistBlocked) {
+        setCodEligibility((prev) => ({
+          blocked: true,
+          globalOff: errGlobalOff || prev.globalOff,
+          customerBlocked: errCustBlocked || prev.customerBlocked,
+          distanceBlocked: errDistBlocked || prev.distanceBlocked,
+          maxDistanceKm: err?.payload?.codMaxDistanceKm ?? prev.maxDistanceKm,
+          distanceReason: errDistBlocked ? (err?.message || prev.distanceReason) : prev.distanceReason,
+          reason: err?.message || prev.reason,
+        }));
+        forcedOnlineByCodRef.current = true;
+        setPaymentMethod('cashfree');
+        if (errGlobalOff) {
+          onRefreshSettings?.();
+        }
+      }
       setCheckoutError(err?.message || 'Could not place order. Please review your details and retry.');
     } finally {
       setPlacingOrder(false);
@@ -836,7 +1176,14 @@ export function CartPage({
                 <span className="font-bold text-[var(--taj-ink)] tabular-nums">₹{displaySubtotal.toFixed(0)}</span>
               </div>
               <div className="flex justify-between text-[var(--taj-ink-muted)]">
-                <span>Kitchen Packaging &amp; Delivery</span>
+                <span>
+                  Kitchen Packaging &amp; Delivery
+                  {extendedDistanceFee > 0 && displayDeliveryFee > 0 && (
+                    <span className="block text-[10px] font-semibold text-[#C2410C]">
+                      Base ₹{baseDeliveryFee} + ₹{extendedDistanceFee} ext. dist ({effectiveBaseRadiusKm}–{effectiveMaxRadiusKm} km)
+                    </span>
+                  )}
+                </span>
                 <span className="font-bold text-[var(--taj-ink)] tabular-nums">
                   {displayDeliveryFee === 0 ? 'FREE' : `₹${displayDeliveryFee}`}
                 </span>
@@ -941,8 +1288,13 @@ export function CartPage({
           onEditAddressModal?.(addr, { returnToCheckout: true, reopenOnCancel: true });
         }}
         hasDeliveryPin={hasDeliveryPin}
-        roadDistanceKm={roadDistanceKm}
-        maxRadiusKm={maxRadiusKm}
+        roadDistanceKm={effectiveDistanceKm}
+        maxRadiusKm={effectiveMaxRadiusKm}
+        distanceOriginType={distanceOriginType}
+        distanceOriginName={distanceOriginName}
+        deliveryFee={displayDeliveryFee}
+        baseDeliveryFee={baseDeliveryFee}
+        extendedDistanceFee={extendedDistanceFee}
         isOutOfZone={isOutOfZone}
         customerName={customerName}
         onChangeCustomerName={setCustomerName}
@@ -951,9 +1303,17 @@ export function CartPage({
         deliveryNote={deliveryNote}
         onChangeDeliveryNote={setDeliveryNote}
         paymentMethod={paymentMethod}
-        onSelectPaymentMethod={setPaymentMethod}
+        onSelectPaymentMethod={handleSelectPaymentMethod}
         cashfreeStatus={cashfreeStatus}
-        codEligibility={codEligibility}
+        codEligibility={{
+          blocked: isCodBlockedForCheckout,
+          globalOff: effectiveCodGlobalOff,
+          customerBlocked: effectiveCodCustomerBlocked,
+          distanceBlocked: effectiveCodDistanceBlocked,
+          maxDistanceKm: codEligibility.maxDistanceKm ?? localCodMaxDistanceKm,
+          distanceReason: codEligibility.distanceReason || localCodDistanceReason,
+          reason: codEligibility.reason || localCodDistanceReason,
+        }}
         displayTotal={displayTotal}
         checkoutError={checkoutError}
         placingOrder={placingOrder}

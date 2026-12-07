@@ -6606,6 +6606,69 @@ input:checked + .slider:before {
   color: var(--fb-ivory-elevated);
 }
 
+.rider-alert-health-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(185, 28, 28, 0.28);
+  color: #FEE2E2;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.rider-alert-health-bar.is-battery-tip {
+  border-color: rgba(243, 179, 79, 0.48);
+  background: rgba(245, 158, 11, 0.18);
+  color: #FEF3C7;
+}
+
+.rider-alert-health-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+
+.rider-alert-health-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn-alert-health-fix {
+  border: none;
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  background: #F59E0B;
+  color: #191817;
+  white-space: nowrap;
+}
+
+.btn-alert-health-dismiss {
+  border: 1px solid rgba(254, 243, 199, 0.35);
+  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
 .pickup-gps-gate-info {
   display: flex;
   align-items: center;

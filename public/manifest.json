@@ -6,9 +6,9 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#0E0C0A",
-  "theme_color": "#FF5A26",
-  "description": "Order delicious hot and fresh meals with live order tracking, rider GPS, and instant notifications from SMM Taj Imperia.",
+  "background_color": "#341320",
+  "theme_color": "#341320",
+  "description": "Order freshly plated royal bowls, charcoal grills, Nizami biryani, and craft coolers with live order tracking from SMM Taj Imperia, Ramanagara.",
   "categories": ["food", "shopping", "lifestyle"],
   "icons": [
     {
@@ -52,16 +52,16 @@
     {
       "name": "Explore Menu",
       "short_name": "Menu",
-      "description": "Browse dishes and order crispy chicken",
+      "description": "Browse royal bowls, charcoal grills & Nizami biryani",
       "url": "/#menu-section",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {
       "name": "Live Order Tracker",
       "short_name": "Track",
       "description": "Track your ongoing delivery in real-time",
       "url": "/#track-order",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

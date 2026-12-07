@@ -49,12 +49,13 @@ function createDeliveryPinIcon() {
   });
 }
 
-function createStoreAnchorIcon() {
+function createStoreAnchorIcon(label = 'SMM Kitchen') {
+  const safeLabel = String(label || 'SMM Kitchen').replace(/[<>&"']/g, '').trim() || 'SMM Kitchen';
   return L.divIcon({
     className: 'smm-store-pin',
-    html: '<div style="background:#341320;color:#FDE68A;padding:3px 9px;border-radius:9999px;font-size:10px;font-weight:800;border:2px solid #FFFFFF;box-shadow:0 4px 12px rgba(0,0,0,0.35);white-space:nowrap;">SMM Kitchen</div>',
-    iconSize: [90, 24],
-    iconAnchor: [45, 12],
+    html: `<div style="background:#341320;color:#FDE68A;padding:3px 9px;border-radius:9999px;font-size:10px;font-weight:800;border:2px solid #FFFFFF;box-shadow:0 4px 12px rgba(0,0,0,0.35);white-space:nowrap;">${safeLabel}</div>`,
+    iconSize: [110, 24],
+    iconAnchor: [55, 12],
   });
 }
 
@@ -77,6 +78,7 @@ export function AddressPickerModal({
   storeLat = RESTAURANT_ANCHOR.lat,
   storeLng = RESTAURANT_ANCHOR.lng,
   radiusKm = 7,
+  originLabel = '',
   defaultName = '',
   defaultPhone = '',
   hasExistingAddresses = false,
@@ -87,6 +89,9 @@ export function AddressPickerModal({
   const anchorLat = Number.isFinite(Number(storeLat)) ? Number(storeLat) : RESTAURANT_ANCHOR.lat;
   const anchorLng = Number.isFinite(Number(storeLng)) ? Number(storeLng) : RESTAURANT_ANCHOR.lng;
   const maxRadiusKm = Math.max(1, Number(radiusKm) || 7);
+  const cleanOriginLabel = String(originLabel || '').trim();
+  const anchorBadgeLabel = cleanOriginLabel || 'SMM Kitchen';
+  const anchorTextLabel = cleanOriginLabel || 'SMM Taj Kitchen';
 
   const [step, setStep] = useState('map'); // 'map' | 'details'
   const [layerType, setLayerType] = useState('street'); // 'street' | 'satellite'
@@ -421,7 +426,7 @@ export function AddressPickerModal({
     satLayerRef.current = satLayer;
 
     L.marker([anchorLat, anchorLng], {
-      icon: createStoreAnchorIcon(),
+      icon: createStoreAnchorIcon(anchorBadgeLabel),
       interactive: false,
     }).addTo(map);
 
@@ -1043,10 +1048,10 @@ export function AddressPickerModal({
               />
               <span>
                 {!hasPinned
-                  ? `Compulsory: Pin your location within ${maxRadiusKm} km of SMM Taj Kitchen`
+                  ? `Compulsory: Pin your location within ${maxRadiusKm} km of ${anchorTextLabel}`
                   : isOutOfZone
                   ? `${roadDistanceKm} km away • Outside ${maxRadiusKm} km delivery zone`
-                  : `${roadDistanceKm} km from SMM Taj Kitchen • Within delivery zone`}
+                  : `${roadDistanceKm} km from ${anchorTextLabel} • Within delivery zone`}
               </span>
             </div>
 

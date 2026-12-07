@@ -7,6 +7,9 @@ import { DishImage } from './DishImage';
 export function MenuPage({
   items = [],
   categories = [],
+  outletCorners = [],
+  activeOutlet = 'main',
+  onSelectOutlet,
   orders = [],
   loading = false,
   error = '',
@@ -92,8 +95,8 @@ export function MenuPage({
       .filter((entry) => entry.dish.id === dishId)
       .reduce((sum, entry) => sum + entry.quantity, 0);
 
-  // Real order-based Quick Reorder when customer has past orders, else top live chef picks
-  const { highlightItems, hasPastReorders } = useMemo(() => {
+  // Real order-based Quick Reorder when customer has past orders
+  const highlightItems = useMemo(() => {
     const byId = new Map(items.map((d) => [d.id, d]));
     const byName = new Map(items.map((d) => [String(d.name || '').toLowerCase(), d]));
     const seen = new Set();
@@ -110,15 +113,7 @@ export function MenuPage({
       if (reorders.length >= 6) break;
     }
 
-    if (reorders.length > 0) {
-      return { highlightItems: reorders, hasPastReorders: true };
-    }
-
-    const chefPicks = items
-      .filter((d) => d.inStockNow !== false)
-      .toSorted((a, b) => (b.isCombo ? 2 : b.badge ? 1 : 0) - (a.isCombo ? 2 : a.badge ? 1 : 0))
-      .slice(0, 6);
-    return { highlightItems: chefPicks, hasPastReorders: false };
+    return reorders;
   }, [items, orders]);
 
   const firstName = isLoggedIn ? userName.split(' ')[0] : (userName && userName !== 'Guest' ? userName.split(' ')[0] : 'Guest');
@@ -203,6 +198,46 @@ export function MenuPage({
         </div>
       </div>
 
+      {/* Optional Outlet Switcher Strip (Visible only when active Food Corners exist) */}
+      {outletCorners.length > 0 && typeof onSelectOutlet === 'function' && (
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          <button
+            type="button"
+            onClick={() => onSelectOutlet('main')}
+            className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11.5px] font-extrabold transition cursor-pointer border inline-flex items-center gap-1.5 ${
+              activeOutlet === 'main'
+                ? 'bg-[var(--taj-pine)] text-white border-[var(--taj-pine)] shadow-sm'
+                : 'bg-[var(--taj-surface)] text-[var(--taj-ink-muted)] border-[var(--taj-border)] hover:text-[var(--taj-ink)]'
+            }`}
+          >
+            <span>🍽️ Main Kitchen</span>
+          </button>
+          {outletCorners.map((c) => {
+            const isSelected = String(activeOutlet).toLowerCase() === String(c.id).toLowerCase();
+            const isClosed = c.isOpenByCorner === false;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onSelectOutlet(c.id)}
+                className={`shrink-0 px-3.5 py-1.5 rounded-full text-[11.5px] font-extrabold transition cursor-pointer border inline-flex items-center gap-1.5 ${
+                  isSelected
+                    ? 'bg-[var(--taj-pine)] text-white border-[var(--taj-pine)] shadow-sm'
+                    : 'bg-[var(--taj-surface)] text-[var(--taj-ink-muted)] border-[var(--taj-border)] hover:text-[var(--taj-ink)]'
+                }`}
+              >
+                <span>{c.name}</span>
+                {isClosed && (
+                  <span className={`text-[9.5px] px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-white/20 text-white' : 'bg-[#FEE2E2] text-[#991B1B]'}`}>
+                    Closed
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* 3. Categories Strip */}
       {categories.length > 0 && (
         <div className="-mx-3.5 md:-mx-6">
@@ -215,17 +250,17 @@ export function MenuPage({
         </div>
       )}
 
-      {/* 4. Real Order Reorder Strip or Top Live Chef Picks */}
+      {/* 4. Real Order Reorder Strip (returning customers only) */}
       {!activeCategory && !searchQuery.trim() && dietFilter === 'All' && highlightItems.length > 0 && (
         <section className="space-y-2">
           <div className="flex items-center justify-between">
             <div>
               <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--taj-coral)] inline-flex items-center gap-1">
-                <Sparkles className="w-3 h-3" /> {hasPastReorders ? 'Quick Reorder' : 'Live Kitchen Highlights'}
+                <Sparkles className="w-3 h-3" /> Quick Reorder
               </span>
               <h3 className="text-[14px] md:text-[16px] font-extrabold text-[var(--taj-ink)] flex items-center gap-1.5">
                 <RotateCcw className="w-3.5 h-3.5 text-[var(--taj-pine)]" />
-                <span>{hasPastReorders ? 'Your Recently Ordered' : "Chef's Signature Picks"}</span>
+                <span>Your Recently Ordered</span>
               </h3>
             </div>
             <span className="text-[11px] font-bold text-[var(--taj-ink-muted)]">

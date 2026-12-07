@@ -218,6 +218,18 @@
           <span id="pickup-gps-gate-text">Syncing within 3 km...</span>
         </div>
       </div>
+
+      <!-- Compact Alert Readiness Warning Strip (Visible only when Notifications / Sound / Battery needs attention) -->
+      <div class="rider-alert-health-bar" id="rider-alert-health-banner" style="display: none;" role="status" aria-live="polite">
+        <div class="rider-alert-health-info">
+          <i class="fa-solid fa-bell-slash" id="rider-alert-health-icon" aria-hidden="true"></i>
+          <span id="rider-alert-health-text">Order alerts need attention</span>
+        </div>
+        <div class="rider-alert-health-actions">
+          <button type="button" class="btn-alert-health-fix" id="btn-rider-alert-health-fix">Fix Now</button>
+          <button type="button" class="btn-alert-health-dismiss" id="btn-rider-alert-health-dismiss" aria-label="Dismiss battery tip" style="display: none;">✕</button>
+        </div>
+      </div>
     </section>
 
     <!-- ============================================================== -->

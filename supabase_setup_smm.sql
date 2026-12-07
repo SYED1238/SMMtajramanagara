@@ -287,6 +287,12 @@ CREATE TABLE IF NOT EXISTS public.corners (
   default_software_fee NUMERIC NOT NULL DEFAULT 0,
   prep_min_mins INTEGER DEFAULT NULL,
   prep_max_mins INTEGER DEFAULT NULL,
+  custom_delivery_rules_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  delivery_base_radius_km NUMERIC DEFAULT NULL,
+  delivery_max_radius_km NUMERIC DEFAULT NULL,
+  delivery_extra_per_km_fee NUMERIC DEFAULT NULL,
+  cod_distance_limit_enabled BOOLEAN DEFAULT NULL,
+  cod_max_distance_km NUMERIC DEFAULT NULL,
   sort_order INTEGER DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
@@ -459,6 +465,38 @@ DROP POLICY IF EXISTS "service_role_manage_cod_blocked_customers" ON public.cod_
 REVOKE ALL ON TABLE public.cod_blocked_customers FROM anon, authenticated, public;
 GRANT ALL ON TABLE public.cod_blocked_customers TO service_role;
 CREATE POLICY "service_role_manage_cod_blocked_customers" ON public.cod_blocked_customers FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- Account Deletion Verification & Audit Table (strict service_role-only RLS; PII scrubbed upon completion)
+CREATE TABLE IF NOT EXISTS public.account_deletion_requests (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  reference_id text NOT NULL UNIQUE,
+  request_type text NOT NULL CHECK (request_type IN ('in_app', 'email_verification', 'manual_support_review')),
+  status text NOT NULL DEFAULT 'pending_verification' CHECK (status IN ('pending_verification', 'pending_manual_review', 'completed', 'cancelled', 'expired')),
+  user_id uuid,
+  email text,
+  email_hash text,
+  phone text,
+  account_identifier text,
+  reason text,
+  verification_token_hash text,
+  ip_hash text,
+  metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
+  requested_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz,
+  completed_at timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_account_deletion_requests_token_hash ON public.account_deletion_requests (verification_token_hash) WHERE verification_token_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_account_deletion_requests_email_hash ON public.account_deletion_requests (email_hash) WHERE email_hash IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_account_deletion_requests_user_id ON public.account_deletion_requests (user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_account_deletion_requests_status_requested ON public.account_deletion_requests (status, requested_at DESC);
+
+ALTER TABLE public.account_deletion_requests ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_manage_account_deletion_requests" ON public.account_deletion_requests;
+REVOKE ALL ON TABLE public.account_deletion_requests FROM anon, authenticated, public;
+GRANT ALL ON TABLE public.account_deletion_requests TO service_role;
+CREATE POLICY "service_role_manage_account_deletion_requests" ON public.account_deletion_requests FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- ----------------------------------------------------------------------------
 -- 3. INTEGRITY TRIGGERS & SECURITY DEFINER RPCS

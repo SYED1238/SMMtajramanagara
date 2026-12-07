@@ -17,6 +17,22 @@ const STORAGE_KEYS = {
 // Global AudioContext singleton
 let globalAudioCtx = null;
 let soundEnabled = true;
+let _lastAudioAutoplayBlocked = false;
+let _fallbackKitchenAudio = null;
+
+function emitAudioStateChanged(blocked) {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('qb-audio-state-changed', {
+        detail: { blocked: Boolean(blocked), soundEnabled: Boolean(soundEnabled) }
+      }));
+    }
+  } catch {}
+}
+
+export function isAudioAutoplayBlocked() {
+  return Boolean(_lastAudioAutoplayBlocked || (globalAudioCtx && globalAudioCtx.state === 'suspended'));
+}
 
 try {
   const savedSound = localStorage.getItem(STORAGE_KEYS.SOUND_ENABLED);
@@ -50,7 +66,18 @@ export function getAudioContext() {
 export function unlockAudioContext() {
   const ctx = getAudioContext();
   if (ctx && ctx.state === 'suspended') {
-    return ctx.resume().catch(() => {});
+    return Promise.resolve(ctx.resume())
+      .then(() => {
+        if (ctx.state === 'running') {
+          _lastAudioAutoplayBlocked = false;
+          emitAudioStateChanged(false);
+        }
+      })
+      .catch(() => {});
+  }
+  if (ctx && ctx.state === 'running') {
+    _lastAudioAutoplayBlocked = false;
+    emitAudioStateChanged(false);
   }
   return Promise.resolve();
 }
@@ -59,7 +86,17 @@ function autoUnlockAudio() {
   const unlock = () => {
     const ctx = getAudioContext();
     if (ctx && ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+      Promise.resolve(ctx.resume())
+        .then(() => {
+          if (ctx.state === 'running') {
+            _lastAudioAutoplayBlocked = false;
+            emitAudioStateChanged(false);
+          }
+        })
+        .catch(() => {});
+    } else if (ctx && ctx.state === 'running') {
+      _lastAudioAutoplayBlocked = false;
+      emitAudioStateChanged(false);
     }
     window.removeEventListener('pointerdown', unlock);
     window.removeEventListener('keydown', unlock);
@@ -100,6 +137,7 @@ export function setSoundEnabled(enabled) {
   try {
     localStorage.setItem(STORAGE_KEYS.SOUND_ENABLED, String(soundEnabled));
   } catch {}
+  emitAudioStateChanged(_lastAudioAutoplayBlocked);
 }
 
 export function isSoundEnabled() {
@@ -118,6 +156,29 @@ export function playNotificationSound(type = 'general_alert') {
     if (!ctx) return;
 
     const scheduleToneBurst = () => {
+      if (ctx.state === 'suspended') {
+        _lastAudioAutoplayBlocked = true;
+        emitAudioStateChanged(true);
+        if (type === 'kitchen_alarm' && typeof Audio !== 'undefined') {
+          try {
+            if (!_fallbackKitchenAudio) {
+              _fallbackKitchenAudio = new Audio('/audio/kitchen-alarm.mp3');
+              _fallbackKitchenAudio.volume = 0.85;
+            } else {
+              _fallbackKitchenAudio.currentTime = 0;
+            }
+            Promise.resolve(_fallbackKitchenAudio.play()).then(() => {
+              _lastAudioAutoplayBlocked = false;
+              emitAudioStateChanged(false);
+            }).catch(() => {});
+          } catch {}
+        }
+      } else {
+        if (_lastAudioAutoplayBlocked) {
+          _lastAudioAutoplayBlocked = false;
+          emitAudioStateChanged(false);
+        }
+      }
       const now = ctx.currentTime || 0;
 
       // Master volume
@@ -364,6 +425,152 @@ export async function requestSystemNotificationPermission() {
   }
 }
 
+const PORTAL_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? String(__APP_BUILD_ID__).trim() : '';
+let portalUpdateReloading = false;
+let portalUpdateCheckInFlight = false;
+let portalUpdateRetryTimer = null;
+let lastPortalUpdateCheckAt = 0;
+let appAutoUpdateMonitorStarted = false;
+
+function isPortalLocalDevHost() {
+  if (typeof window === 'undefined' || !window.location) return true;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
+function isPortalUnsafeToAutoReload() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return true;
+  if (document.body?.classList?.contains('is-grid-reordering')) return true;
+  if ((window.location?.search || '').includes('payment_return=1')) return true;
+  if (document.querySelector('.admin-modal-backdrop.open, .modal-backdrop.open, .drawer.open, #cart-drawer.open, .checkout-overlay.open, [aria-busy="true"]')) {
+    return true;
+  }
+  const activeTag = document.activeElement?.tagName;
+  if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return true;
+  return false;
+}
+
+async function executePortalUpdateReload(newBuildId) {
+  if (portalUpdateReloading || typeof window === 'undefined') return;
+  portalUpdateReloading = true;
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem('quickbite_portal_reloaded_build', newBuildId);
+      sessionStorage.setItem('quickbite_portal_reloaded_at', String(Date.now()));
+    }
+  } catch {}
+
+  try {
+    if ('caches' in window) {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((k) => k !== 'smmtaj-map-tiles-v1')
+          .map((k) => caches.delete(k))
+      );
+    }
+  } catch {}
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.update().catch(() => {})));
+    }
+  } catch {}
+
+  if (window.AndroidNative && typeof window.AndroidNative.reloadApp === 'function') {
+    try {
+      window.AndroidNative.reloadApp();
+      return;
+    } catch {}
+  }
+
+  try {
+    window.location.reload();
+  } catch {}
+}
+
+export async function checkPortalWebsiteUpdate({ force = false } = {}) {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof fetch !== 'function') return;
+  if (!PORTAL_BUILD_ID || isPortalLocalDevHost()) return;
+  const path = (window.location?.pathname || '').toLowerCase();
+  if (path.includes('delivery') || typeof window.__checkRiderAppUpdate === 'function') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (portalUpdateCheckInFlight || portalUpdateReloading) return;
+
+  const now = Date.now();
+  if (!force && (now - lastPortalUpdateCheckAt) < 15000) return;
+
+  portalUpdateCheckInFlight = true;
+  lastPortalUpdateCheckAt = now;
+
+  try {
+    const res = await fetch(`/version.json?_cb=${now}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    const serverBuildId = data && typeof data.buildId === 'string' ? data.buildId.trim() : '';
+    if (!serverBuildId || serverBuildId === PORTAL_BUILD_ID) return;
+
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        const lastAttemptBuild = sessionStorage.getItem('quickbite_portal_reloaded_build');
+        const lastAttemptAt = Number(sessionStorage.getItem('quickbite_portal_reloaded_at') || 0);
+        if (lastAttemptBuild === serverBuildId && (Date.now() - lastAttemptAt) < 120000) {
+          return;
+        }
+      }
+    } catch {}
+
+    if (isPortalUnsafeToAutoReload()) {
+      clearTimeout(portalUpdateRetryTimer);
+      portalUpdateRetryTimer = setTimeout(() => {
+        checkPortalWebsiteUpdate({ force: true });
+      }, 30000);
+      return;
+    }
+
+    await executePortalUpdateReload(serverBuildId);
+  } catch {
+    // Silent fallback when offline or server unreachable
+  } finally {
+    portalUpdateCheckInFlight = false;
+  }
+}
+
+export function initAppAutoUpdateMonitor() {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (appAutoUpdateMonitorStarted) return;
+  if (!PORTAL_BUILD_ID || isPortalLocalDevHost()) return;
+  const path = (window.location?.pathname || '').toLowerCase();
+  if (path.includes('delivery') || typeof window.__checkRiderAppUpdate === 'function') return;
+
+  appAutoUpdateMonitorStarted = true;
+  window.__checkPortalAppUpdate = () => checkPortalWebsiteUpdate({ force: true });
+
+  setTimeout(() => {
+    checkPortalWebsiteUpdate({ force: true });
+  }, 4000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkPortalWebsiteUpdate({ force: false });
+    }
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (event?.persisted) {
+      checkPortalWebsiteUpdate({ force: true });
+    }
+  });
+
+  setInterval(() => {
+    if (!document.hidden) {
+      checkPortalWebsiteUpdate({ force: false });
+    }
+  }, 5 * 60 * 1000);
+}
+
 export function registerServiceWorker() {
   if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     const isDev = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1' || window.location.hostname === '[::1]';
@@ -389,7 +596,7 @@ export function registerServiceWorker() {
     let refreshing = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (hadController && !refreshing) {
-        if (isDev) return;
+        if (isDev || portalUpdateReloading) return;
         refreshing = true;
         window.location.reload();
       }
@@ -398,10 +605,14 @@ export function registerServiceWorker() {
 }
 
 if (typeof window !== 'undefined') {
-  if (document.readyState === 'complete') {
+  const startPortalSync = () => {
     registerServiceWorker();
+    initAppAutoUpdateMonitor();
+  };
+  if (typeof document !== 'undefined' && document.readyState === 'complete') {
+    startPortalSync();
   } else {
-    window.addEventListener('load', registerServiceWorker);
+    window.addEventListener('load', startPortalSync);
   }
 }
 

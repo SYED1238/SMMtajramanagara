@@ -15,6 +15,7 @@ export function initIosPasscodeLock(options) {
     defaultCode = '',
     minLength = 4,
     maxLength = 4,
+    verifyingLabel = 'Verifying passcode...',
     onVerify,
     onSuccess
   } = options;
@@ -64,9 +65,17 @@ export function initIosPasscodeLock(options) {
     if (isVerifying) return;
     isVerifying = true;
     const pinCompleted = enteredPin;
+    dotsEl.classList.add('verifying');
+    if (subtitleEl) {
+      subtitleEl.textContent = verifyingLabel;
+      subtitleEl.classList.remove('error');
+      subtitleEl.classList.add('verifying');
+    }
 
     try {
       const isValid = onVerify ? await onVerify(pinCompleted) : (pinCompleted === defaultCode);
+      dotsEl.classList.remove('verifying');
+      if (subtitleEl) subtitleEl.classList.remove('verifying');
       if (isValid) {
         failedAttempts = 0;
         lockoutUntil = 0;
@@ -77,17 +86,20 @@ export function initIosPasscodeLock(options) {
           subtitleEl.classList.remove('error');
         }
         setTimeout(() => {
+          if (onSuccess) onSuccess(pinCompleted);
           overlayEl.classList.add('unlocked');
           overlayEl.style.display = 'none';
-          if (onSuccess) onSuccess(pinCompleted);
           // Reset internal state for next session/lock
           setTimeout(() => {
             enteredPin = '';
             failedAttempts = 0;
             lockoutUntil = 0;
             updateDots();
-            dotsEl.classList.remove('success');
-            if (subtitleEl) subtitleEl.textContent = defaultSubtitle;
+            dotsEl.classList.remove('success', 'verifying');
+            if (subtitleEl) {
+              subtitleEl.textContent = defaultSubtitle;
+              subtitleEl.classList.remove('verifying');
+            }
             isVerifying = false;
           }, 350);
         }, 120);
@@ -123,6 +135,8 @@ export function initIosPasscodeLock(options) {
       }
     } catch (err) {
       console.error('[Passcode Auth Error]:', err);
+      dotsEl.classList.remove('verifying');
+      if (subtitleEl) subtitleEl.classList.remove('verifying');
       dotsEl.classList.add('error');
       setTimeout(() => {
         dotsEl.classList.remove('error');

@@ -267,7 +267,8 @@ export async function recordVerifiedCashfreePayment({
   paymentAmount,
   cleanOrderId = '',
   env = null,
-  sb: providedSb = null
+  sb: providedSb = null,
+  context = null
 }) {
   let sb = providedSb;
   if (!sb) {
@@ -879,6 +880,7 @@ export async function reconcilePendingCashfreeOrders({
   sb,
   orders = null,
   env = null,
+  context = null,
   maxChecks = 3,
   cooldownMs = 20000,
   maxAgeMs = 2 * 60 * 60 * 1000,
@@ -966,7 +968,8 @@ export async function reconcilePendingCashfreeOrders({
           paymentAmount: verification.paymentAmount,
           cleanOrderId: row.id,
           env,
-          sb
+          sb,
+          context
         });
         if (rec?.updated && rec.order) {
           promotedIds.push(rec.order.id || row.id);

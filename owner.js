@@ -37,11 +37,17 @@ function showToast(message, type = 'info') {
 }
 
 export function parseOrderTimestampMs(val) {
-  if (!val) return 0;
+  if (!val && val !== 0) return 0;
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
-  const parsed = Date.parse(val);
+  const str = String(val).trim();
+  if (!str) return 0;
+  if (/^-?\d+(\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    return Number.isFinite(num) ? num : 0;
+  }
+  const parsed = Date.parse(str);
   if (!isNaN(parsed)) return parsed;
-  const num = Number(val);
+  const num = Number(str);
   return Number.isFinite(num) ? num : 0;
 }
 
@@ -132,10 +138,24 @@ async function ensureOwnerHistoricalOrdersLoaded(force = false) {
         periodLabelEl.textContent = '⏳ Loading full order history from cloud...';
       }
       await dataService.loadOrderHistory(true);
-      ownerHistoryLoaded = true;
-      return true;
+      const hasTrackableFlag = '_hasLoadedFullOrderHistory' in dataService;
+      const actuallyLoaded = hasTrackableFlag ? Boolean(dataService._hasLoadedFullOrderHistory) : true;
+      ownerHistoryLoaded = actuallyLoaded;
+      if (!actuallyLoaded) {
+        const periodLabelEl = document.getElementById('period-text-display');
+        if (periodLabelEl) {
+          const bounds = getPeriodDateBounds(currentPeriod);
+          periodLabelEl.textContent = `Showing: ${bounds.label}`;
+        }
+      }
+      return actuallyLoaded;
     } catch (err) {
       console.warn('[Owner] On-demand history sync failed:', err?.message || err);
+      const periodLabelEl = document.getElementById('period-text-display');
+      if (periodLabelEl) {
+        const bounds = getPeriodDateBounds(currentPeriod);
+        periodLabelEl.textContent = `Showing: ${bounds.label}`;
+      }
       return false;
     } finally {
       ownerHistoryLoadPromise = null;
@@ -590,6 +610,25 @@ function unlockOwnerPortal() {
     typeof dataService.listCorners === 'function' ? dataService.listCorners(true) : Promise.resolve([])
   ]).then(() => {
     renderDashboard();
+    const needsSettlementHist = typeof dataService.needsRiderSettlementHistory === 'function' &&
+      dataService.needsRiderSettlementHistory(dataService.getRiders());
+    const ridersSnapshot = dataService.getRiders() || [];
+    const hasUnsettledInactiveRider = ridersSnapshot.some((r) => {
+      if (!r || String(r.status || '').toLowerCase() !== 'inactive') return false;
+      const cutoff = Date.now() - 46 * 60 * 60 * 1000;
+      const cTs = parseOrderTimestampMs(r.cashSettledAt ?? r.cash_settled_at ?? r.cashTakenAt);
+      const pTs = parseOrderTimestampMs(r.payoutPaidAt ?? r.payout_paid_at);
+      return !cTs || cTs < cutoff || !pTs || pTs < cutoff;
+    });
+    const isSettlementOrReportTab = activeView === 'view-fleet' || activeView === 'view-cash' || activeView === 'view-payouts' || activeView === 'view-reports';
+    if (
+      !ownerHistoryLoaded &&
+      (needsSettlementHist || hasUnsettledInactiveRider || isSettlementOrReportTab)
+    ) {
+      ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+        if (loaded) renderDashboard();
+      });
+    }
   }).catch(() => {});
 }
 
@@ -1273,9 +1312,8 @@ function renderRiderFleetTable(orders) {
       stat.onlineOrdersCount++;
     } else {
       const riderRecord = riders.find(r => (riderPin && String(r.pin) === String(riderPin)) || (r.name || '').toLowerCase() === (o.assignedRiderName || '').toLowerCase());
-      const settledAtRaw = riderRecord?.cashSettledAt;
-      const settledAtMs = typeof settledAtRaw === 'number' ? settledAtRaw : (settledAtRaw ? Date.parse(settledAtRaw) || 0 : 0);
-      const rawDeliveredAt = o.deliveredAt || o.delivered_at || o.updatedAt || o.claimedAt || o.createdAt || 0;
+      const settledAtMs = parseOrderTimestampMs(riderRecord?.cashSettledAt ?? riderRecord?.cash_settled_at ?? riderRecord?.cashTakenAt);
+      const rawDeliveredAt = o.deliveredAt || o.delivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at || 0;
       const deliveredAtMs = parseOrderTimestampMs(rawDeliveredAt);
       if (!settledAtMs || deliveredAtMs > settledAtMs) {
         stat.cashInHand = Math.round((stat.cashInHand + rawTotal) * 100) / 100;
@@ -2747,6 +2785,9 @@ function initActions() {
       const shouldSyncHistory = Boolean(
         ownerHistoryLoaded ||
         activeView === 'view-reports' ||
+        activeView === 'view-fleet' ||
+        activeView === 'view-cash' ||
+        activeView === 'view-payouts' ||
         OWNER_HISTORICAL_PERIODS.has(currentPeriod)
       );
       await Promise.allSettled([
@@ -3528,7 +3569,12 @@ function switchOwnerView(viewId, recordStep = true) {
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
   renderDashboard();
-  if (viewId === 'view-reports') {
+  if (
+    viewId === 'view-reports' ||
+    viewId === 'view-fleet' ||
+    viewId === 'view-cash' ||
+    viewId === 'view-payouts'
+  ) {
     ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
       if (loaded) renderDashboard();
     });
@@ -3645,9 +3691,10 @@ function renderCashSettlementsView(orders) {
       const codOrdersCount = Array.isArray(summary?.codOrders) ? summary.codOrders.length : 0;
       const isPending = r.cashHandoverStatus === 'pending_owner_approval';
       const takenTs = r.cashTakenAt || r.cashSettledAt;
+      const resolvedTakenTs = parseOrderTimestampMs(takenTs ?? r.cash_settled_at);
       let lastTakenTime = 'Never settled';
-      if (takenTs) {
-        const takenDate = new Date(Number(takenTs) || takenTs);
+      if (resolvedTakenTs) {
+        const takenDate = new Date(resolvedTakenTs);
         if (!isNaN(takenDate.getTime())) {
           const timePart = takenDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
           lastTakenTime = isSameCalendarDay(takenDate, new Date())
@@ -4228,8 +4275,8 @@ export function renderKmPayoutsView(orders) {
       }
 
       const payoutBalance = payoutSummary ? safeNumber(payoutSummary.payoutBalance) : calculatedPayout;
-      const paidDate = r.payoutPaidAt ? new Date(r.payoutPaidAt) : null;
-      const paidTs = paidDate && !isNaN(paidDate.getTime()) ? paidDate.getTime() : 0;
+      const paidTs = parseOrderTimestampMs(r.payoutPaidAt ?? r.payout_paid_at);
+      const paidDate = paidTs > 0 ? new Date(paidTs) : null;
 
       let isPaid = false;
       let paidTime = '';
@@ -4279,7 +4326,13 @@ export function renderKmPayoutsView(orders) {
           );
           return ts > mx ? ts : mx;
         }, 0);
-        const paidInPeriod = Boolean(isSingleHistoricalDay && paidTs && paidTs >= periodBounds.start.getTime() && paidTs <= periodBounds.end.getTime());
+        const paidInPeriod = Boolean(
+          isSingleHistoricalDay &&
+          paidTs &&
+          paidTs >= periodBounds.start.getTime() &&
+          paidTs <= periodBounds.end.getTime() &&
+          (!maxPeriodOrderTs || paidTs >= maxPeriodOrderTs)
+        );
         const settledLater = Boolean(
           !paidInPeriod &&
           paidTs &&
@@ -4302,6 +4355,7 @@ export function renderKmPayoutsView(orders) {
         : riderOrders.filter(o => String(o?.status || '').toLowerCase() === 'undelivered').length;
       const hasUnpaidPriorShift = (isLiveShift && payoutSummary) ? Boolean(payoutSummary.hasUnpaidPriorShift) : false;
       const priorUnpaidCount = (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.priorUnpaidCount) : 0;
+      const needsHistSync = Boolean(isLiveShift && !ownerHistoryLoaded && (!paidTs || paidTs < (Date.now() - 46 * 60 * 60 * 1000)));
 
       return {
         pin: riderPinStr,
@@ -4314,6 +4368,7 @@ export function renderKmPayoutsView(orders) {
         undeliveredCount: undeliveredCountVal,
         hasUnpaidPriorShift,
         priorUnpaidCount,
+        needsHistSync,
         kms: (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.totalKms) : roundedKms,
         modelBadge,
         calculatedPayout: (isLiveShift && payoutSummary) ? safeNumber(payoutSummary.exactEarnings ?? payoutSummary.totalEarnings) : calculatedPayout,
@@ -4329,19 +4384,38 @@ export function renderKmPayoutsView(orders) {
       };
     });
 
+    const buildPayoutStatusBadge = (st) => {
+      const priorBadgeLabel = st.hasUnpaidPriorShift
+        ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
+        : 'Unpaid';
+      const isLoadingHist = Boolean(ownerHistoryLoadPromise);
+      return (st.isPaid && st.hasUnpaidBalance)
+        ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
+        : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
+          ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
+          : (st.needsHistSync && st.calculatedPayout === 0 && !st.hasUnpaidBalance
+            ? `<span class="badge-payout-pending" style="background:#e0f2fe; color:#0369a1;"><i class="fa-solid fa-rotate ${isLoadingHist ? 'fa-spin' : ''}"></i> ${isLoadingHist ? 'Syncing prior shifts...' : 'Prior shifts unsynced'}</span>`
+            : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
+              ? `<span class="badge-payout-paid" style="background:#f1f5f9; color:#64748b;"><i class="fa-solid fa-check"></i> Settled (₹0)</span>`
+              : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`)));
+    };
+
+    const buildZeroBalanceActionBtn = (st, extraClass = '') => {
+      const clsPrefix = extraClass ? `${extraClass} ` : '';
+      if (st.needsHistSync) {
+        const isLoading = Boolean(ownerHistoryLoadPromise);
+        return `<button type="button" class="btn-retry-payout-history btn-mark-payout-paid ${clsPrefix}" ${isLoading ? 'disabled style="opacity:0.7; cursor:wait;"' : 'style="background:#0284c7; color:#fff; cursor:pointer;"'}><i class="fa-solid fa-rotate ${isLoading ? 'fa-spin' : ''}"></i> ${isLoading ? 'Syncing...' : 'Sync History'}</button>`;
+      }
+      if (st.isPaid) {
+        return `<button type="button" class="btn-mark-payout-paid ${clsPrefix}" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-check"></i> Paid</button>`;
+      }
+      return `<button type="button" class="btn-mark-payout-paid ${clsPrefix}" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-minus"></i> No Dues</button>`;
+    };
+
     // Render Table
     if (tbody) {
       tbody.innerHTML = payoutList.map(st => {
-        const priorBadgeLabel = st.hasUnpaidPriorShift
-          ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
-          : 'Unpaid';
-        const statusBadge = (st.isPaid && st.hasUnpaidBalance)
-          ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
-          : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
-            ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
-            : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
-              ? `<span class="badge-payout-paid" style="background:#f1f5f9; color:#64748b;"><i class="fa-solid fa-check"></i> Settled (₹0)</span>`
-              : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`));
+        const statusBadge = buildPayoutStatusBadge(st);
 
         let actionBtn = '';
         if (activeInFlightPayoutPins && activeInFlightPayoutPins.has(st.pin)) {
@@ -4362,7 +4436,7 @@ export function renderKmPayoutsView(orders) {
             </div>
           `;
         } else {
-          actionBtn = `<button type="button" class="btn-mark-payout-paid" disabled style="opacity:0.6; cursor:default;"><i class="fa-solid fa-check"></i> Paid</button>`;
+          actionBtn = buildZeroBalanceActionBtn(st);
         }
 
         const returnedSubLabel = st.undeliveredCount > 0
@@ -4397,16 +4471,7 @@ export function renderKmPayoutsView(orders) {
     // Render Mobile Cards (Collapsed by default, expandable on demand, with Call + Payout CTAs always visible)
     if (cardsContainer) {
       cardsContainer.innerHTML = payoutList.map(st => {
-        const priorBadgeLabel = st.hasUnpaidPriorShift
-          ? `Unpaid (${st.priorUnpaidCount || 1} prior)`
-          : 'Unpaid';
-        const statusBadge = (st.isPaid && st.hasUnpaidBalance)
-          ? `<span class="badge-payout-pending" style="background:#fef3c7; color:#d97706;"><i class="fa-solid fa-triangle-exclamation"></i> Partial (₹${formatInr(st.paidAmount)} paid, ₹${formatInr(st.currentPayable)} due)</span>`
-          : (st.isPaid && (st.paidAmount > 0 || st.paidTime)
-            ? `<span class="badge-payout-paid"><i class="fa-solid fa-circle-check"></i> Paid ₹${formatInr(st.paidAmount)}${st.paidTime ? ` (${st.paidTime})` : ''}</span>`
-            : (st.calculatedPayout === 0 && !st.hasUnpaidBalance
-              ? `<span class="badge-payout-paid" style="background:#f1f5f9; color:#64748b;"><i class="fa-solid fa-check"></i> Settled (₹0)</span>`
-              : `<span class="badge-payout-pending"><i class="fa-regular fa-clock"></i> ${priorBadgeLabel}</span>`));
+        const statusBadge = buildPayoutStatusBadge(st);
 
         const borderStyle = (st.isPaid && !st.hasUnpaidBalance)
           ? 'border-left: 4px solid #10B981;'
@@ -4439,11 +4504,7 @@ export function renderKmPayoutsView(orders) {
                     <i class="fa-solid fa-bolt"></i> UPI ₹${formatInr(st.currentPayable)}
                   </button>
                 </div>
-              ` : `
-                <button type="button" class="btn-mark-payout-paid oc-action-btn" disabled style="opacity:0.6; cursor:default;">
-                  <i class="fa-solid fa-check"></i> Paid
-                </button>
-              `));
+              ` : buildZeroBalanceActionBtn(st, 'oc-action-btn')));
 
         return `
           <div class="rider-card-mobile owner-collapsible-card oc-ultra-compact ${isExpanded ? 'is-expanded' : ''}" style="${borderStyle}">
@@ -4502,6 +4563,14 @@ export function renderKmPayoutsView(orders) {
       }).join('');
       wireCollapsibleRiderCards(cardsContainer, expandedPayoutPins);
     }
+
+    // Wire Retry History Sync buttons if history wasn't loaded yet
+    document.querySelectorAll('.btn-retry-payout-history').forEach(btn => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        ensureOwnerHistoricalOrdersLoaded(true).then(() => renderDashboard());
+      };
+    });
 
     // Wire Mark Paid button listeners
     document.querySelectorAll('.btn-mark-payout-paid').forEach(btn => {

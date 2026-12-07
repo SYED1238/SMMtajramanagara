@@ -11,6 +11,8 @@ import {
   evaluateCornerAwareCheckout,
   computeRoadDistanceKm,
   applyCornerPrepTimesMap,
+  applyCornerDistanceConfigsMap,
+  resolveOrderDistanceAndRules,
   computeBagPrepTimeRange
 } from './_corners.js';
 import { checkCustomerCodBlockedRest } from './_codBlock.js';
@@ -407,7 +409,11 @@ export async function onRequest(context) {
       freeDeliveryEnabled: true,
       freeDeliveryThreshold: 349,
       deliveryFeeStandard: 35,
+      deliveryBaseRadiusKm: 7,
       deliveryRadiusKm: 7,
+      deliveryExtraPerKmFee: 0,
+      codDistanceLimitEnabled: false,
+      codMaxDistanceKm: 3,
       unlockedDealsEnabled: false,
       unlockedDealsMinOrder: 299,
       unlockedDealsDiscountPct: 15,
@@ -422,7 +428,8 @@ export async function onRequest(context) {
       offerDiscountPercent: 15,
       offerFreeDelivery: false,
       kitchenPrepMinMins: 15,
-      kitchenPrepMaxMins: 25
+      kitchenPrepMaxMins: 25,
+      codEnabled: true
     };
 
     const storeSettings = (authoritativeSettings && typeof authoritativeSettings === 'object' && Object.keys(authoritativeSettings).length > 0)
@@ -446,7 +453,8 @@ export async function onRequest(context) {
       ? authoritativeCorners
       : (allowTestOverrides && Array.isArray(body?.simulateCorners) ? body.simulateCorners : []);
     for (const rawCorner of cornerSource) {
-      const enrichedCorner = applyCornerPrepTimesMap([rawCorner], storeSettings?.cornerPrepTimes)[0] || rawCorner;
+      let enrichedCorner = applyCornerPrepTimesMap([rawCorner], storeSettings?.cornerPrepTimes)[0] || rawCorner;
+      enrichedCorner = applyCornerDistanceConfigsMap([enrichedCorner], storeSettings?.cornerDistanceConfigs)[0] || enrichedCorner;
       const normalized = normalizeCornerRecord(enrichedCorner);
       if (normalized) cornersMap.set(normalized.id, normalized);
     }
@@ -690,28 +698,45 @@ export async function onRequest(context) {
     // Geofence Delivery Availability Validation
     let roadDist = null;
     let customerCoords = null;
-    if (lat !== undefined || lng !== undefined || body?.lat !== undefined || body?.lng !== undefined) {
-      const rawLat = Number(lat ?? body?.lat);
-      const rawLng = Number(lng ?? body?.lng);
-  
+    const storeLat = Number((env && env.STORE_LAT) || storeSettings?.storeLat || 12.7214574);
+    const storeLng = Number((env && env.STORE_LNG) || storeSettings?.storeLng || 77.2829333);
+    const anchorCoords = {
+      lat: Number.isFinite(storeLat) ? storeLat : 12.7214574,
+      lng: Number.isFinite(storeLng) ? storeLng : 77.2829333
+    };
+    if (lat !== undefined || lng !== undefined || body?.lat !== undefined || body?.lng !== undefined || body?.deliveryLat !== undefined || body?.deliveryLng !== undefined) {
+      const rawLat = Number(lat ?? body?.lat ?? body?.deliveryLat);
+      const rawLng = Number(lng ?? body?.lng ?? body?.deliveryLng);
+
       if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng) || (rawLat === 0 && rawLng === 0)) {
         return jsonResponse({ error: 'Delivery pin coordinates are required to verify delivery distance' }, 400, Object.fromEntries(corsHeaders.entries()));
       }
 
-      const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || storeSettings?.deliveryRadius || 7);
-      const storeLat = Number((env && env.STORE_LAT) || storeSettings?.storeLat || 12.7214574);
-      const storeLng = Number((env && env.STORE_LNG) || storeSettings?.storeLng || 77.2829333);
-      roadDist = computeRoadDistanceKm(
-        Number.isFinite(storeLat) ? storeLat : 12.7214574,
-        Number.isFinite(storeLng) ? storeLng : 77.2829333,
-        rawLat,
-        rawLng
-      );
       customerCoords = { lat: rawLat, lng: rawLng };
-      if (roadDist > maxRadiusKm) {
-        return jsonResponse({
-          error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
-        }, 400, Object.fromEntries(corsHeaders.entries()));
+      const preDistEval = resolveOrderDistanceAndRules({
+        items: verifiedItems,
+        cornersMap,
+        storeSettings,
+        customerCoords,
+        anchorCoords
+      });
+
+      if (preDistEval.orderScope === 'outside_only') {
+        roadDist = preDistEval.distanceKm;
+        if (!preDistEval.deliverable) {
+          const originLabel = preDistEval.failingCornerName || preDistEval.distanceOriginName || 'Corner';
+          return jsonResponse({
+            error: `Address is outside ${originLabel}'s delivery area (${preDistEval.distanceKm} km exceeds our ${preDistEval.maxRadiusKm} km limit)`
+          }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+      } else {
+        const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || storeSettings?.deliveryRadius || 7);
+        roadDist = computeRoadDistanceKm(anchorCoords.lat, anchorCoords.lng, rawLat, rawLng);
+        if (roadDist > maxRadiusKm) {
+          return jsonResponse({
+            error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
+          }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
       }
     } else if (!allowTestOverrides) {
       return jsonResponse({ error: 'Delivery pin coordinates are required to verify delivery distance' }, 400, Object.fromEntries(corsHeaders.entries()));
@@ -750,7 +775,8 @@ export async function onRequest(context) {
       },
       activePromo,
       roadDistFromAnchor: roadDist,
-      customerCoords
+      customerCoords,
+      anchorCoords
     });
 
     const effectiveDiscount = cornerEval.discount;
@@ -758,6 +784,16 @@ export async function onRequest(context) {
     const appliedPromo = cornerEval.appliedPromo;
     const appliedDeal = cornerEval.appliedDeal;
     const deliveryFee = cornerEval.deliveryFee;
+    const baseDeliveryFee = cornerEval.baseDeliveryFee ?? deliveryFee;
+    const extendedDistanceFee = cornerEval.extendedDistanceFee ?? 0;
+    const distEval = cornerEval.distanceEval || resolveOrderDistanceAndRules({
+      items: verifiedItems,
+      cornersMap,
+      storeSettings,
+      customerCoords,
+      anchorCoords,
+      roadDistOverride: roadDist
+    });
 
     // Platform fee: configurable via storeSettings or environment; defaults to 0 to prevent hidden charges
     const rawPlatformFee = typeof storeSettings?.platformFee === 'number'
@@ -771,10 +807,11 @@ export async function onRequest(context) {
     const bagPrep = computeBagPrepTimeRange(itemsForPrep, catalogDishesForPrep, cornersMap, storeSettings);
     const prepMinMins = bagPrep.minMins;
     const prepMaxMins = bagPrep.maxMins;
-    const estRideMin = (roadDist !== null && Number.isFinite(roadDist))
-      ? (roadDist <= 1.2 ? 4 : Math.max(3, Math.round(roadDist * 2.8)))
+    const etaRoadDist = distEval.distanceKm ?? roadDist;
+    const estRideMin = (etaRoadDist !== null && Number.isFinite(etaRoadDist))
+      ? (etaRoadDist <= 1.2 ? 4 : Math.max(3, Math.round(etaRoadDist * 2.8)))
       : 5;
-    const estRideMax = (roadDist !== null && Number.isFinite(roadDist)) ? estRideMin : 8;
+    const estRideMax = (etaRoadDist !== null && Number.isFinite(etaRoadDist)) ? estRideMin : 8;
     const etaTotalMin = prepMinMins + estRideMin;
     const etaTotalMax = Math.max(etaTotalMin, prepMaxMins + estRideMax);
     const authoritativeEta = etaTotalMin === etaTotalMax ? `${etaTotalMin} Minutes` : `${etaTotalMin} - ${etaTotalMax} Minutes`;
@@ -788,6 +825,16 @@ export async function onRequest(context) {
       isTestEnv
     });
 
+    const codDisabledGlobal = Boolean(storeSettings?.codEnabled === false);
+    const codDisabledByDistance = Boolean(distEval.codDisabledByDistance);
+    const codMaxDistanceKm = distEval.codDistanceLimitEnabled ? distEval.codMaxDistanceKm : null;
+    const codDistanceKm = distEval.distanceKm ?? null;
+    const codDistanceOriginType = distEval.distanceOriginType || 'kitchen';
+    const codDistanceOriginName = distEval.distanceOriginName || 'SMM Taj Main Kitchen';
+    const codDistanceReason = codDisabledByDistance
+      ? `Cash on Delivery is available only within ${codMaxDistanceKm} km${codDistanceOriginType === 'corner' ? ` of ${codDistanceOriginName}` : ''}. Your location is ${codDistanceKm} km away.`
+      : null;
+
     const checkoutPayload = {
       subtotal,
       discount: effectiveDiscount,
@@ -795,6 +842,11 @@ export async function onRequest(context) {
       appliedPromo: (finalAppliedType === 'promo' || finalAppliedType === 'combined_deals_promo') ? appliedPromo : null,
       appliedDeal: (finalAppliedType === 'unlocked_deal' || finalAppliedType === 'combined_deals_promo') ? appliedDeal : null,
       deliveryFee,
+      baseDeliveryFee,
+      extendedDistanceFee,
+      distanceKm: codDistanceKm,
+      distanceOriginType: codDistanceOriginType,
+      distanceOriginName: codDistanceOriginName,
       platformFee,
       total,
       numericTotal: total,
@@ -811,8 +863,13 @@ export async function onRequest(context) {
       pickupCornerId: cornerEval.routing.pickupCornerId,
       cornerAccounting: cornerEval.cornerAccounting,
       userPhone: phoneDigits ? String(phoneDigits).slice(-10) : null,
+      codEnabled: !codDisabledGlobal,
+      codDisabledGlobal,
       codBlocked: Boolean(codBlockStatus.blocked),
       codBlockedReason: codBlockStatus.entry?.reason || null,
+      codDisabledByDistance,
+      codMaxDistanceKm,
+      codDistanceReason,
       verifiedAt: Date.now(),
       timestamp: Date.now()
     };
@@ -840,6 +897,11 @@ export async function onRequest(context) {
       pickupCornerId: cornerEval.routing.pickupCornerId,
       cornerAccounting: cornerEval.cornerAccounting,
       deliveryFee,
+      baseDeliveryFee,
+      extendedDistanceFee,
+      distanceKm: codDistanceKm,
+      distanceOriginType: codDistanceOriginType,
+      distanceOriginName: codDistanceOriginName,
       platformFee,
       total,
       numericTotal: total,
@@ -847,8 +909,13 @@ export async function onRequest(context) {
       kitchenPrepMinMins: prepMinMins,
       kitchenPrepMaxMins: prepMaxMins,
       prepSource: bagPrep.source,
+      codEnabled: !codDisabledGlobal,
+      codDisabledGlobal,
       codBlocked: Boolean(codBlockStatus.blocked),
       codBlockedReason: codBlockStatus.entry?.reason || null,
+      codDisabledByDistance,
+      codMaxDistanceKm,
+      codDistanceReason,
       items: verifiedItems,
       signature: checkoutToken,
       checkoutToken

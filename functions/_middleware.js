@@ -12,6 +12,7 @@ const KNOWN_API_ROUTES = new Set([
   '/api/cashfree-payout',
   '/api/cashfree-webhook',
   '/api/checkout',
+  '/api/delete-account',
   '/api/ola-maps',
   '/api/order-action',
   '/api/r2-audio',

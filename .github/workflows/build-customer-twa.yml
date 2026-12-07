@@ -1,0 +1,122 @@
+name: Build SMM Taj Imperia Customer TWA (Google Play AAB & APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Publish direct download links in GitHub Releases?'
+        required: true
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    paths:
+      - 'android-customer-twa/**'
+      - '.github/workflows/build-customer-twa.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-customer-twa:
+    name: Build Customer Play Store TWA (AAB & APK)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Production Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          cd android-customer-twa/app
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Decoding production release keystore from GitHub Secrets..."
+            python3 -c "import os, base64; raw = base64.b64decode(os.environ.get('KEYSTORE_BASE64', '').strip()); open('release.jks', 'wb').write(raw); print(f'Decoded release.jks ({len(raw)} bytes).')" || {
+              printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > release.jks
+            }
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 secret is unset; generating ephemeral CI keystore (not valid for Play Store updates)."
+            keytool -genkey -v -keystore release.jks -alias smmtaj-ci -keyalg RSA -keysize 2048 -validity 365 -storepass "ci-ephemeral-pass" -keypass "ci-ephemeral-pass" -dname "CN=SMM Taj Imperia, OU=Mobile, O=FoodBliz, L=Ramanagara, ST=Karnataka, C=IN"
+          fi
+          if [ ! -s release.jks ]; then
+            echo "ERROR: release.jks was not created or is empty."
+            exit 1
+          fi
+
+      - name: Build SMM Taj Imperia Customer Play Store AAB Bundle
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'ci-ephemeral-pass' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'smmtaj-ci' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'ci-ephemeral-pass' }}
+        run: |
+          cd android-customer-twa
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper
+            chmod +x gradlew
+          fi
+          ./gradlew bundleRelease --no-daemon --stacktrace
+
+      - name: Build SMM Taj Imperia Customer Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'ci-ephemeral-pass' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'smmtaj-ci' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || 'ci-ephemeral-pass' }}
+        run: |
+          cd android-customer-twa
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Organize Artifacts
+        run: |
+          mkdir -p dist-customer
+          cp android-customer-twa/app/build/outputs/bundle/release/*.aab dist-customer/SMM-Taj-Imperia-Customer.aab
+          cp android-customer-twa/app/build/outputs/apk/release/*.apk dist-customer/SMM-Taj-Imperia-Customer.apk
+          ls -lh dist-customer/
+
+      - name: Upload Play Store AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smm-taj-customer-playstore-aab
+          path: dist-customer/SMM-Taj-Imperia-Customer.aab
+          retention-days: 30
+
+      - name: Upload Customer Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smm-taj-customer-release-apk
+          path: dist-customer/SMM-Taj-Imperia-Customer.apk
+          retention-days: 30
+
+      - name: Create or Update GitHub Release with Customer App Artifacts
+        if: (github.event_name == 'workflow_dispatch' && inputs.create_release == true) || github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-customer-twa
+          name: "SMM Taj Imperia Customer TWA (Google Play AAB & APK)"
+          body: |
+            ### Official Google Play Store Customer App (Trusted Web Activity)
+
+            * **Package Name:** `com.foodbliz.smmtaj`
+            * **Launch URL:** `https://smmtaj-ramanagara.foodbliz.in/`
+            * **Architecture:** Chrome Trusted Web Activity (Target SDK 36, Min SDK 24)
+            * **Upload Key SHA-256:** `4D:A4:8E:A0:71:6D:58:F9:92:DB:1A:67:65:C2:85:73:B4:3C:9D:26:9E:73:C8:3E:4E:19:AE:88:95:B5:7A:3A`
+
+            #### Downloads
+            * **Google Play Bundle:** [Download SMM-Taj-Imperia-Customer.aab](https://github.com/${{ github.repository }}/releases/download/latest-customer-twa/SMM-Taj-Imperia-Customer.aab)
+            * **Direct APK Install:** [Download SMM-Taj-Imperia-Customer.apk](https://github.com/${{ github.repository }}/releases/download/latest-customer-twa/SMM-Taj-Imperia-Customer.apk)
+          files: |
+            dist-customer/SMM-Taj-Imperia-Customer.aab
+            dist-customer/SMM-Taj-Imperia-Customer.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -8,7 +8,12 @@ import {
   evaluateCornerAwareCheckout,
   simulateCornerPaymentBreakdown,
   computeBagPrepTimeRange,
-  formatPrepTimeLabels
+  formatPrepTimeLabels,
+  computeExtendedDistanceSurcharge,
+  normalizeKitchenDistanceRules,
+  resolveOrderDistanceAndRules,
+  normalizeCornerRecord,
+  applyCornerDistanceConfigsMap
 } from '../../functions/api/_corners.js';
 
 export {
@@ -19,7 +24,12 @@ export {
   evaluateCornerAwareCheckout,
   simulateCornerPaymentBreakdown,
   computeBagPrepTimeRange,
-  formatPrepTimeLabels
+  formatPrepTimeLabels,
+  computeExtendedDistanceSurcharge,
+  normalizeKitchenDistanceRules,
+  resolveOrderDistanceAndRules,
+  normalizeCornerRecord,
+  applyCornerDistanceConfigsMap
 };
 
 const TRACKED_ORDERS_KEY = 'smm-taj-tracked-orders-v1';
@@ -117,7 +127,7 @@ export function normalizeDishFromDb(row) {
     stock_out_date: row.stock_out_date || row.stockOutDate || null,
     isCombo: Boolean(row.is_combo ?? row.isCombo),
     comboItems: parseJsonArray(row.combo_items ?? row.comboItems, []),
-    sortOrder: Number(row.sort_order ?? row.sortOrder) || 0,
+    sortOrder: normalizeSortOrder(row.sort_order ?? row.sortOrder),
     cornerId: row.corner_id ?? row.cornerId ?? null,
     corner_id: row.corner_id ?? row.cornerId ?? null,
     cornerPrice: row.corner_price ?? row.cornerPrice ?? null,
@@ -129,6 +139,64 @@ export function normalizeDishFromDb(row) {
     prepMinMins: row.prep_min_mins ?? row.prepMinMins ?? null,
     prepMaxMins: row.prep_max_mins ?? row.prepMaxMins ?? null
   };
+}
+
+export function normalizeSortOrder(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 1) return null;
+  return Math.min(Math.round(num), 9999);
+}
+
+export function isComboCategory(cat) {
+  if (!cat) return false;
+  if (typeof cat === 'string') {
+    const val = cat.trim().toLowerCase();
+    return val === 'combos' || val === 'combo' || val === 'cat-combos' || /\bcombos?\b/i.test(val);
+  }
+  const id = String(cat.id || '').trim().toLowerCase();
+  const slug = String(cat.slug || '').trim().toLowerCase();
+  const name = String(cat.name || '').trim().toLowerCase();
+  return (
+    id === 'cat-combos' ||
+    id === 'cat-combo' ||
+    slug === 'combos' ||
+    slug === 'combo' ||
+    /\bcombos?\b/i.test(slug) ||
+    /\bcombos?\b/i.test(name)
+  );
+}
+
+export function getCornerCategoryKeysSet(categories = []) {
+  const keys = new Set();
+  if (!Array.isArray(categories)) return keys;
+  for (const cat of categories) {
+    if (!cat || !String(cat.cornerId || cat.corner_id || '').trim()) continue;
+    const rawKeys = [cat.id, cat.dbId, cat.slug, cat.name];
+    for (const raw of rawKeys) {
+      const clean = String(raw || '').trim().toLowerCase();
+      if (clean) keys.add(clean);
+    }
+  }
+  return keys;
+}
+
+export function isCornerOwnedCategory(cat) {
+  return Boolean(cat && String(cat.cornerId || cat.corner_id || '').trim());
+}
+
+export function isCornerOwnedDish(dish, cornerCatKeys = null) {
+  if (!dish || typeof dish !== 'object') return false;
+  if (String(dish.cornerId || dish.corner_id || '').trim()) return true;
+  if (!(cornerCatKeys instanceof Set) || cornerCatKeys.size === 0) return false;
+  const catKey = String(dish.category || '').trim().toLowerCase();
+  const catNameKey = String(dish.categoryName || '').trim().toLowerCase();
+  const catSlugKey = catNameKey ? catNameKey.replace(/[^a-z0-9]/g, '-') : '';
+  return Boolean(
+    (catKey && cornerCatKeys.has(catKey)) ||
+    (catNameKey && cornerCatKeys.has(catNameKey)) ||
+    (catSlugKey && cornerCatKeys.has(catSlugKey))
+  );
 }
 
 export function normalizeCategoryFromDb(row, categoryImages = {}) {
@@ -147,18 +215,38 @@ export function normalizeCategoryFromDb(row, categoryImages = {}) {
     emoji: String(row.emoji || '🍽️'),
     slug: slug || String(row.id),
     image: resolveMediaUrl(rawImg, ''),
-    sortOrder: Number(row.sort_order ?? row.sortOrder) || 0,
-    cornerId: row.corner_id ?? row.cornerId ?? null
+    sortOrder: normalizeSortOrder(row.sort_order ?? row.sortOrder),
+    cornerId: row.corner_id ?? row.cornerId ?? null,
+    corner_id: row.corner_id ?? row.cornerId ?? null
   };
 }
 
+function sortCategoriesBySortOrder(list) {
+  return [...list]
+    .map((item, idx) => ({ item, idx }))
+    .toSorted((a, b) => {
+      const sa = a.item.sortOrder ?? Number.MAX_SAFE_INTEGER;
+      const sb = b.item.sortOrder ?? Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+      const ac = isComboCategory(a.item);
+      const bc = isComboCategory(b.item);
+      if (ac && !bc) return -1;
+      if (!ac && bc) return 1;
+      return a.idx - b.idx;
+    })
+    .map(({ item }) => item);
+}
+
 function sortBySortOrder(list) {
-  return [...list].toSorted((a, b) => {
-    const sa = Number(a.sortOrder) > 0 ? Number(a.sortOrder) : 999999;
-    const sb = Number(b.sortOrder) > 0 ? Number(b.sortOrder) : 999999;
-    if (sa !== sb) return sa - sb;
-    return 0;
-  });
+  return [...list]
+    .map((item, idx) => ({ item, idx }))
+    .toSorted((a, b) => {
+      const sa = a.item.sortOrder ?? Number.MAX_SAFE_INTEGER;
+      const sb = b.item.sortOrder ?? Number.MAX_SAFE_INTEGER;
+      if (sa !== sb) return sa - sb;
+      return a.idx - b.idx;
+    })
+    .map(({ item }) => item);
 }
 
 export function applyImageFallback(event, fallbackUrl = '/images/taj-logo.png') {
@@ -177,7 +265,13 @@ export function computeDishAvailability(dish, settings = null, cornersMap = null
   const cornerId = dish.cornerId ? String(dish.cornerId).trim().toLowerCase() : null;
   if (cornerId && cornersMap instanceof Map) {
     const corner = cornersMap.get(cornerId);
-    if (corner && (!corner.isEnabledByKitchen || !corner.isOpenByCorner)) {
+    if (!corner && cornersMap.size > 0) {
+      return { inStockNow: false, reason: 'Unavailable' };
+    }
+    if (corner && corner.isEnabledByKitchen === false) {
+      return { inStockNow: false, reason: `${corner.name} Unavailable` };
+    }
+    if (corner && !corner.isOpenByCorner) {
       return { inStockNow: false, reason: `${corner.name} Closed` };
     }
   }
@@ -361,6 +455,10 @@ export function resolveStoreBranch(settings = null) {
     lat: Number.isFinite(lat) ? lat : RESTAURANT_ANCHOR.lat,
     lng: Number.isFinite(lng) ? lng : RESTAURANT_ANCHOR.lng,
     deliveryRadiusKm: Number(s.deliveryRadiusKm) || 7,
+    deliveryBaseRadiusKm: Number(s.deliveryBaseRadiusKm ?? s.deliveryRadiusKm) || 7,
+    deliveryExtraPerKmFee: Number(s.deliveryExtraPerKmFee) || 0,
+    codDistanceLimitEnabled: Boolean(s.codDistanceLimitEnabled),
+    codMaxDistanceKm: Number(s.codMaxDistanceKm) || 3,
     openTime: String(s.openTime || s.storeOpenTime || '11:00 AM').trim(),
     closeTime: String(s.closeTime || s.storeCloseTime || '11:30 PM').trim(),
     mainCornerImage: resolveMediaUrl(s.mainCornerImage || '/images/taj-logo.png', '/images/taj-logo.png'),
@@ -418,7 +516,7 @@ export function resolveStoreStatusMode(settings = null) {
   return 'open';
 }
 
-async function apiRequest(url, { method = 'GET', body = undefined, role = null, headers = {} } = {}) {
+async function apiRequest(url, { method = 'GET', body = undefined, role = null, headers = {}, cache = undefined } = {}) {
   const reqHeaders = role ? buildAuthHeaders(role, headers) : { ...headers };
   let fetchBody;
   if (body !== undefined) {
@@ -432,7 +530,8 @@ async function apiRequest(url, { method = 'GET', body = undefined, role = null, 
   const res = await fetch(url, {
     method,
     headers: reqHeaders,
-    body: fetchBody
+    body: fetchBody,
+    ...(cache ? { cache } : {})
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -450,13 +549,14 @@ async function apiRequest(url, { method = 'GET', body = undefined, role = null, 
 
 export async function fetchPublicMenu({ bypassCache = false } = {}) {
   const qs = bypassCache ? `&fresh=1&_t=${Date.now()}` : '';
+  const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
   const [menuRes, settingsRes, cornersRes] = await Promise.all([
-    apiRequest(`/api/admin-store?action=public_menu${qs}`),
+    apiRequest(`/api/admin-store?action=public_menu${qs}`, fetchOpts),
     fetchStoreSettings({ bypassCache }).catch(() => ({})),
     fetchPublicCorners({ bypassCache }).catch(() => ({ corners: [] }))
   ]);
   const catImages = menuRes?.categoryImages || {};
-  const categories = sortBySortOrder(
+  const categories = sortCategoriesBySortOrder(
     (Array.isArray(menuRes?.categories) ? menuRes.categories : [])
       .map((row) => normalizeCategoryFromDb(row, catImages))
       .filter(Boolean)
@@ -466,40 +566,81 @@ export async function fetchPublicMenu({ bypassCache = false } = {}) {
       .map(normalizeDishFromDb)
       .filter(Boolean)
   );
+  const mainImg = resolveMediaUrl(cornersRes?.mainCornerImage || '/images/taj-logo.png', '/images/taj-logo.png');
+  const rawCorners = Array.isArray(cornersRes?.corners) ? cornersRes.corners : [];
+  const hydratedCorners = applyCornerDistanceConfigsMap(rawCorners, settingsRes?.cornerDistanceConfigs);
+  const corners = hydratedCorners
+    .map((c) => normalizeCornerRecord(c))
+    .filter((c) => c && c.id)
+    .map((c) => ({
+      ...c,
+      image: resolveMediaUrl(c.image || '', mainImg)
+    }));
   return {
     categories,
     dishes,
     categoryImages: catImages,
-    corners: Array.isArray(cornersRes?.corners) ? cornersRes.corners : [],
-    mainCornerImage: resolveMediaUrl(cornersRes?.mainCornerImage || '/images/taj-logo.png', '/images/taj-logo.png'),
+    corners,
+    mainCornerImage: mainImg,
     settings: settingsRes || {}
   };
 }
 
 export async function fetchStoreSettings({ bypassCache = false } = {}) {
   const qs = bypassCache ? `&fresh=1&_t=${Date.now()}` : '';
-  const data = await apiRequest(`/api/admin-store?action=get_settings${qs}`);
+  const data = await apiRequest(`/api/admin-store?action=get_settings${qs}`, bypassCache ? { cache: 'no-store' } : {});
   return data?.settings || {};
 }
 
 export async function fetchPublicCorners({ bypassCache = false } = {}) {
   const qs = bypassCache ? `&fresh=1&_t=${Date.now()}` : '';
-  return apiRequest(`/api/admin-store?action=public_corners${qs}`);
+  return apiRequest(`/api/admin-store?action=public_corners${qs}`, bypassCache ? { cache: 'no-store' } : {});
 }
 
 export async function verifyCheckoutCart(payload) {
   return apiRequest('/api/checkout', { method: 'POST', body: payload });
 }
 
-export async function checkCodEligibility({ phone, userId } = {}) {
-  return apiRequest('/api/order-action', {
+export function isCodEnabled(settings = null) {
+  return Boolean(!settings || settings.codEnabled !== false);
+}
+
+export async function checkCodEligibility({ phone, userId, lat = null, lng = null, items = [] } = {}) {
+  const numLat = (lat === null || lat === undefined || lat === '') ? NaN : Number(lat);
+  const numLng = (lng === null || lng === undefined || lng === '') ? NaN : Number(lng);
+  const hasCoords = Number.isFinite(numLat) && Number.isFinite(numLng) && (numLat !== 0 || numLng !== 0);
+  const cleanItems = Array.isArray(items) && items.length > 0
+    ? items.map((it) => ({
+        id: it?.id || it?.dish?.id || null,
+        name: it?.name || it?.dish?.name || '',
+        ...((it?.cornerId ?? it?.corner_id ?? it?.dish?.cornerId)
+          ? { cornerId: String(it?.cornerId ?? it?.corner_id ?? it?.dish?.cornerId).trim().toLowerCase() }
+          : {}),
+      }))
+    : [];
+  const res = await apiRequest('/api/order-action', {
     method: 'POST',
     body: {
       action: 'check_cod_eligibility',
       ...(phone ? { phone, customerPhone: phone } : {}),
-      ...(userId ? { userId } : {})
+      ...(userId ? { userId } : {}),
+      ...(hasCoords ? { lat: numLat, lng: numLng } : {}),
+      ...(cleanItems.length > 0 ? { items: cleanItems } : {}),
     }
   });
+  const serverCodEnabled = res?.codEnabled !== false && res?.codDisabledGlobal !== true;
+  return {
+    ...res,
+    codEnabled: serverCodEnabled,
+    codDisabledGlobal: Boolean(res?.codDisabledGlobal || !serverCodEnabled),
+    codBlocked: Boolean(res?.codBlocked),
+    codDisabledByDistance: Boolean(res?.codDisabledByDistance),
+    codMaxDistanceKm: res?.codMaxDistanceKm ?? null,
+    codDistanceKm: res?.codDistanceKm ?? null,
+    codDistanceOriginType: res?.codDistanceOriginType || 'kitchen',
+    codDistanceOriginName: res?.codDistanceOriginName || 'SMM Taj Main Kitchen',
+    codDistanceReason: res?.codDistanceReason || null,
+  };
 }
 
 export async function getCashfreeStatus() {
@@ -1347,4 +1488,96 @@ export async function executeTurnstileToken() {
       finish(null);
     }
   });
+}
+
+const CUSTOMER_PII_LOCAL_PREFIXES = [
+  'smm-taj-customer-',
+  'smm-taj-avatar-',
+  'smm-taj-prefs-',
+  'smm-taj-favs-',
+  'smm-taj-cart-',
+  'smm-taj-pending-',
+  'smm-taj-tracked-orders-',
+  'smm-taj-addresses-',
+  'sb-',
+  'supabase.auth.'
+];
+
+const CUSTOMER_SESSION_PREFIXES = [
+  'smm_cf_tok_',
+  'sb-',
+  'smm-taj-customer-'
+];
+
+/**
+ * Clears user-specific PII, saved addresses, active auth tokens, and local session caches
+ * while preserving non-PII preferences such as theme (`smm-taj-theme`) and public menu data.
+ */
+export function clearCustomerLocalState() {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const keys = [];
+      for (let i = 0; i < window.localStorage.length; i += 1) {
+        const k = window.localStorage.key(i);
+        if (!k || k === 'smm-taj-theme') continue;
+        if (CUSTOMER_PII_LOCAL_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+          keys.push(k);
+        }
+      }
+      keys.forEach((k) => {
+        try { window.localStorage.removeItem(k); } catch {}
+      });
+    }
+  } catch {}
+
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const keys = [];
+      for (let i = 0; i < window.sessionStorage.length; i += 1) {
+        const k = window.sessionStorage.key(i);
+        if (k && CUSTOMER_SESSION_PREFIXES.some((prefix) => k.startsWith(prefix))) {
+          keys.push(k);
+        }
+      }
+      keys.forEach((k) => {
+        try { window.sessionStorage.removeItem(k); } catch {}
+      });
+    }
+  } catch {}
+}
+
+/**
+ * Permanently deletes the signed-in customer account via authenticated POST /api/delete-account.
+ * Never swallows server failures; throws with server error message so UI preserves session cleanly.
+ */
+export async function deleteCustomerAccount({ accessToken, reason = '', confirm = true } = {}) {
+  if (!accessToken || typeof accessToken !== 'string') {
+    throw new Error('Active login session required. Please sign in again before deleting your account.');
+  }
+
+  const res = await fetch('/api/delete-account', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`
+    },
+    body: JSON.stringify({
+      action: 'delete_authenticated',
+      confirm: confirm === true,
+      reason: String(reason || '').trim()
+    })
+  });
+
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+
+  if (!res.ok || !data?.success) {
+    throw new Error(data?.error || `Account deletion failed (HTTP ${res.status}). Your account remains active.`);
+  }
+
+  return data;
 }

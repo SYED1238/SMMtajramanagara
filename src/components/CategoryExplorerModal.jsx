@@ -8,6 +8,7 @@ export function CategoryExplorerModal({
   items = [],
   activeCategory,
   mainCornerImage = '/images/taj-logo.png',
+  outletLabel = 'SMM Taj Imperia',
   onSelectCategory,
   onClose,
 }) {
@@ -17,7 +18,7 @@ export function CategoryExplorerModal({
     {
       id: null,
       label: 'All Dishes',
-      subtitle: 'Complete live SMM Taj Imperia menu',
+      subtitle: `Complete live ${outletLabel} menu`,
       image: mainCornerImage || '/images/taj-logo.png',
       emoji: '🍽️',
       tint: '#2B0E1A',

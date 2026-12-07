@@ -100,7 +100,12 @@ export function createAdminToken(customExpiresInMs = TOKEN_MAX_AGE_MS, role = 'a
   return `${payloadB64}.${signature}`;
 }
 
-export function verifyAdminToken(reqOrHeaders, env = null, allowedRoles = ['admin', 'owner']) {
+export function verifyAdminToken(reqOrHeaders, envOrRoles = null, allowedRoles = ['admin', 'owner']) {
+  let env = envOrRoles;
+  if (Array.isArray(envOrRoles)) {
+    allowedRoles = envOrRoles;
+    env = null;
+  }
   let authHeader = null;
   if (reqOrHeaders) {
     if (typeof reqOrHeaders.headers?.get === 'function') {

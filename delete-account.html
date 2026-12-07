@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Account Deletion &amp; Data Removal — SMM Taj Imperia</title>
+    <meta
+      name="description"
+      content="Delete your SMM Taj Imperia customer account directly in the app or submit a verified web deletion request. Review what personal data is purged immediately vs. anonymized for GST/tax compliance."
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="icon" type="image/png" href="/images/smm-logo-mark.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/compliance.css" />
+  </head>
+  <body>
+    <nav class="compliance-nav" aria-label="Primary Navigation">
+      <div class="compliance-nav-inner">
+        <a href="/" class="brand-lockup">
+          <img src="/images/smm-logo-mark.png" alt="SMM Taj Imperia logo" class="brand-logo" />
+          <div class="brand-text">
+            <strong>SMM Taj Imperia</strong>
+            <span>Customer Privacy &amp; Account Controls</span>
+          </div>
+        </a>
+        <div class="nav-actions">
+          <a href="/privacy.html" class="btn-nav-outline">Privacy Policy</a>
+          <a href="/" class="btn-nav-primary">Back to App</a>
+        </div>
+      </div>
+    </nav>
+
+    <main class="compliance-container">
+      <div class="verified-merchant-banner">
+        <div>
+          <strong>SMM Taj Imperia — Google Play Store Account Deletion Portal</strong>
+          <div style="font-size: 13px; color: #475569; margin-top: 2px;">
+            Managed by SMM Taj Imperia (Ramanagara, Karnataka). Privacy support:
+            <a href="mailto:support@smmtajimperia.foodbliz.in" style="color: #112a25; font-weight: 700;">
+              support@smmtajimperia.foodbliz.in
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <article class="compliance-card">
+        <header class="page-header">
+          <div class="del-badge">Account &amp; Data Deletion</div>
+          <h1>Delete Your SMM Taj Imperia Account</h1>
+          <p class="effective-date">
+            Applies to the <strong>SMM Taj Imperia</strong> mobile app (Google Play), PWA, and website
+            (<code>smmtaj-ramanagara.foodbliz.in</code>).
+          </p>
+        </header>
+
+        <!-- Token Verification Banner (shown automatically when ?verify_token=... is opened) -->
+        <section
+          id="verify-token-section"
+          class="del-verify-banner"
+          aria-live="polite"
+        >
+          <h2 style="margin: 0 0 8px; font-size: 19px; color: #78350f;">
+            Confirm Permanent Account Deletion
+          </h2>
+          <p id="verify-loading-msg" style="margin: 0 0 12px; font-size: 14px; color: #451a03;">
+            Validating your 24-hour email verification link...
+          </p>
+
+          <div id="verify-valid-panel" class="del-hidden">
+            <p style="margin: 0 0 10px; font-size: 14px; color: #1e293b; line-height: 1.6;">
+              Verified request for <strong id="verify-masked-email">your account</strong>.
+              <span id="verify-expiry-note"></span>
+            </p>
+            <p style="margin: 0 0 12px; font-size: 13.5px; color: #334155; line-height: 1.55;">
+              Proceeding will immediately delete your <strong>SMM Taj Imperia</strong> authentication account,
+              active sessions, saved delivery addresses, and notification/deletion PII. Completed tax/GST
+              order records are retained strictly in anonymized financial form with zero login access.
+            </p>
+
+            <label class="del-checkbox-row" for="verify-confirm-checkbox">
+              <input type="checkbox" id="verify-confirm-checkbox" />
+              <span>
+                I understand that deleting my SMM Taj Imperia account is permanent, cannot be undone, and
+                will revoke all active login sessions immediately.
+              </span>
+            </label>
+
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+              <button type="button" id="verify-confirm-btn" class="del-btn-primary">
+                Permanently Delete My Account
+              </button>
+              <button type="button" id="verify-cancel-btn" class="del-btn-secondary">
+                Back to Deletion Form
+              </button>
+            </div>
+          </div>
+
+          <div id="verify-status-box" class="del-status-box" role="status"></div>
+          <div id="verify-back-wrap" class="del-hidden" style="margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap;">
+            <a href="/" class="del-btn-secondary">Return to SMM Taj Imperia</a>
+            <button type="button" id="verify-reset-btn" class="del-btn-secondary">
+              Request New Verification Link
+            </button>
+          </div>
+        </section>
+
+        <!-- Option 1: In-App Deletion Instructions -->
+        <section class="policy-section">
+          <h2>Option 1: Delete Directly Inside the SMM Taj Imperia App</h2>
+          <p>
+            If you are currently signed into the <strong>SMM Taj Imperia</strong> Android app or web app, you can
+            permanently delete your account instantly without waiting for support:
+          </p>
+          <ol class="del-steps-list">
+            <li class="del-step-item">
+              <span class="del-step-num">1</span>
+              <div>
+                Open <strong>SMM Taj Imperia</strong> and tap <strong>Profile / Account</strong> in the navigation bar.
+              </div>
+            </li>
+            <li class="del-step-item">
+              <span class="del-step-num">2</span>
+              <div>
+                Scroll to the account actions section and select <strong>Delete Account</strong>.
+              </div>
+            </li>
+            <li class="del-step-item">
+              <span class="del-step-num">3</span>
+              <div>
+                Review the data removal and tax-retention disclosure, check the confirmation box, and confirm
+                <strong>Permanently Delete Account</strong>. Your session signs out automatically once deletion succeeds.
+              </div>
+            </li>
+          </ol>
+        </section>
+
+        <!-- Mandatory Google Play Data Deletion Disclosures -->
+        <section class="policy-section">
+          <h2>What Is Deleted vs. What Is Retained</h2>
+          <p>
+            To protect your privacy while complying with Indian tax (GST), accounting, and fraud/chargeback laws,
+            <strong>SMM Taj Imperia</strong> applies strict separation between personal identity data and statutory
+            financial records:
+          </p>
+          <div class="del-comparison-grid">
+            <div class="del-panel del-panel-purge">
+              <h3>Permanently Deleted Immediately</h3>
+              <ul>
+                <li>Customer authentication account (Google OAuth login record) and all active login sessions.</li>
+                <li>Account profile details (name, email, phone association) and user preferences.</li>
+                <li>Saved delivery addresses, GPS coordinates, and live order tracking links/tokens.</li>
+                <li>Notification/verification request PII and local device session caches.</li>
+              </ul>
+            </div>
+            <div class="del-panel del-panel-retain">
+              <h3>Retained Strictly in Anonymized Compliance Form</h3>
+              <ul>
+                <li>
+                  Past completed orders, payment gateway references, fees, and GST/tax invoices with your
+                  name, email, phone, address, coordinates, and user ID removed (displayed only as
+                  <code>Deleted Customer</code>) and zero login access.
+                </li>
+                <li>
+                  Required solely for statutory GST/income-tax audits, accounting reconciliation, and
+                  payment chargeback or fraud dispute compliance under applicable law.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- Option 2: Unauthenticated Web Deletion Form -->
+        <section id="web-request-section" class="policy-section">
+          <h2>Option 2: Request Deletion Online (No App Access Required)</h2>
+          <p>
+            If you uninstalled the <strong>SMM Taj Imperia</strong> app or lost access to your session, submit your
+            registered details below:
+          </p>
+          <ul style="margin: 8px 0 0; padding-left: 20px; font-size: 14px; color: #334155; line-height: 1.6;">
+            <li>
+              <strong>With your email address:</strong> We email a signed, single-use verification link (valid for
+              24 hours). Your account is never deleted until you open that link and confirm.
+            </li>
+            <li>
+              <strong>Without an email address (phone or account ID only):</strong> We log a reference ticket and
+              alert our privacy support team for manual ownership verification before removing your account.
+            </li>
+          </ul>
+
+          <form id="web-deletion-form" class="del-form-card" novalidate>
+            <div class="del-form-row">
+              <div class="del-field">
+                <label for="del-email">Registered Email Address (Recommended)</label>
+                <input
+                  type="email"
+                  id="del-email"
+                  name="email"
+                  autocomplete="email"
+                  placeholder="you@example.com"
+                />
+                <p class="del-hint">Used to send a 24-hour signed deletion confirmation link.</p>
+              </div>
+
+              <div class="del-field">
+                <label for="del-phone">Registered Phone Number (Optional)</label>
+                <input
+                  type="tel"
+                  id="del-phone"
+                  name="phone"
+                  inputmode="numeric"
+                  placeholder="10-digit mobile number if used without email"
+                />
+                <p class="del-hint">Used only for manual ownership verification when email is unavailable.</p>
+              </div>
+            </div>
+
+            <div class="del-field">
+              <label for="del-account-id">Customer Account ID or Recent Order ID (Optional)</label>
+              <input
+                type="text"
+                id="del-account-id"
+                name="accountId"
+                maxlength="128"
+                placeholder="Customer UID or Order Reference (optional)"
+              />
+            </div>
+
+            <div class="del-field">
+              <label for="del-reason">Reason for Deletion (Optional)</label>
+              <select id="del-reason" name="reason">
+                <option value="">Prefer not to say</option>
+                <option value="no_longer_using">No longer using SMM Taj Imperia</option>
+                <option value="privacy_concern">Privacy or data minimization preference</option>
+                <option value="created_duplicate">Created a duplicate account</option>
+                <option value="other">Other reason</option>
+              </select>
+            </div>
+
+            <label class="del-checkbox-row" for="del-confirm-checkbox">
+              <input type="checkbox" id="del-confirm-checkbox" name="confirm" required />
+              <span>
+                I confirm that I want to permanently delete my SMM Taj Imperia account and personal profile data,
+                and I understand anonymized GST/payment records must remain archived as legally required.
+              </span>
+            </label>
+
+            <button type="submit" id="del-submit-btn" class="del-btn-primary">
+              Submit Deletion Request
+            </button>
+
+            <div id="del-form-status" class="del-status-box" role="status" aria-live="polite"></div>
+          </form>
+        </section>
+
+        <!-- Support Contact Box -->
+        <section class="highlight-box">
+          <strong>Privacy &amp; Data Protection Support</strong>
+          <p style="margin: 6px 0 0; font-size: 14px; color: #334155;">
+            For questions about your personal data, manual ownership checks, or deletion requests for
+            <strong>SMM Taj Imperia</strong>, email
+            <a href="mailto:support@smmtajimperia.foodbliz.in" style="color: #112a25; font-weight: 700;">
+              support@smmtajimperia.foodbliz.in
+            </a>.
+          </p>
+        </section>
+      </article>
+
+      <footer class="compliance-footer">
+        <p style="margin: 0 0 10px;">
+          &copy; <span id="del-year"></span> SMM Taj Imperia, Ramanagara, Karnataka. All rights reserved.
+        </p>
+        <nav class="footer-nav-links" aria-label="Legal &amp; Support Links">
+          <a href="/">Home</a>
+          <a href="/pricing.html">Menu &amp; Pricing</a>
+          <a href="/terms.html">Terms &amp; Conditions</a>
+          <a href="/privacy.html">Privacy Policy</a>
+          <a href="/refund.html">Refund Policy</a>
+          <a href="/shipping.html">Shipping Policy</a>
+          <a href="/contact.html">Contact Us</a>
+          <a href="/delete-account.html">Delete Account</a>
+        </nav>
+      </footer>
+    </main>
+
+    <script type="module" src="/delete-account.js"></script>
+  </body>
+</html>

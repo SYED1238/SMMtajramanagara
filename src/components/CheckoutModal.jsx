@@ -29,6 +29,11 @@ export function CheckoutModal({
   hasDeliveryPin = false,
   roadDistanceKm = null,
   maxRadiusKm = 7,
+  distanceOriginType = 'kitchen',
+  distanceOriginName = 'SMM Taj Main Kitchen',
+  deliveryFee = 0,
+  baseDeliveryFee = 0,
+  extendedDistanceFee = 0,
   isOutOfZone = false,
   customerName = '',
   onChangeCustomerName,
@@ -39,7 +44,7 @@ export function CheckoutModal({
   paymentMethod = 'cod',
   onSelectPaymentMethod,
   cashfreeStatus = { configured: false, env: 'TEST' },
-  codEligibility = { blocked: false, reason: null },
+  codEligibility = { blocked: false, globalOff: false, customerBlocked: false, reason: null },
   displayTotal = 0,
   checkoutError = '',
   placingOrder = false,
@@ -80,7 +85,11 @@ export function CheckoutModal({
       } • ${shortSelectedAddr}`
     : 'Select a delivery address';
 
-  const isCodSelected = paymentMethod !== 'cashfree' && !codEligibility.blocked;
+  const isCodDisabledGlobally = Boolean(codEligibility?.globalOff);
+  const isCodDisabledByDistance = Boolean(codEligibility?.distanceBlocked);
+  const isCodBlocked = Boolean(codEligibility?.blocked || isCodDisabledGlobally || codEligibility?.customerBlocked || isCodDisabledByDistance);
+  const effectivePaymentMethod = isCodBlocked ? 'cashfree' : paymentMethod;
+  const isCodSelected = effectivePaymentMethod !== 'cashfree' && !isCodBlocked;
   const disableOrderBtn =
     placingOrder ||
     isCheckoutBlocked ||
@@ -291,8 +300,8 @@ export function CheckoutModal({
                   />
                   <span className="truncate">
                     {isOutOfZone
-                      ? `${roadDistanceKm} km away — outside ${maxRadiusKm} km delivery zone`
-                      : `${roadDistanceKm} km from kitchen • Ready for delivery`}
+                      ? `${roadDistanceKm} km away — outside ${distanceOriginType === 'corner' ? `${distanceOriginName}'s ` : ''}${maxRadiusKm} km delivery zone`
+                      : `${roadDistanceKm} km from ${distanceOriginType === 'corner' ? distanceOriginName : 'kitchen'} • ${extendedDistanceFee > 0 && deliveryFee > 0 ? `+₹${extendedDistanceFee} ext. dist fee` : 'Ready for delivery'}`}
                   </span>
                 </span>
                 {isOutOfZone && selectedAddress && onEditAddressModal && (
@@ -376,10 +385,20 @@ export function CheckoutModal({
               </div>
             </div>
 
-            {codEligibility.blocked && (
+            {isCodBlocked && (
               <div className="rounded-2xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-[11px] font-bold text-[#B91C1C]">
-                Cash on Delivery is unavailable for your account
-                {codEligibility.reason ? ` (${codEligibility.reason})` : ''}. Please pay online via UPI or Cards.
+                {isCodDisabledGlobally ? (
+                  cashfreeStatus.configured
+                    ? 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI or Cards to place your order.'
+                    : 'Cash on Delivery is currently turned off by the kitchen. Online UPI / Card payment is activating soon.'
+                ) : isCodDisabledByDistance ? (
+                  codEligibility?.distanceReason || codEligibility?.reason || 'Cash on Delivery is unavailable at this delivery distance. Please pay online via UPI or Cards.'
+                ) : (
+                  <>
+                    Cash on Delivery is unavailable for your account
+                    {codEligibility.reason ? ` (${codEligibility.reason})` : ''}. Please pay online via UPI or Cards.
+                  </>
+                )}
               </div>
             )}
 
@@ -388,9 +407,9 @@ export function CheckoutModal({
               <button
                 type="button"
                 onClick={() => onSelectPaymentMethod?.('cod')}
-                disabled={codEligibility.blocked}
+                disabled={isCodBlocked}
                 className={`w-full p-3 rounded-2xl border text-left transition flex items-center gap-3 ${
-                  codEligibility.blocked
+                  isCodBlocked
                     ? 'opacity-55 cursor-not-allowed bg-[var(--taj-bg)] border-dashed border-[var(--taj-border)]'
                     : isCodSelected
                     ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)] shadow-xs cursor-pointer'
@@ -418,12 +437,16 @@ export function CheckoutModal({
                     </span>
                     <span
                       className={`text-[9.5px] font-extrabold px-2 py-0.5 rounded-full ${
-                        codEligibility.blocked
+                        isCodBlocked
                           ? 'bg-[#FEE2E2] text-[#DC2626]'
                           : 'bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]'
                       }`}
                     >
-                      {codEligibility.blocked ? 'Disabled' : 'Pay at Doorstep'}
+                      {isCodDisabledGlobally
+                        ? 'Turned Off'
+                        : isCodDisabledByDistance
+                        ? (codEligibility?.maxDistanceKm ? `Online Only (>${codEligibility.maxDistanceKm} km)` : 'Online Only')
+                        : (isCodBlocked ? 'Disabled' : 'Pay at Doorstep')}
                     </span>
                   </div>
                   <p className="text-[10.5px] text-[var(--taj-ink-muted)] mt-0.5">
@@ -440,19 +463,19 @@ export function CheckoutModal({
                 className={`w-full p-3 rounded-2xl border text-left transition flex items-center gap-3 ${
                   !cashfreeStatus.configured
                     ? 'opacity-65 cursor-not-allowed bg-[var(--taj-bg)] border-dashed border-[var(--taj-border)]'
-                    : paymentMethod === 'cashfree'
+                    : effectivePaymentMethod === 'cashfree'
                     ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)] shadow-xs cursor-pointer'
                     : 'bg-[var(--taj-bg)] border-[var(--taj-border)] hover:border-[var(--taj-coral)] cursor-pointer'
                 }`}
               >
                 <span
                   className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                    paymentMethod === 'cashfree'
+                    effectivePaymentMethod === 'cashfree'
                       ? 'border-[var(--taj-pine)]'
                       : 'border-[var(--taj-ink-muted)]/50'
                   }`}
                 >
-                  {paymentMethod === 'cashfree' && (
+                  {effectivePaymentMethod === 'cashfree' && (
                     <span className="w-2 h-2 rounded-full bg-[var(--taj-pine)]" />
                   )}
                 </span>
@@ -502,9 +525,17 @@ export function CheckoutModal({
                 Payment Method:
               </span>
               <span className="font-extrabold text-[var(--taj-coral)] text-right">
-                {paymentMethod === 'cashfree'
+                {effectivePaymentMethod === 'cashfree'
                   ? 'Online Payment (UPI / Cards)'
                   : 'Cash on Delivery (COD)'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[var(--taj-ink-muted)] font-medium">
+                Delivery Fee{extendedDistanceFee > 0 && deliveryFee > 0 ? ` (Base ₹${baseDeliveryFee} + Ext ₹${extendedDistanceFee})` : ''}:
+              </span>
+              <span className="font-bold text-[var(--taj-ink)] tabular-nums">
+                {deliveryFee === 0 ? 'FREE' : `₹${deliveryFee}`}
               </span>
             </div>
             <div className="pt-2 mt-1 border-t border-dashed border-[var(--taj-coral)]/40 flex items-center justify-between">
@@ -549,7 +580,7 @@ export function CheckoutModal({
                     ? `Outside ${maxRadiusKm} km Delivery Zone`
                     : !hasDeliveryPin
                     ? 'Pin Delivery Address First'
-                    : paymentMethod === 'cashfree'
+                    : effectivePaymentMethod === 'cashfree'
                     ? `Place Order • Pay ₹${displayTotal.toFixed(0)} Online`
                     : `Place Order • ₹${displayTotal.toFixed(0)} (COD)`}
                 </span>

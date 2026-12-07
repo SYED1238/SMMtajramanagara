@@ -19,7 +19,11 @@ import {
   normalizeKitchenPrepRange,
   parseDishPrepTimeRange,
   resolveCornerPrepTimeRange,
-  computeBagPrepTimeRange
+  computeBagPrepTimeRange,
+  computeExtendedDistanceSurcharge,
+  normalizeKitchenDistanceRules,
+  resolveOrderDistanceAndRules,
+  applyCornerDistanceConfigsMap
 } from './api/_corners.js';
 
 export {
@@ -28,7 +32,10 @@ export {
   resolveEffectiveDishInStock,
   parseDishPrepTimeRange,
   resolveCornerPrepTimeRange,
-  computeBagPrepTimeRange
+  computeBagPrepTimeRange,
+  computeExtendedDistanceSurcharge,
+  normalizeKitchenDistanceRules,
+  resolveOrderDistanceAndRules
 };
 
 const STORAGE_KEYS = {
@@ -227,6 +234,10 @@ export const DEFAULT_SETTINGS = {
   restaurantLat: RESTAURANT_COORDINATES.lat,
   restaurantLng: RESTAURANT_COORDINATES.lng,
   deliveryRadiusKm: 7,
+  deliveryBaseRadiusKm: 3,
+  deliveryExtraPerKmFee: 0,
+  codDistanceLimitEnabled: false,
+  codMaxDistanceKm: 3,
   restaurantPhone: '+91 78297 42661',
   helpline: '+91 78297 42661',
   // Delivery Settings & Free Delivery Threshold
@@ -255,6 +266,8 @@ export const DEFAULT_SETTINGS = {
   kitchenAlarmMode: 'r2_custom',
   // Kitchen Dispatch Mode: true = 'accepted' orders directly advance to 'ready_for_pickup' and alarm riders; false = 2-step (accepted -> cooking -> ready_for_pickup)
   directDispatchOnPrep: false,
+  // Cash on Delivery (COD) Global Toggle: true = COD & Online enabled; false = Online UPI/Cards payment only
+  codEnabled: true,
   // Kitchen Preparing Time window (minutes added to rider transit for storefront & live tracker ETA)
   kitchenPrepMinMins: 15,
   kitchenPrepMaxMins: 20,
@@ -339,6 +352,86 @@ export function normalizeSortOrder(val) {
   const num = Number(val);
   if (!Number.isFinite(num) || num < 1) return null;
   return Math.floor(num);
+}
+
+/**
+ * Moves `movedId` inside `orderedIds` to 1-based position `targetPos1Based`,
+ * pushing intervening items one slot higher (when moving up) or lower (when moving down).
+ */
+export function moveIdInOrderedList(orderedIds, movedId, targetPos1Based) {
+  if (!Array.isArray(orderedIds)) return [];
+  const seen = new Set();
+  const cleanIds = [];
+  for (const raw of orderedIds) {
+    const id = String(raw || '').trim();
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      cleanIds.push(id);
+    }
+  }
+  const cleanMoved = String(movedId || '').trim();
+  if (!cleanMoved || cleanIds.length <= 1) return cleanIds;
+  const fromIdx = cleanIds.indexOf(cleanMoved);
+  if (fromIdx === -1) return cleanIds;
+  const parsedPos = Number(targetPos1Based);
+  const clampedPos = Number.isFinite(parsedPos)
+    ? Math.max(1, Math.min(cleanIds.length, Math.floor(parsedPos)))
+    : (fromIdx + 1);
+  const targetIdx = clampedPos - 1;
+  if (targetIdx === fromIdx) return cleanIds;
+  const next = cleanIds.slice();
+  const [item] = next.splice(fromIdx, 1);
+  next.splice(targetIdx, 0, item);
+  return next;
+}
+
+/**
+ * Slot-preserving permutation: places `reorderedSubsetIds` back into the exact
+ * indices they occupied within `fullList`, then assigns contiguous 1-based `sortOrder` (`1..N`).
+ * Preserves relative positions of all items outside the reordered subset (e.g., other categories).
+ */
+export function applySubsetSlotOrder(fullList, reorderedSubsetIds) {
+  if (!Array.isArray(fullList)) return [];
+  const cloned = fullList.map(item => (item && typeof item === 'object' ? { ...item } : item));
+  if (!Array.isArray(reorderedSubsetIds) || reorderedSubsetIds.length === 0) {
+    return cloned.map((item, idx) => (item && typeof item === 'object' ? { ...item, sortOrder: idx + 1 } : item));
+  }
+
+  const itemById = new Map();
+  for (const item of cloned) {
+    if (item && item.id !== undefined && item.id !== null) {
+      itemById.set(String(item.id), item);
+    }
+  }
+
+  const cleanSubsetIds = [];
+  const seenSubset = new Set();
+  for (const rawId of reorderedSubsetIds) {
+    const id = String(rawId || '').trim();
+    if (id && !seenSubset.has(id) && itemById.has(id)) {
+      seenSubset.add(id);
+      cleanSubsetIds.push(id);
+    }
+  }
+
+  if (cleanSubsetIds.length === 0) {
+    return cloned.map((item, idx) => (item && typeof item === 'object' ? { ...item, sortOrder: idx + 1 } : item));
+  }
+
+  const slotIndices = [];
+  for (let i = 0; i < cloned.length; i++) {
+    const id = cloned[i]?.id !== undefined && cloned[i]?.id !== null ? String(cloned[i].id) : '';
+    if (id && seenSubset.has(id)) {
+      slotIndices.push(i);
+    }
+  }
+
+  const nextList = cloned.slice();
+  for (let k = 0; k < slotIndices.length && k < cleanSubsetIds.length; k++) {
+    nextList[slotIndices[k]] = itemById.get(cleanSubsetIds[k]);
+  }
+
+  return nextList.map((item, idx) => (item && typeof item === 'object' ? { ...item, sortOrder: idx + 1 } : item));
 }
 
 export function isComboDish(dish) {
@@ -850,8 +943,11 @@ class QuickBiteDataService {
     this._lastSettingsSyncTime = 0;
     this._pendingSettingsResync = false;
     this._isSyncingOrders = null;
+    this._isSyncingOrderMode = null;
     this._lastOrdersSyncTime = 0;
     this._pendingOrdersResync = false;
+    this._pendingHistoryResync = false;
+    this._pendingHistoryResyncPromise = null;
     this._isSyncingCustomerOrders = null;
     this._lastCustomerOrdersSyncTime = 0;
     this._pendingCustomerOrdersResync = false;
@@ -1314,10 +1410,14 @@ class QuickBiteDataService {
     if (this._isFetchingPublicMenu) {
       return this._isFetchingPublicMenu;
     }
+    const useFresh = Boolean(this._forceFreshPublicMenuOnce);
+    this._forceFreshPublicMenuOnce = false;
     this._isFetchingPublicMenu = (async () => {
       try {
-        const res = await fetch('/api/admin-store?action=public_menu', {
+        const url = useFresh ? '/api/admin-store?action=public_menu&fresh=1' : '/api/admin-store?action=public_menu';
+        const res = await fetch(url, {
           method: 'GET',
+          ...(useFresh ? { cache: 'no-store' } : {}),
           headers: { 'Accept': 'application/json' }
         });
         if (!res || !res.ok) return null;
@@ -1613,18 +1713,36 @@ class QuickBiteDataService {
     }
     if (this._isSyncingOrders) {
       if (syncMode === 'history') {
-        this._pendingHistoryResync = true;
-        await this._isSyncingOrders;
-        if (this._pendingHistoryResync) {
-          this._pendingHistoryResync = false;
-          return this.syncOrdersFromSupabase(true, { mode: 'history' });
+        if (this._isSyncingOrderMode === 'history') {
+          return this._isSyncingOrders;
         }
-        return this.getOrders();
+        this._pendingHistoryResync = true;
+        if (!this._pendingHistoryResyncPromise) {
+          const inFlightSync = this._isSyncingOrders;
+          this._pendingHistoryResyncPromise = Promise.resolve(inFlightSync)
+            .catch(() => {})
+            .then(() => {
+              this._pendingHistoryResync = false;
+              if (this._isSyncingOrders === inFlightSync) {
+                this._isSyncingOrders = null;
+                this._isSyncingOrderMode = null;
+              }
+              if (this._isSyncingOrderMode === 'history' && this._isSyncingOrders) {
+                return this._isSyncingOrders;
+              }
+              return this.syncOrdersFromSupabase(true, { mode: 'history' });
+            })
+            .finally(() => {
+              this._pendingHistoryResyncPromise = null;
+            });
+        }
+        return this._pendingHistoryResyncPromise;
       }
       this._pendingOrdersResync = true;
       return this._isSyncingOrders;
     }
 
+    this._isSyncingOrderMode = syncMode;
     this._isSyncingOrders = (async () => {
       try {
         // Drain pending offline orders to Supabase first so remote query reflects them
@@ -1925,6 +2043,57 @@ class QuickBiteDataService {
                 if (codAge < 48 * 60 * 60 * 1000) return true;
               }
             }
+            // Never auto-prune older delivered/undelivered orders that still owe a rider payout or COD settlement
+            // when a 2-day live ('recent') poll omits orders older than 52h.
+            if (syncMode === 'recent' && ['delivered', 'undelivered'].includes(String(o.status || '').toLowerCase()) &&
+                (this.portalType === 'owner' || this.portalType === 'delivery' || this.portalType === 'admin')) {
+              const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+              const oName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
+              const activeRiderPin = this.portalType === 'delivery' ? String(this.getActiveRider()?.pin || '').trim() : '';
+              const isOwnedByActiveRider = !activeRiderPin || !oPin || oPin === activeRiderPin;
+              if (isOwnedByActiveRider && (oPin || oName)) {
+                const ridersList = this.getRiders() || [];
+                const riderObj = ridersList.find(r => {
+                  if (!r) return false;
+                  const rPin = String(r.pin || '').trim();
+                  const rName = String(r.name || '').trim().toLowerCase();
+                  if (oPin && rPin) return oPin === rPin;
+                  return !oPin && oName && rName && oName === rName;
+                });
+                const parseOrderTsSafe = (val) => {
+                  if (!val && val !== 0) return 0;
+                  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+                  const str = String(val).trim();
+                  if (!str) return 0;
+                  if (/^-?\d+(\.\d+)?$/.test(str)) {
+                    const n = Number(str);
+                    return Number.isFinite(n) ? n : 0;
+                  }
+                  const parsed = Date.parse(str);
+                  return Number.isNaN(parsed) ? (Number(str) || 0) : parsed;
+                };
+                const orderTs = parseOrderTsSafe(
+                  o.deliveredAt || o.delivered_at || o.undeliveredAt || o.undelivered_at ||
+                  o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at
+                );
+                if (orderTs > 0 && (Date.now() - orderTs) < 180 * 24 * 60 * 60 * 1000) {
+                  if (!riderObj) {
+                    if (ridersList.length === 0) return true;
+                  } else {
+                    const payTs = parseOrderTsSafe(riderObj.payoutPaidAt ?? riderObj.payout_paid_at);
+                    if (!payTs || orderTs > payTs) return true;
+                    if (String(o.status || '').toLowerCase() === 'delivered') {
+                      const isCodOrder = !o.isPaidOnline && !o.is_paid_online && !o.doorstepUpi && !o.doorstep_upi &&
+                        /cash|cod/i.test(String(o.paymentMethod || o.payment_method || 'cod'));
+                      if (isCodOrder && !o.cashSettled && !o.cash_settled) {
+                        const cashTs = parseOrderTsSafe(riderObj.cashSettledAt ?? riderObj.cash_settled_at ?? riderObj.cashTakenAt);
+                        if (!cashTs || orderTs > cashTs) return true;
+                      }
+                    }
+                  }
+                }
+              }
+            }
             // Safely preserve pending offline orders queued for cloud synchronization
             if (o.pendingRemoteSync) {
               const pendingAge = Date.now() - (Number(o.createdAt) || 0);
@@ -1965,11 +2134,15 @@ class QuickBiteDataService {
       } catch (e) {
         // Tables may not be created yet
       }
+      return this.getOrders();
     })().finally(() => {
       this._isSyncingOrders = null;
+      this._isSyncingOrderMode = null;
       if (this._pendingHistoryResync) {
-        this._pendingHistoryResync = false;
-        this.syncOrdersFromSupabase(true, { mode: 'history' });
+        if (!this._pendingHistoryResyncPromise) {
+          this._pendingHistoryResync = false;
+          this.syncOrdersFromSupabase(true, { mode: 'history' });
+        }
       } else if (this._pendingOrdersResync) {
         this._pendingOrdersResync = false;
         this.syncOrdersFromSupabase(true);
@@ -2004,12 +2177,24 @@ class QuickBiteDataService {
       const channel = supabase
         .channel(channelName)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'categories' }, () => {
+          if (Date.now() < (this._muteCategoriesRealtimeUntil || 0)) return;
           if (_categoriesDebounceTimer) clearTimeout(_categoriesDebounceTimer);
-          _categoriesDebounceTimer = setTimeout(() => this.syncCategoriesFromSupabase(true), 500);
+          _categoriesDebounceTimer = setTimeout(() => {
+            this._publicMenuBundleCache = null;
+            this._publicMenuBundleCachedAt = 0;
+            this._forceFreshPublicMenuOnce = true;
+            this.syncCategoriesFromSupabase(true);
+          }, 500);
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'dishes' }, () => {
+          if (Date.now() < (this._muteDishesRealtimeUntil || 0)) return;
           if (_dishesDebounceTimer) clearTimeout(_dishesDebounceTimer);
-          _dishesDebounceTimer = setTimeout(() => this.syncDishesFromSupabase(true), 500);
+          _dishesDebounceTimer = setTimeout(() => {
+            this._publicMenuBundleCache = null;
+            this._publicMenuBundleCachedAt = 0;
+            this._forceFreshPublicMenuOnce = true;
+            this.syncDishesFromSupabase(true);
+          }, 500);
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, (payload) => {
           if (payload && (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') && payload.new) {
@@ -2038,6 +2223,7 @@ class QuickBiteDataService {
               const merged = {
                 ...DEFAULT_SETTINGS,
                 ...raw,
+                codEnabled: raw?.codEnabled !== false,
                 restaurantPhone: phone,
                 helpline: phone
               };
@@ -3037,6 +3223,9 @@ class QuickBiteDataService {
             if (!isOpen && !hasActiveOrders && this.portalType !== 'owner') {
               if (this.portalType === 'admin') {
                 await this.syncSettingsFromSupabase().catch(() => {});
+              } else if (this.portalType === 'delivery' && (Date.now() - (this._lastClosedDeliverySettingsAt || 0) >= 300000)) {
+                this._lastClosedDeliverySettingsAt = Date.now();
+                await this.syncSettingsFromSupabase().catch(() => {});
               }
               return;
             }
@@ -3067,6 +3256,12 @@ class QuickBiteDataService {
                 await this.syncPendingRiderDutyStatus().catch(() => {});
               }
               await this.syncRidersFromSupabase().catch(() => {});
+              if (!this._hasLoadedFullOrderHistory && (
+                (this.portalType === 'owner' && this.needsRiderSettlementHistory(this.getRiders())) ||
+                (this.portalType === 'delivery' && this.needsRiderSettlementHistory(this.getActiveRider()))
+              )) {
+                await this.loadOrderHistory(true).catch(() => {});
+              }
             }
           }
         } else {
@@ -3911,9 +4106,10 @@ class QuickBiteDataService {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || `Failed to execute ${action}`);
     }
-    if (['save_dish', 'add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'delete_dish', 'save_category', 'add_category', 'update_category', 'delete_category', 'save_category_images', 'corner_toggle_stock', 'save_corner_item_cuts', 'delete_corner', 'reset_defaults', 'reset_business_data'].includes(action)) {
+    if (['save_dish', 'add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'delete_dish', 'reorder_dishes', 'save_category', 'add_category', 'update_category', 'delete_category', 'reorder_categories', 'save_category_images', 'corner_toggle_stock', 'save_corner_item_cuts', 'delete_corner', 'reset_defaults', 'reset_business_data'].includes(action)) {
       this._publicMenuBundleCache = null;
       this._publicMenuBundleCachedAt = 0;
+      this._forceFreshPublicMenuOnce = true;
     }
     return await res.json();
   }
@@ -4065,6 +4261,7 @@ class QuickBiteDataService {
             const merged = {
               ...DEFAULT_SETTINGS,
               ...raw,
+              codEnabled: raw?.codEnabled !== false,
               restaurantPhone: phone,
               helpline: phone
             };
@@ -4602,6 +4799,52 @@ class QuickBiteDataService {
     return list[idx];
   }
 
+  async reorderCategories(orderedCategoryIds) {
+    const prevCategories = this.getCategories().map(c => ({ ...c }));
+    const nextList = applySubsetSlotOrder(prevCategories, orderedCategoryIds);
+    const prevOrderById = new Map(prevCategories.map(c => [String(c.id), normalizeSortOrder(c.sortOrder ?? c.sort_order)]));
+    const changedItems = nextList
+      .filter(c => c && c.id && prevOrderById.get(String(c.id)) !== c.sortOrder)
+      .map(c => ({ id: c.id, sort_order: c.sortOrder }));
+
+    if (changedItems.length === 0) {
+      return prevCategories;
+    }
+
+    this._muteCategoriesRealtimeUntil = Date.now() + 3000;
+    this.saveCategories(nextList);
+
+    try {
+      if (this.isStaffAuthorized() && typeof window !== 'undefined') {
+        await this._adminStoreAction('reorder_categories', { items: changedItems });
+      } else if (supabase) {
+        for (const item of changedItems) {
+          const { error } = await supabase.from('categories').update({ sort_order: item.sort_order }).eq('id', item.id);
+          if (error) console.warn('[DataService] Direct supabase reorderCategories error:', error.message);
+        }
+      }
+      this._lastCategoriesSyncTime = Date.now();
+    } catch (err) {
+      console.warn('[DataService] reorderCategories server error:', err?.message || err);
+      if (this.isStaffAuthorized()) {
+        this.saveCategories(prevCategories);
+        throw err;
+      }
+    } finally {
+      this._muteCategoriesRealtimeUntil = Date.now() + 1200;
+    }
+    return nextList;
+  }
+
+  async placeCategoryAtPosition(categoryId, targetPos, baseOrderedIds = null) {
+    const currentList = this.getCategories();
+    const ids = (Array.isArray(baseOrderedIds) && baseOrderedIds.length > 0)
+      ? baseOrderedIds
+      : currentList.map(c => c.id);
+    const nextIds = moveIdInOrderedList(ids, categoryId, targetPos);
+    return this.reorderCategories(nextIds);
+  }
+
   deleteCategory(id) {
     const list = this.getCategories();
     const cat = list.find(c => c.id === id || c.slug === id);
@@ -5117,6 +5360,52 @@ class QuickBiteDataService {
     return null;
   }
 
+  async reorderDishes(reorderedSubsetIds) {
+    const prevDishes = this.getDishes().map(d => ({ ...d }));
+    const nextList = applySubsetSlotOrder(prevDishes, reorderedSubsetIds);
+    const prevOrderById = new Map(prevDishes.map(d => [String(d.id), normalizeSortOrder(d.sortOrder ?? d.sort_order)]));
+    const changedItems = nextList
+      .filter(d => d && d.id && prevOrderById.get(String(d.id)) !== d.sortOrder)
+      .map(d => ({ id: d.id, sort_order: d.sortOrder }));
+
+    if (changedItems.length === 0) {
+      return prevDishes;
+    }
+
+    this._muteDishesRealtimeUntil = Date.now() + 3000;
+    this.saveDishes(nextList);
+
+    try {
+      if (this.isStaffAuthorized() && typeof window !== 'undefined') {
+        await this._adminStoreAction('reorder_dishes', { items: changedItems });
+      } else if (supabase) {
+        for (const item of changedItems) {
+          const { error } = await supabase.from('dishes').update({ sort_order: item.sort_order }).eq('id', item.id);
+          if (error) console.warn('[DataService] Direct supabase reorderDishes error:', error.message);
+        }
+      }
+      this._lastDishesSyncTime = Date.now();
+    } catch (err) {
+      console.warn('[DataService] reorderDishes server error:', err?.message || err);
+      if (this.isStaffAuthorized()) {
+        this.saveDishes(prevDishes);
+        throw err;
+      }
+    } finally {
+      this._muteDishesRealtimeUntil = Date.now() + 1200;
+    }
+    return nextList;
+  }
+
+  async placeDishAtPosition(dishId, targetPos, scopeIds = null) {
+    const currentDishes = this.getDishes();
+    const ids = (Array.isArray(scopeIds) && scopeIds.length > 0)
+      ? scopeIds
+      : currentDishes.map(d => d.id);
+    const nextIds = moveIdInOrderedList(ids, dishId, targetPos);
+    return this.reorderDishes(nextIds);
+  }
+
   toggleDishStock(id, stockMode = null) {
     const list = this.getDishes();
     const dish = list.find(d => d.id === id);
@@ -5496,6 +5785,34 @@ class QuickBiteDataService {
       };
     }
 
+    // 1b. Global COD Toggle Guard: block customer COD order creation if kitchen turned COD off
+    const payMethodLower = String(orderData.paymentMethod || orderData.payment_method || '').toLowerCase();
+    const isOrderPaidOnline = Boolean(
+      orderData.isPaidOnline ||
+      orderData.is_paid_online ||
+      payMethodLower === 'online' ||
+      payMethodLower === 'cashfree'
+    );
+    if (
+      settings.codEnabled === false &&
+      !isOrderPaidOnline &&
+      !orderData.isDemo &&
+      !orderData.bypassCodCheck &&
+      this.portalType === 'customer' &&
+      !this.isStaffAuthorized()
+    ) {
+      const msg = 'Cash on Delivery is currently turned off by the kitchen. Please pay online via UPI/Cards to place your order.';
+      return {
+        success: false,
+        reason: 'cod_disabled_global',
+        code: 'COD_DISABLED_GLOBAL',
+        codBlocked: true,
+        codDisabledGlobal: true,
+        error: new Error(msg),
+        message: msg
+      };
+    }
+
     // 2. Dish Stock Integrity Check: reject if any item is marked out of stock
     const dishes = this.getDishes();
     const rawItems = Array.isArray(orderData.items) ? orderData.items : [];
@@ -5513,7 +5830,13 @@ class QuickBiteDataService {
       }
     }
 
-    // 3. Geofence Delivery Availability Check: reject if order has coordinates and is outside delivery zone
+    // 3. Geofence Delivery Availability Check & Distance-based COD Check
+    const isCodOrder = !isOrderPaidOnline &&
+      !orderData.isDemo &&
+      !orderData.bypassCodCheck &&
+      this.portalType === 'customer' &&
+      !this.isStaffAuthorized();
+
     if (orderData && (orderData.lat !== undefined || orderData.lng !== undefined) && !orderData.isDemo && !orderData.bypassGeofenceCheck) {
       const latNum = Number(orderData.lat);
       const lngNum = Number(orderData.lng);
@@ -5526,7 +5849,7 @@ class QuickBiteDataService {
           message: msg
         };
       }
-      const availability = this.checkDeliveryAvailability(latNum, lngNum);
+      const availability = this.checkDeliveryAvailability(latNum, lngNum, rawItems);
       if (availability && !availability.deliverable) {
         const msg = `Address is outside our delivery area (${availability.distanceKm} km exceeds our ${availability.maxRadiusKm} km limit).`;
         return {
@@ -5534,6 +5857,23 @@ class QuickBiteDataService {
           reason: 'out_of_zone',
           distance: availability.distanceKm,
           maxRadiusKm: availability.maxRadiusKm,
+          error: new Error(msg),
+          message: msg
+        };
+      }
+      if (isCodOrder && availability && availability.codDisabledByDistance) {
+        const originText = availability.distanceOriginType === 'corner'
+          ? ` of ${availability.distanceOriginName}`
+          : '';
+        const msg = `Cash on Delivery is available only within ${availability.codMaxDistanceKm} km${originText}. Your location is ${availability.distanceKm} km away — please pay online via UPI/Cards.`;
+        return {
+          success: false,
+          reason: 'cod_disabled_distance',
+          code: 'COD_DISABLED_DISTANCE',
+          codBlocked: true,
+          codDisabledByDistance: true,
+          codMaxDistanceKm: availability.codMaxDistanceKm,
+          distance: availability.distanceKm,
           error: new Error(msg),
           message: msg
         };
@@ -5634,7 +5974,8 @@ class QuickBiteDataService {
       },
       activePromo: appliedCode,
       roadDistFromAnchor: roadDist,
-      customerCoords
+      customerCoords,
+      anchorCoords: RESTAURANT_COORDINATES
     });
 
     const discount = cornerEval.discount;
@@ -5814,7 +6155,8 @@ class QuickBiteDataService {
           success: false,
           error,
           code: actionErr?.data?.code || actionRes?.code || null,
-          codBlocked: Boolean(actionErr?.data?.codBlocked || actionRes?.codBlocked)
+          codBlocked: Boolean(actionErr?.data?.codBlocked || actionRes?.codBlocked),
+          codDisabledGlobal: Boolean(actionErr?.data?.codDisabledGlobal || actionRes?.codDisabledGlobal)
         };
       }
     } catch (err) {
@@ -5848,7 +6190,8 @@ class QuickBiteDataService {
         success: false,
         error: err,
         code: err?.data?.code || null,
-        codBlocked: Boolean(err?.data?.codBlocked)
+        codBlocked: Boolean(err?.data?.codBlocked),
+        codDisabledGlobal: Boolean(err?.data?.codDisabledGlobal)
       };
     }
 
@@ -6233,36 +6576,55 @@ class QuickBiteDataService {
     const prevStepIndex = order.stepIndex;
     const prevStatusLabel = order.statusLabel;
     const prevEta = order.eta;
-    order.status = newStatus;
+    const isMixedOrder = String(order.orderScope || order.order_scope || '').toLowerCase() === 'mixed';
+    const cornerMap = (order.cornerStatuses && typeof order.cornerStatuses === 'object')
+      ? order.cornerStatuses
+      : ((order.corner_statuses && typeof order.corner_statuses === 'object') ? order.corner_statuses : null);
+    const outsideCornerEntries = cornerMap ? Object.entries(cornerMap).filter(([cid]) => cid && cid !== 'main') : [];
+    const allOutsideCornersReady = outsideCornerEntries.length > 0 && outsideCornerEntries.every(([, st]) => {
+      const s = typeof st === 'string' ? st : st?.status;
+      return s === 'ready';
+    });
+    const deferMixedReadyLocally = isMixedOrder && newStatus === 'ready_for_pickup' && !allOutsideCornersReady;
+    const requestedStatus = newStatus;
+    let requestedStepIndex = order.stepIndex;
+    let requestedStatusLabel = order.statusLabel;
+    let requestedEta = order.eta;
+
     order._optimisticTimestamp = Date.now();
     if (newStatus === 'accepted') {
-      order.stepIndex = 0;
-      order.statusLabel = 'Accepted';
-      order.eta = '25 - 35 Minutes';
+      requestedStepIndex = 0;
+      requestedStatusLabel = 'Accepted';
+      requestedEta = '25 - 35 Minutes';
     } else if (newStatus === 'cooking') {
-      order.stepIndex = 1;
-      order.statusLabel = 'Preparing';
-      order.eta = '15 - 20 Minutes';
+      requestedStepIndex = 1;
+      requestedStatusLabel = 'Preparing';
+      requestedEta = '15 - 20 Minutes';
     } else if (newStatus === 'ready_for_pickup') {
-      order.stepIndex = 2;
-      order.statusLabel = 'Ready to Dispatch';
-      order.eta = '10 - 15 Minutes';
+      requestedStepIndex = 2;
+      requestedStatusLabel = 'Ready to Dispatch';
+      requestedEta = '10 - 15 Minutes';
     } else if (newStatus === 'on_the_way') {
-      order.stepIndex = 3;
-      order.statusLabel = 'Dispatched for Delivery';
-      order.eta = '5 - 10 Minutes';
+      requestedStepIndex = 3;
+      requestedStatusLabel = 'Dispatched for Delivery';
+      requestedEta = '5 - 10 Minutes';
     } else if (newStatus === 'delivered') {
-      order.stepIndex = 4;
-      order.statusLabel = 'Delivered';
-      order.eta = 'Delivered 🎉';
+      requestedStepIndex = 4;
+      requestedStatusLabel = 'Delivered';
+      requestedEta = 'Delivered 🎉';
       order.deliveredAt = order.deliveredAt || Date.now();
-      if (order.cancellationReason && order.cancellationReason.startsWith('[DOORSTEP_WAIT]')) {
+      if (
+        (order.cancellationReason && String(order.cancellationReason).includes('[DOORSTEP_WAIT]')) ||
+        (order.cancellation_reason && String(order.cancellation_reason).includes('[DOORSTEP_WAIT]'))
+      ) {
         order.cancellationReason = null;
+        order.cancellation_reason = null;
+        order.undeliveredReason = null;
       }
     } else if (newStatus === 'undelivered') {
-      order.stepIndex = 4;
-      order.statusLabel = 'Undelivered (Returned to Kitchen)';
-      order.eta = 'Returned to Kitchen';
+      requestedStepIndex = 4;
+      requestedStatusLabel = 'Undelivered (Returned to Kitchen)';
+      requestedEta = 'Returned to Kitchen';
       order.undeliveredAt = order.undeliveredAt || Date.now();
       order.returnToKitchen = true;
       order.cashCollected = 0;
@@ -6273,40 +6635,62 @@ class QuickBiteDataService {
       }
     }
 
+    if (deferMixedReadyLocally) {
+      order.status = 'cooking';
+      order.stepIndex = 1;
+      order.statusLabel = 'SMM Taj Packed • Waiting for Corner';
+      order.eta = order.eta || '10 - 15 Minutes';
+      if (cornerMap) {
+        const nextCorners = { ...cornerMap };
+        nextCorners.main = typeof nextCorners.main === 'object'
+          ? { ...nextCorners.main, status: 'ready', readyAt: Date.now() }
+          : 'ready';
+        order.cornerStatuses = nextCorners;
+        order.corner_statuses = nextCorners;
+      }
+    } else {
+      order.status = requestedStatus;
+      order.stepIndex = requestedStepIndex;
+      order.statusLabel = requestedStatusLabel;
+      order.eta = requestedEta;
+    }
+
     if (extraData && typeof extraData === 'object') {
       Object.assign(order, extraData);
     }
 
-    this.saveOrders(list, { action: 'status_updated', orderId, order, prevStatus, source, timestamp: Date.now() });
+    this.saveOrders(list, { action: deferMixedReadyLocally ? 'mixed_main_ready_pending' : 'status_updated', orderId, order, prevStatus, source, timestamp: Date.now() });
 
-    try {
-      localStorage.setItem('quickbite_order_status_sync', JSON.stringify({
-        orderId: order.id,
-        status: order.status,
-        prevStatus: prevStatus,
-        statusLabel: order.statusLabel,
-        stepIndex: order.stepIndex,
-        eta: order.eta,
-        order: order,
-        source: source,
-        timestamp: Date.now()
-      }));
-    } catch {}
+    if (!deferMixedReadyLocally) {
+      try {
+        localStorage.setItem('quickbite_order_status_sync', JSON.stringify({
+          orderId: order.id,
+          status: order.status,
+          prevStatus: prevStatus,
+          statusLabel: order.statusLabel,
+          stepIndex: order.stepIndex,
+          eta: order.eta,
+          order: order,
+          source: source,
+          timestamp: Date.now()
+        }));
+      } catch {}
 
-    // Broadcast across all connected devices via Supabase Realtime channel
-    try {
-      this._ensureBroadcastSubscribedAndSend('order_status_updated', {
-        orderId: order.id,
-        status: order.status,
-        prevStatus: prevStatus,
-        statusLabel: order.statusLabel,
-        stepIndex: order.stepIndex,
-        eta: order.eta,
-        order: order,
-        source: source,
-        timestamp: Date.now()
-      }).catch(() => {});
-    } catch {}
+      // Broadcast across all connected devices via Supabase Realtime channel
+      try {
+        this._ensureBroadcastSubscribedAndSend('order_status_updated', {
+          orderId: order.id,
+          status: order.status,
+          prevStatus: prevStatus,
+          statusLabel: order.statusLabel,
+          stepIndex: order.stepIndex,
+          eta: order.eta,
+          order: order,
+          source: source,
+          timestamp: Date.now()
+        }).catch(() => {});
+      } catch {}
+    }
 
     // Resilient Supabase database update
     try {
@@ -6360,21 +6744,102 @@ class QuickBiteDataService {
           const cleanId = String(targetId).replace(/^#/, '');
           const trackingToken = order.trackingToken || tokens[targetId] || tokens[cleanId] || tokens[`#${cleanId}`];
 
-          await this._orderAction('update_status', {
+          const safeCancellationReason = requestedStatus === 'delivered'
+            ? ((order.cancellationReason && !String(order.cancellationReason).includes('[DOORSTEP_WAIT]')) ? order.cancellationReason : null)
+            : (order.cancellationReason || order.undeliveredReason);
+
+          const actionRes = await this._orderAction('update_status', {
             orderId: targetId,
-            status: order.status,
-            stepIndex: order.stepIndex,
-            statusLabel: order.statusLabel,
-            eta: order.eta,
+            status: requestedStatus,
+            stepIndex: requestedStepIndex,
+            statusLabel: requestedStatusLabel,
+            eta: requestedEta,
             deliveredAt: order.deliveredAt || order.undeliveredAt,
-            cancellationReason: order.cancellationReason || order.undeliveredReason,
+            cancellationReason: safeCancellationReason,
             paymentStatus: order.paymentStatus,
             cashCollected: extraData?.cashCollected ?? order.cashCollected,
-              isPaidOnline: order.isPaidOnline,
-              doorstepUpi: order.doorstepUpi,
-              safeDrop: extraData?.safeDrop ?? order.safeDrop,
-              safeDropNote: extraData?.safeDropNote ?? order.safeDropNote
-            });
+            isPaidOnline: order.isPaidOnline,
+            doorstepUpi: order.doorstepUpi,
+            safeDrop: extraData?.safeDrop ?? order.safeDrop,
+            safeDropNote: extraData?.safeDropNote ?? order.safeDropNote
+          });
+
+          const srvOrder = actionRes && actionRes.order && typeof actionRes.order === 'object' ? actionRes.order : null;
+          if (srvOrder) {
+            const prevLocalStatus = order.status;
+            const prevLocalLabel = order.statusLabel;
+            if (srvOrder.status) order.status = srvOrder.status;
+            if (typeof srvOrder.step_index === 'number') order.stepIndex = srvOrder.step_index;
+            if (srvOrder.status_label) {
+              order.statusLabel = srvOrder.status_label;
+              order.status_label = srvOrder.status_label;
+            }
+            if (srvOrder.eta !== undefined) order.eta = srvOrder.eta;
+            if (srvOrder.corner_statuses || srvOrder.cornerStatuses) {
+              order.cornerStatuses = srvOrder.corner_statuses || srvOrder.cornerStatuses;
+              order.corner_statuses = order.cornerStatuses;
+            }
+            if (srvOrder.address_details && typeof srvOrder.address_details === 'object') {
+              order.addressDetails = srvOrder.address_details;
+              order.address_details = srvOrder.address_details;
+            }
+            if (srvOrder.delivered_at !== undefined) {
+              order.deliveredAt = srvOrder.delivered_at;
+              order.delivered_at = srvOrder.delivered_at;
+            }
+            if (srvOrder.cancellation_reason !== undefined) {
+              order.cancellationReason = srvOrder.cancellation_reason;
+              order.cancellation_reason = srvOrder.cancellation_reason;
+            }
+            if (srvOrder.cash_collected !== undefined) {
+              order.cashCollected = srvOrder.cash_collected;
+              order.cash_collected = srvOrder.cash_collected;
+            }
+            if (srvOrder.payment_status !== undefined) {
+              order.paymentStatus = srvOrder.payment_status;
+              order.payment_status = srvOrder.payment_status;
+            }
+            if (typeof srvOrder.is_paid_online === 'boolean') {
+              order.isPaidOnline = srvOrder.is_paid_online;
+              order.is_paid_online = srvOrder.is_paid_online;
+            }
+            if (typeof srvOrder.doorstep_upi === 'boolean') {
+              order.doorstepUpi = srvOrder.doorstep_upi;
+              order.doorstep_upi = srvOrder.doorstep_upi;
+            }
+            delete order.pendingStatusSync;
+            this.saveOrders(list, { action: 'status_updated', orderId: order.id, order, prevStatus, source, timestamp: Date.now() });
+
+            if (deferMixedReadyLocally || order.status !== prevLocalStatus || order.statusLabel !== prevLocalLabel) {
+              try {
+                localStorage.setItem('quickbite_order_status_sync', JSON.stringify({
+                  orderId: order.id,
+                  status: order.status,
+                  prevStatus: prevStatus,
+                  statusLabel: order.statusLabel,
+                  stepIndex: order.stepIndex,
+                  eta: order.eta,
+                  order: order,
+                  source: source,
+                  timestamp: Date.now()
+                }));
+              } catch {}
+              try {
+                this._ensureBroadcastSubscribedAndSend('order_status_updated', {
+                  orderId: order.id,
+                  status: order.status,
+                  prevStatus: prevStatus,
+                  statusLabel: order.statusLabel,
+                  stepIndex: order.stepIndex,
+                  eta: order.eta,
+                  order: order,
+                  source: source,
+                  timestamp: Date.now()
+                }).catch(() => {});
+              } catch {}
+            }
+          }
+          return srvOrder || order;
         } catch (actionErr) {
           console.warn('[DataService] updateOrderStatus server sync error:', actionErr?.message || actionErr);
           const httpStatus = Number(actionErr?.status || actionErr?.data?.status);
@@ -6622,9 +7087,16 @@ class QuickBiteDataService {
       // Minimum order value setting (0 = no minimum order limit)
       parsed.minOrderValue = Math.max(0, Number(parsed.minOrderValue !== undefined ? parsed.minOrderValue : (parsed.minOrder ?? 0)));
       parsed.minOrder = parsed.minOrderValue;
+      parsed.codEnabled = parsed.codEnabled !== false;
       const normalizedPrep = getKitchenPrepTimeRange(parsed);
       parsed.kitchenPrepMinMins = normalizedPrep.minMins;
       parsed.kitchenPrepMaxMins = normalizedPrep.maxMins;
+      const distRules = normalizeKitchenDistanceRules(parsed);
+      parsed.deliveryRadiusKm = distRules.maxRadiusKm;
+      parsed.deliveryBaseRadiusKm = distRules.baseRadiusKm;
+      parsed.deliveryExtraPerKmFee = distRules.extraPerKmFee;
+      parsed.codDistanceLimitEnabled = distRules.codDistanceLimitEnabled;
+      parsed.codMaxDistanceKm = distRules.codMaxDistanceKm;
 
       // Auto-expire rush pause if timer elapsed
       if (parsed.isRushPaused && parsed.pauseUntil && Date.now() >= parsed.pauseUntil) {
@@ -6652,15 +7124,22 @@ class QuickBiteDataService {
     }
     const phone = mergedInput.restaurantPhone || mergedInput.helpline || DEFAULT_SETTINGS.restaurantPhone;
     const normalizedPrep = getKitchenPrepTimeRange(mergedInput);
+    const distRules = normalizeKitchenDistanceRules(mergedInput);
     // Preserve fixed backend coordinates
     const toSave = {
       ...mergedInput,
+      codEnabled: mergedInput.codEnabled !== false,
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
       restaurantPhone: phone,
       helpline: phone,
       kitchenPrepMinMins: normalizedPrep.minMins,
-      kitchenPrepMaxMins: normalizedPrep.maxMins
+      kitchenPrepMaxMins: normalizedPrep.maxMins,
+      deliveryRadiusKm: distRules.maxRadiusKm,
+      deliveryBaseRadiusKm: distRules.baseRadiusKm,
+      deliveryExtraPerKmFee: distRules.extraPerKmFee,
+      codDistanceLimitEnabled: distRules.codDistanceLimitEnabled,
+      codMaxDistanceKm: distRules.codMaxDistanceKm
     };
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toSave));
     if (typeof this.refreshDishesEffectiveStock === 'function') {
@@ -6759,13 +7238,38 @@ class QuickBiteDataService {
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
-  setDeliveryRadius(km) {
+  setDeliveryRadius(kmOrConfig) {
     const current = this.getSettings();
+    const isObj = kmOrConfig && typeof kmOrConfig === 'object';
+    const rawMax = isObj
+      ? (kmOrConfig.maxRadiusKm ?? kmOrConfig.deliveryRadiusKm ?? kmOrConfig.radiusKm ?? current.deliveryRadiusKm)
+      : kmOrConfig;
+    const maxKm = Math.max(1, Math.min(100, Number(rawMax) || 7));
+    const rawBase = isObj
+      ? (kmOrConfig.baseRadiusKm ?? kmOrConfig.deliveryBaseRadiusKm ?? kmOrConfig.baseKm ?? current.deliveryBaseRadiusKm)
+      : Math.min(Number(current.deliveryBaseRadiusKm ?? maxKm), maxKm);
+    const baseKm = Math.max(1, Math.min(maxKm, Number(rawBase) || Math.min(3, maxKm)));
+    const rawExtra = isObj
+      ? (kmOrConfig.extraPerKmFee ?? kmOrConfig.deliveryExtraPerKmFee ?? current.deliveryExtraPerKmFee)
+      : current.deliveryExtraPerKmFee;
+    const extraPerKmFee = Math.max(0, Math.min(500, Math.round((Number(rawExtra) || 0) * 100) / 100));
+    const codLimitEnabled = isObj && kmOrConfig.codDistanceLimitEnabled !== undefined
+      ? Boolean(kmOrConfig.codDistanceLimitEnabled)
+      : Boolean(current.codDistanceLimitEnabled);
+    const rawCodMax = isObj && kmOrConfig.codMaxDistanceKm !== undefined
+      ? kmOrConfig.codMaxDistanceKm
+      : (current.codMaxDistanceKm ?? 3);
+    const codMaxKm = Math.max(1, Math.min(100, Number(rawCodMax) || 3));
+
     const updated = {
       ...current,
       restaurantLat: RESTAURANT_COORDINATES.lat,
       restaurantLng: RESTAURANT_COORDINATES.lng,
-      deliveryRadiusKm: Math.max(1, Math.min(100, Number(km) || 7))
+      deliveryRadiusKm: maxKm,
+      deliveryBaseRadiusKm: baseKm,
+      deliveryExtraPerKmFee: extraPerKmFee,
+      codDistanceLimitEnabled: codLimitEnabled,
+      codMaxDistanceKm: codMaxKm
     };
     const syncPromise = this.saveSettings(updated);
     return this._wrapWithSettingsPromise(updated, syncPromise);
@@ -6937,8 +7441,9 @@ class QuickBiteDataService {
   }
 
   // Check if a customer location is within current admin-adjusted KM radius (fails closed on unpinned/invalid coordinates)
-  checkDeliveryAvailability(userLat, userLng) {
-    const radius = Number(this.getSettings().deliveryRadiusKm || 7);
+  checkDeliveryAvailability(userLat, userLng, items = null) {
+    const settings = this.getSettings();
+    const radius = Number(settings.deliveryRadiusKm || 7);
     const numLat = Number(userLat);
     const numLng = Number(userLng);
     if (!Number.isFinite(numLat) || !Number.isFinite(numLng) || (numLat === 0 && numLng === 0)) {
@@ -6958,12 +7463,51 @@ class QuickBiteDataService {
         reason: 'unpinned'
       };
     }
-    const distance = Math.round(straight * 1.55 * 10) / 10;
+    const cornersMap = typeof this.getCornersMap === 'function' ? this.getCornersMap() : new Map();
+    const dishes = typeof this.getDishes === 'function' ? this.getDishes() : [];
+    const enrichedItems = Array.isArray(items) && items.length > 0
+      ? items.map(it => {
+          if (!it || typeof it !== 'object') return it;
+          const dish = dishes.find(d => d && (d.id === it.id || d.name === it.name));
+          const rawCid = it.cornerId ?? it.corner_id ?? dish?.cornerId ?? dish?.corner_id ?? null;
+          const cleanCid = rawCid && String(rawCid).trim() ? String(rawCid).trim().toLowerCase() : null;
+          const corner = cleanCid ? cornersMap.get(cleanCid) : null;
+          const cType = it.cornerType ?? it.corner_type ?? (corner ? corner.cornerType : (cleanCid ? 'outside' : null));
+          return {
+            ...it,
+            ...(cleanCid ? { cornerId: cleanCid } : {}),
+            ...(cType ? { cornerType: cType } : {})
+          };
+        })
+      : [];
+
+    const distEval = resolveOrderDistanceAndRules({
+      items: enrichedItems,
+      cornersMap,
+      storeSettings: settings,
+      customerCoords: { lat: numLat, lng: numLng },
+      anchorCoords: RESTAURANT_COORDINATES
+    });
+    const extendedDistanceFee = computeExtendedDistanceSurcharge(
+      distEval.distanceKm,
+      distEval.baseRadiusKm,
+      distEval.extraPerKmFee
+    );
     return {
-      deliverable: distance <= radius,
-      distanceKm: distance,
-      maxRadiusKm: radius,
-      reason: distance <= radius ? 'in_zone' : 'out_of_zone'
+      deliverable: distEval.deliverable,
+      distanceKm: distEval.distanceKm,
+      maxRadiusKm: distEval.maxRadiusKm,
+      baseRadiusKm: distEval.baseRadiusKm,
+      extraPerKmFee: distEval.extraPerKmFee,
+      extendedDistanceFee,
+      codDistanceLimitEnabled: distEval.codDistanceLimitEnabled,
+      codMaxDistanceKm: distEval.codMaxDistanceKm,
+      codDisabledByDistance: distEval.codDisabledByDistance,
+      distanceOriginType: distEval.distanceOriginType,
+      distanceOriginName: distEval.distanceOriginName,
+      failingCornerName: distEval.failingCornerName,
+      orderScope: distEval.orderScope,
+      reason: distEval.deliverable ? 'in_zone' : 'out_of_zone'
     };
   }
 
@@ -7008,6 +7552,25 @@ class QuickBiteDataService {
     const updated = {
       ...current,
       directDispatchOnPrep: Boolean(enabled)
+    };
+    try {
+      const syncPromise = this.saveSettings(updated);
+      return this._wrapWithSettingsPromise ? this._wrapWithSettingsPromise(updated, syncPromise) : updated;
+    } catch {
+      return updated;
+    }
+  }
+
+  isCodEnabled(settingsOverride = null) {
+    const s = settingsOverride || this.getSettings();
+    return Boolean(s?.codEnabled !== false);
+  }
+
+  setCodEnabled(enabled) {
+    const current = this.getSettings();
+    const updated = {
+      ...current,
+      codEnabled: Boolean(enabled)
     };
     try {
       const syncPromise = this.saveSettings(updated);
@@ -7202,6 +7765,21 @@ class QuickBiteDataService {
       }),
       ...(delivData.deliveryRadiusKm !== undefined && {
         deliveryRadiusKm: Math.max(1, Math.min(100, Number(delivData.deliveryRadiusKm)))
+      }),
+      ...(delivData.deliveryBaseRadiusKm !== undefined && {
+        deliveryBaseRadiusKm: Math.max(1, Math.min(
+          delivData.deliveryRadiusKm !== undefined ? Number(delivData.deliveryRadiusKm) : (current.deliveryRadiusKm || 7),
+          Number(delivData.deliveryBaseRadiusKm) || 1
+        ))
+      }),
+      ...(delivData.deliveryExtraPerKmFee !== undefined && {
+        deliveryExtraPerKmFee: Math.max(0, Math.min(500, Math.round((Number(delivData.deliveryExtraPerKmFee) || 0) * 100) / 100))
+      }),
+      ...(delivData.codDistanceLimitEnabled !== undefined && {
+        codDistanceLimitEnabled: Boolean(delivData.codDistanceLimitEnabled)
+      }),
+      ...(delivData.codMaxDistanceKm !== undefined && {
+        codMaxDistanceKm: Math.max(1, Math.min(100, Number(delivData.codMaxDistanceKm) || 3))
       }),
       ...(delivData.maxActiveOrdersPerCustomer !== undefined && {
         maxActiveOrdersPerCustomer: Math.max(1, Math.min(10, Number(delivData.maxActiveOrdersPerCustomer)))
@@ -7461,12 +8039,31 @@ class QuickBiteDataService {
       if (safeUserId) filters.push(`user_id.eq.${safeUserId}`);
       if (safeEmail) filters.push(`user_email.eq.${safeEmail}`);
 
+      const applyDefaultRow = () => {
+        supabase
+          .from('user_addresses')
+          .update({ is_default: true })
+          .eq('id', addressId)
+          .then(({ error }) => {
+            if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+              console.warn('Supabase address set default:', error.message);
+            }
+          }, () => {});
+      };
+
       if (filters.length > 0) {
-        supabase.from('user_addresses').update({ is_default: false }).or(filters.join(',')).then(() => {
-          supabase.from('user_addresses').update({ is_default: true }).eq('id', addressId);
-        });
+        supabase
+          .from('user_addresses')
+          .update({ is_default: false })
+          .or(filters.join(','))
+          .then(({ error }) => {
+            if (error && !error.message?.includes('schema cache') && !error.message?.includes('does not exist')) {
+              console.warn('Supabase address clear default:', error.message);
+            }
+            applyDefaultRow();
+          }, () => applyDefaultRow());
       } else {
-        supabase.from('user_addresses').update({ is_default: true }).eq('id', addressId);
+        applyDefaultRow();
       }
     } catch {}
 
@@ -8768,31 +9365,56 @@ class QuickBiteDataService {
     return { success: true, order, rider, serverPromise };
   }
 
+  _parseSettlementTs(val) {
+    if (!val && val !== 0) return 0;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    const str = String(val).trim();
+    if (!str) return 0;
+    if (/^-?\d+(\.\d+)?$/.test(str)) {
+      const n = Number(str);
+      return Number.isFinite(n) ? n : 0;
+    }
+    const parsed = Date.parse(str);
+    return Number.isNaN(parsed) ? (Number(str) || 0) : parsed;
+  }
+
+  needsRiderSettlementHistory(ridersOrPin = null, lookbackMs = 46 * 60 * 60 * 1000) {
+    if (this._hasLoadedFullOrderHistory) return false;
+    const targetList = Array.isArray(ridersOrPin)
+      ? ridersOrPin
+      : (ridersOrPin && typeof ridersOrPin === 'object'
+          ? [ridersOrPin]
+          : (typeof ridersOrPin === 'string' && ridersOrPin.trim()
+              ? [this.getRiderByPin(ridersOrPin)].filter(Boolean)
+              : (this.getRiders() || [])));
+    if (!Array.isArray(targetList) || targetList.length === 0) return false;
+    const cutoff = Date.now() - Math.max(0, Number(lookbackMs) || (46 * 60 * 60 * 1000));
+    return targetList.some((r) => {
+      if (!r || String(r.status || '').toLowerCase() === 'inactive') return false;
+      const cashTs = this._parseSettlementTs(r.cashSettledAt ?? r.cash_settled_at ?? r.cashTakenAt);
+      const payTs = this._parseSettlementTs(r.payoutPaidAt ?? r.payout_paid_at);
+      return !cashTs || cashTs < cutoff || !payTs || payTs < cutoff;
+    });
+  }
+
   getRiderCashSummary(riderPin) {
     const cleanPin = String(riderPin || '').trim();
     const rider = this.getRiderByPin(cleanPin);
     if (!rider) return { cashInHand: 0, deliveredCount: 0, orders: [], codOrders: [] };
 
-    const parseTs = (val) => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      const parsed = Date.parse(val);
-      return isNaN(parsed) ? (Number(val) || 0) : parsed;
-    };
-
     const orders = this.getOrders();
-    const settledAt = parseTs(rider.cashSettledAt);
+    const settledAt = this._parseSettlementTs(rider.cashSettledAt ?? rider.cash_settled_at ?? rider.cashTakenAt);
 
     const riderPinStr = String(rider.pin || '').trim();
     const riderNameStr = String(rider.name || '').trim().toLowerCase();
     const riderDelivered = (orders || []).filter(o => {
       if (!o || String(o.status || '').toLowerCase() !== 'delivered') return false;
-      const oPin = String(o.assignedRiderPin || '').trim();
-      const oName = String(o.assignedRiderName || '').trim().toLowerCase();
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      const oName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
       const matchesPin = oPin && oPin === riderPinStr;
       const matchesName = !oPin && oName && riderNameStr && oName === riderNameStr;
       if (!matchesPin && !matchesName) return false;
-      const deliveredTime = parseTs(o.deliveredAt || o.updatedAt || o.claimedAt || o.createdAt);
+      const deliveredTime = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
       return deliveredTime > settledAt;
     });
 
@@ -9218,14 +9840,8 @@ class QuickBiteDataService {
       const amount = Math.max(Number(riders[idx].cashHandoverAmount || 0), Number(summary.cashInHand || 0));
 
       // Guard against device clock drift: ensure settledTime is strictly >= all delivered order timestamps
-      const parseTs = (val) => {
-        if (!val) return 0;
-        if (typeof val === 'number') return val;
-        const p = Date.parse(val);
-        return isNaN(p) ? (Number(val) || 0) : p;
-      };
       const maxDeliveredTs = (summary.codOrders || []).reduce((max, o) => {
-        const ts = parseTs(o.deliveredAt || o.updatedAt || o.claimedAt || o.createdAt);
+        const ts = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
         return Math.max(max, ts);
       }, 0);
       const settledTime = Math.max(Date.now(), maxDeliveredTs + 1000);
@@ -9614,14 +10230,7 @@ class QuickBiteDataService {
       };
     }
 
-    const parseTs = (val) => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      const parsed = Date.parse(val);
-      return isNaN(parsed) ? (Number(val) || 0) : parsed;
-    };
-
-    const getOrderTs = (o) => parseTs(o?.deliveredAt || o?.undeliveredAt || o?.updatedAt || o?.claimedAt || o?.createdAt);
+    const getOrderTs = (o) => this._parseSettlementTs(o?.deliveredAt || o?.delivered_at || o?.undeliveredAt || o?.undelivered_at || o?.updatedAt || o?.updated_at || o?.claimedAt || o?.claimed_at || o?.createdAt || o?.created_at);
 
     const orders = this.getOrders();
     const riderPinStr = String(rider.pin || '').trim();
@@ -9630,15 +10239,15 @@ class QuickBiteDataService {
       if (!o) return false;
       const st = String(o.status || '').toLowerCase();
       if (st !== 'delivered' && st !== 'undelivered') return false;
-      const oPin = String(o.assignedRiderPin || '').trim();
-      const oName = String(o.assignedRiderName || '').trim().toLowerCase();
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      const oName = String(o.assignedRiderName || o.assigned_rider_name || '').trim().toLowerCase();
       const matchesPin = oPin && oPin === riderPinStr;
       const matchesName = !oPin && oName && riderNameStr && oName === riderNameStr;
       return matchesPin || matchesName;
     });
 
     const shiftStartMs = getShiftStartTimeMs();
-    const paidTs = parseTs(rider.payoutPaidAt);
+    const paidTs = this._parseSettlementTs(rider.payoutPaidAt ?? rider.payout_paid_at);
     const paidDate = paidTs ? new Date(paidTs) : null;
     const isPaidToday = Boolean(paidTs && paidTs >= shiftStartMs);
     const paidTime = (paidDate && !isNaN(paidDate.getTime())) ? paidDate.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
@@ -9789,26 +10398,20 @@ class QuickBiteDataService {
     const riders = this.getRiders();
     const idx = riders.findIndex(r => String(r.pin || '').trim() === cleanPin);
     if (idx >= 0) {
-      const parseTs = (val) => {
-        if (!val) return 0;
-        if (typeof val === 'number') return val;
-        const p = Date.parse(val);
-        return isNaN(p) ? (Number(val) || 0) : p;
-      };
       const riderOrders = (this.getOrders() || []).filter(o => {
         if (!o) return false;
         const st = String(o.status || '').toLowerCase();
         if (st !== 'delivered' && st !== 'undelivered') return false;
-        return String(o.assignedRiderPin || '').trim() === cleanPin;
+        return String(o.assignedRiderPin || o.assigned_rider_pin || '').trim() === cleanPin;
       });
       const maxOrderTs = riderOrders.reduce((max, o) => {
-        const ts = parseTs(o.deliveredAt || o.undeliveredAt || o.updatedAt || o.claimedAt || o.createdAt);
+        const ts = this._parseSettlementTs(o.deliveredAt || o.delivered_at || o.undeliveredAt || o.undelivered_at || o.updatedAt || o.updated_at || o.claimedAt || o.claimed_at || o.createdAt || o.created_at);
         return Math.max(max, ts);
       }, 0);
       // Guard against device clock drift so paidTime strictly covers all completed orders being settled
       const paidTime = Math.max(Date.now(), maxOrderTs + 1000);
       const shiftStartMs = typeof this.getShiftStartTimeMs === 'function' ? this.getShiftStartTimeMs() : 0;
-      const prevPaidTs = Number(riders[idx].payoutPaidAt || 0);
+      const prevPaidTs = this._parseSettlementTs(riders[idx].payoutPaidAt ?? riders[idx].payout_paid_at);
       const isSameShift = Boolean(shiftStartMs && prevPaidTs >= shiftStartMs);
       const prevAmount = isSameShift ? Number(riders[idx].payoutAmountPaid || 0) : 0;
       const settledAmount = (amount !== undefined && amount !== null && amount !== '' && !isNaN(Number(amount)))
@@ -10364,7 +10967,10 @@ class QuickBiteDataService {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          this.cornersCache = parsed.map(c => normalizeCornerRecord(c)).filter(Boolean)
+          const cfgMap = typeof this.getSettings === 'function' ? this.getSettings()?.cornerDistanceConfigs : null;
+          this.cornersCache = applyCornerDistanceConfigsMap(parsed, cfgMap)
+            .map(c => normalizeCornerRecord(c))
+            .filter(Boolean)
             .sort((a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name));
           return this.cornersCache;
         }
@@ -10468,7 +11074,8 @@ class QuickBiteDataService {
       },
       activePromo,
       roadDistFromAnchor: roadDist,
-      customerCoords
+      customerCoords,
+      anchorCoords: RESTAURANT_COORDINATES
     });
   }
 
@@ -10604,17 +11211,61 @@ class QuickBiteDataService {
     throw new Error(res?.error || 'Could not unblock COD for this customer');
   }
 
-  async checkCustomerCodEligibility({ phone = '', userId = '' } = {}) {
+  async checkCustomerCodEligibility({ phone = '', userId = '', lat = null, lng = null, items = null } = {}) {
+    const cleanItems = Array.isArray(items) && items.length > 0
+      ? items.map(it => {
+          const dish = (it?.id && typeof this.getDishById === 'function') ? this.getDishById(it.id) : null;
+          const cid = it?.cornerId ?? it?.corner_id ?? dish?.cornerId ?? dish?.corner_id ?? null;
+          return {
+            id: it?.id || dish?.id || null,
+            name: it?.name || dish?.name || '',
+            ...(cid ? { cornerId: String(cid).trim().toLowerCase() } : {})
+          };
+        })
+      : [];
+    const hasCoords = lat !== null && lng !== null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)) && (Number(lat) !== 0 || Number(lng) !== 0);
+    const localDistCheck = hasCoords ? this.checkDeliveryAvailability(Number(lat), Number(lng), cleanItems) : null;
     try {
-      const res = await this._orderAction('check_cod_eligibility', { phone, userId });
+      const res = await this._orderAction('check_cod_eligibility', {
+        phone,
+        userId,
+        ...(hasCoords ? { lat: Number(lat), lng: Number(lng) } : {}),
+        ...(cleanItems.length > 0 ? { items: cleanItems } : {})
+      });
+      const serverCodEnabled = res?.codEnabled !== false && res?.codDisabledGlobal !== true;
       return {
         success: true,
         codBlocked: Boolean(res?.codBlocked),
+        codDisabledGlobal: Boolean(res?.codDisabledGlobal || !serverCodEnabled),
+        codEnabled: serverCodEnabled,
+        codDisabledByDistance: res?.codDisabledByDistance !== undefined
+          ? Boolean(res.codDisabledByDistance)
+          : Boolean(localDistCheck?.codDisabledByDistance),
+        codMaxDistanceKm: res?.codMaxDistanceKm ?? localDistCheck?.codMaxDistanceKm ?? null,
+        codDistanceKm: res?.codDistanceKm ?? localDistCheck?.distanceKm ?? null,
+        codDistanceOriginType: res?.codDistanceOriginType ?? localDistCheck?.distanceOriginType ?? 'kitchen',
+        codDistanceOriginName: res?.codDistanceOriginName ?? localDistCheck?.distanceOriginName ?? 'SMM Taj Main Kitchen',
+        codDistanceReason: res?.codDistanceReason ?? null,
         reason: res?.reason || null
       };
     } catch (err) {
       console.warn('[DataService] checkCustomerCodEligibility warning:', err?.message || err);
-      return { success: false, codBlocked: false, reason: null };
+      const localCodEnabled = this.isCodEnabled();
+      return {
+        success: false,
+        codBlocked: false,
+        codDisabledGlobal: !localCodEnabled,
+        codEnabled: localCodEnabled,
+        codDisabledByDistance: Boolean(localDistCheck?.codDisabledByDistance),
+        codMaxDistanceKm: localDistCheck?.codMaxDistanceKm ?? null,
+        codDistanceKm: localDistCheck?.distanceKm ?? null,
+        codDistanceOriginType: localDistCheck?.distanceOriginType ?? 'kitchen',
+        codDistanceOriginName: localDistCheck?.distanceOriginName ?? 'SMM Taj Main Kitchen',
+        codDistanceReason: localDistCheck?.codDisabledByDistance
+          ? `Cash on Delivery is available only within ${localDistCheck.codMaxDistanceKm} km. Your address is ${localDistCheck.distanceKm} km away.`
+          : null,
+        reason: null
+      };
     }
   }
 

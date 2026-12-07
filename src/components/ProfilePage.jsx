@@ -64,6 +64,7 @@ export function ProfilePage({
   authUser = null,
   onSignIn,
   onSignOut,
+  onOpenDeleteAccount,
   userName,
   userPhone = '',
   onUpdateCustomerName,
@@ -962,14 +963,28 @@ export function ProfilePage({
           </div>
 
           {isLoggedIn && (
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="w-full py-3 rounded-2xl bg-[var(--taj-surface)] hover:bg-[var(--taj-coral-soft)] border border-[var(--taj-border)] text-[#DC2626] text-[13px] font-extrabold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Sign Out</span>
-            </button>
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="w-full py-3 rounded-2xl bg-[var(--taj-surface)] hover:bg-[var(--taj-coral-soft)] border border-[var(--taj-border)] text-[#DC2626] text-[13px] font-extrabold flex items-center justify-center gap-2 transition cursor-pointer shadow-xs"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Sign Out</span>
+              </button>
+
+              {typeof onOpenDeleteAccount === 'function' && (
+                <button
+                  type="button"
+                  onClick={onOpenDeleteAccount}
+                  data-testid="profile-delete-account-btn"
+                  className="w-full py-2.5 rounded-2xl bg-[var(--taj-surface-soft)] hover:bg-[#FEE2E2]/70 dark:hover:bg-[#7F1D1D]/30 border border-[#FECACA] dark:border-[#991B1B]/60 text-[#B91C1C] dark:text-[#FCA5A5] text-[12.5px] font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Account</span>
+                </button>
+              )}
+            </div>
           )}
 
           <div className="flex items-center justify-between text-[10.5px] text-[var(--taj-ink-muted)] px-1">

@@ -31,3 +31,14 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Android TWA build outputs & keystores
+android-customer-twa/.gradle/
+android-customer-twa/build/
+android-customer-twa/app/build/
+android-customer-twa/local.properties
+android-customer-twa/app/*.jks
+android-customer-twa/app/*.keystore
+dist-android/
+*.aab
+*.apk
