@@ -5,6 +5,9 @@
       "namespace": "android_app",
       "package_name": "com.foodbliz.smmtaj",
       "sha256_cert_fingerprints": [
+        "A0:AF:4F:C4:47:6F:FB:25:96:61:AC:42:8B:FF:E4:8C:71:56:51:0A:16:4E:08:7B:66:85:9F:93:BE:BC:27:64",
+        "6F:B8:5B:CD:B3:3D:7E:D6:DD:89:08:A8:0F:C8:F2:03:AA:D4:F3:0F:7B:D5:AD:FA:EC:7F:19:34:F4:83:72:3B",
+        "FC:34:0C:9A:67:DE:0C:19:80:B9:74:EF:00:BC:F5:B9:6A:47:B5:AF:0E:89:F0:F5:2E:FE:56:D1:B8:F4:E3:64",
         "B5:9B:9B:D3:A2:51:17:FB:E9:55:18:EC:CB:75:77:B8:03:FB:E6:3B:C9:C6:22:00:5C:76:71:C7:98:3D:98:3E",
         "4D:A4:8E:A0:71:6D:58:F9:92:DB:1A:67:65:C2:85:73:B4:3C:9D:26:9E:73:C8:3E:4E:19:AE:88:95:B5:7A:3A"
       ]

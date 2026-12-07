@@ -29,7 +29,23 @@ test('SMM Taj Imperia Play Store Customer TWA & Storefront PWA Configuration', a
     const target = assetlinks[0]?.target;
     assert.equal(target?.namespace, 'android_app');
     assert.equal(target?.package_name, 'com.foodbliz.smmtaj');
-    assert.ok(target?.sha256_cert_fingerprints?.length >= 2);
+    assert.ok(target?.sha256_cert_fingerprints?.length >= 5);
+    assert.ok(
+      target.sha256_cert_fingerprints.includes('A0:AF:4F:C4:47:6F:FB:25:96:61:AC:42:8B:FF:E4:8C:71:56:51:0A:16:4E:08:7B:66:85:9F:93:BE:BC:27:64'),
+      'assetlinks.json must include Play App Signing deployment certificate fingerprint'
+    );
+    assert.ok(
+      target.sha256_cert_fingerprints.includes('6F:B8:5B:CD:B3:3D:7E:D6:DD:89:08:A8:0F:C8:F2:03:AA:D4:F3:0F:7B:D5:AD:FA:EC:7F:19:34:F4:83:72:3B'),
+      'assetlinks.json must include Play App Signing hybrid classical certificate fingerprint'
+    );
+    assert.ok(
+      target.sha256_cert_fingerprints.includes('FC:34:0C:9A:67:DE:0C:19:80:B9:74:EF:00:BC:F5:B9:6A:47:B5:AF:0E:89:F0:F5:2E:FE:56:D1:B8:F4:E3:64'),
+      'assetlinks.json must include Play App Signing hybrid PQC certificate fingerprint'
+    );
+    assert.ok(
+      target.sha256_cert_fingerprints.includes('4D:A4:8E:A0:71:6D:58:F9:92:DB:1A:67:65:C2:85:73:B4:3C:9D:26:9E:73:C8:3E:4E:19:AE:88:95:B5:7A:3A'),
+      'assetlinks.json must include Upload Key certificate fingerprint'
+    );
 
     assert.match(buildGradle, /namespace\s+'com\.foodbliz\.smmtaj'/);
     assert.match(buildGradle, /applicationId\s+"com\.foodbliz\.smmtaj"/);
