@@ -82,8 +82,8 @@ jobs:
           cd android-customer-twa
           if [ ! -f "./gradlew" ]; then
             gradle wrapper
-            chmod +x gradlew
           fi
+          chmod +x gradlew
           ./gradlew bundleRelease --no-daemon --stacktrace
 
       - name: Build SMM Taj Imperia Customer Release APK
