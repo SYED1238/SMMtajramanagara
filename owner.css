@@ -1682,27 +1682,31 @@ body.owner-body .lock-footer-info {
 .owner-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   text-align: left;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .owner-table th {
   background: #F8FAFC;
   color: #475569;
   font-weight: 700;
-  font-size: 0.72rem;
+  font-size: 0.69rem;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  padding: 10px 14px;
+  letter-spacing: 0.03em;
+  line-height: 1.25;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--owner-border);
+  white-space: normal;
+  vertical-align: middle;
 }
 
 .owner-table td {
-  padding: 10px 14px;
+  padding: 9px 10px;
   border-bottom: 1px solid #F1F5F9;
   color: #1E293B;
   vertical-align: middle;
+  white-space: normal;
 }
 
 .owner-table tbody tr:hover {
@@ -1719,7 +1723,15 @@ body.owner-body .lock-footer-info {
   background: #FFFFFF;
   z-index: 2;
   box-shadow: -4px 0 10px rgba(0, 0, 0, 0.03);
-  padding-right: 16px;
+  padding-right: 12px;
+}
+
+@media (min-width: 769px) {
+  .owner-table .sticky-action {
+    position: static;
+    box-shadow: none;
+    padding-right: 10px;
+  }
 }
 
 .owner-table th.sticky-action {
@@ -1732,14 +1744,14 @@ body.owner-body .lock-footer-info {
 
 .owner-table tfoot td {
   background: #F8FAFC;
-  padding: 14px 16px;
+  padding: 12px 10px;
   border-top: 2px solid var(--owner-border);
   font-weight: 700;
   color: var(--owner-text);
 }
 
 .table-totals-row td {
-  font-size: 0.88rem;
+  font-size: 0.84rem;
 }
 
 .text-center { text-align: center; }
@@ -1749,7 +1761,8 @@ body.owner-body .lock-footer-info {
 .rider-cell-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .rider-avatar-bubble {
@@ -1763,12 +1776,14 @@ body.owner-body .lock-footer-info {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .rider-name-box {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .rider-name-row {
@@ -5060,12 +5075,37 @@ tr.rider-row-off-duty td {
 }
 
 /* CUSTOMER UNREACHABLE DOORSTEP COMPENSATION CONTROLS */
-#controls-unreachable-policy {
+#controls-unreachable-policy,
+#controls-cashfree-min-payout {
   margin-top: 18px;
   padding-top: 18px;
   border-top: 1px solid #E2E8F0;
   width: 100%;
   box-sizing: border-box;
+}
+
+.btn-min-payout-preset {
+  background: #F1F5F9;
+  border: 1px solid #CBD5E1;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #334155;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-min-payout-preset:hover {
+  background: #E2E8F0;
+  color: #0F172A;
+}
+
+.btn-min-payout-preset.active {
+  background: #CCFBF1;
+  border-color: #0D9488;
+  color: #0F766E;
 }
 
 .unreachable-policy-label-row {
@@ -7479,6 +7519,168 @@ body.owner-body .btn-payout-upi:not(:disabled) {
   box-shadow: 0 3px 10px rgba(230, 107, 80, 0.28);
 }
 
+body.owner-body .btn-payout-upi.is-below-min:not(:disabled) {
+  background: #F1F5F9;
+  color: #64748B;
+  border: 1px dashed #CBD5E1;
+  box-shadow: none;
+}
+
+body.owner-body .btn-payout-upi.is-below-min:not(:disabled):hover {
+  background: #E2E8F0;
+  color: #334155;
+}
+
+body.owner-body .btn-payout-upi.is-direct-upi:not(:disabled) {
+  background: linear-gradient(135deg, #0D9488 0%, #0F766E 100%);
+  color: #FFFFFF;
+  box-shadow: 0 3px 10px rgba(13, 148, 136, 0.28);
+}
+
+body.owner-body .btn-payout-upi.is-missing-upi:not(:disabled) {
+  background: #F8FAFC;
+  color: #0F766E;
+  border: 1px dashed #0D9488;
+  box-shadow: none;
+}
+
+.owner-upi-summary-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #F0FDFA 0%, #CCFBF1 100%);
+  border: 1px solid #99F6E4;
+}
+
+.owner-upi-summary-lbl {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  color: #0F766E;
+}
+
+.owner-upi-amount-val {
+  font-size: 1.45rem;
+  font-weight: 800;
+  color: #0F172A;
+  line-height: 1.2;
+}
+
+.owner-upi-vpa-val {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #1E293B;
+  word-break: break-all;
+}
+
+.owner-upi-qr-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid #E2E8F0;
+  background: #FFFFFF;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.02);
+}
+
+.owner-upi-qr-img {
+  width: 210px;
+  height: 210px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #FFFFFF;
+}
+
+.owner-upi-qr-caption {
+  margin-top: 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #475569;
+  text-align: center;
+}
+
+.btn-owner-upi-app {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%);
+  color: #FFFFFF;
+  font-weight: 700;
+  font-size: 0.88rem;
+  text-decoration: none;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
+  box-sizing: border-box;
+}
+
+.btn-owner-upi-app:hover {
+  filter: brightness(1.05);
+}
+
+.owner-upi-copy-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.btn-owner-upi-copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid #CBD5E1;
+  background: #F8FAFC;
+  color: #1E293B;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-owner-upi-copy:hover {
+  background: #E2E8F0;
+}
+
+.owner-upi-fallback-note {
+  margin: 0;
+  font-size: 0.74rem;
+  color: #64748B;
+  line-height: 1.4;
+}
+
+.btn-confirm-upi-payout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: none;
+  background: linear-gradient(135deg, #10B981 0%, #059669 100%);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(5, 150, 105, 0.25);
+}
+
+.btn-confirm-upi-payout:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 body.owner-body .btn-owner-add-rider {
   background: linear-gradient(135deg, var(--fb-coral) 0%, var(--fb-coral-hover) 100%);
   color: #FFFFFF;
@@ -8121,6 +8323,304 @@ body.owner-body .owner-footer {
   color: #7F1D1D;
   font-size: 0.83rem;
   cursor: pointer;
+}
+
+/* ================================================================
+   SINGLE-SCREEN FULL-FIT DESKTOP TABLES (ZERO HORIZONTAL SCROLL)
+   ================================================================ */
+body.owner-body .owner-table .rider-phone-link,
+body.owner-body .owner-table .badge-rider-pin-table,
+body.owner-body .owner-table .order-id-badge,
+body.owner-body .owner-table .order-total-amount,
+body.owner-body .owner-table .pay-badge,
+body.owner-body .owner-table .status-badge,
+body.owner-body .owner-table .owner-km-chip,
+body.owner-body .owner-table .owner-money-cell {
+  white-space: nowrap;
+}
+
+body.owner-body .owner-table .rider-name {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.25;
+}
+
+body.owner-body .owner-table .rider-upi-vpa {
+  font-size: 0.7rem;
+  color: #2563EB;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.2;
+}
+
+body.owner-body .owner-table .badge-payout-paid,
+body.owner-body .owner-table .badge-payout-pending,
+body.owner-body .owner-table .badge-handover-pending {
+  white-space: normal;
+  line-height: 1.25;
+  font-size: 0.72rem;
+  padding: 4px 8px;
+  text-align: center;
+  justify-content: center;
+  overflow-wrap: anywhere;
+}
+
+/* Payouts Table: all 9 columns + Cash/UPI action buttons fit in one screen */
+body.owner-body #owner-payout-table th,
+body.owner-body #owner-payout-table td {
+  padding: 9px 8px;
+}
+
+body.owner-body #owner-payout-table .rider-avatar-bubble {
+  width: 30px;
+  height: 30px;
+  font-size: 0.75rem;
+}
+
+body.owner-body #owner-payout-table .rider-name-box {
+  max-width: 175px;
+}
+
+body.owner-body #owner-payout-table .pm-badge {
+  font-size: 0.68rem;
+  padding: 3px 8px;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  white-space: normal;
+  line-height: 1.25;
+  text-align: center;
+  justify-content: center;
+}
+
+body.owner-body #owner-payout-table .badge-payout-paid,
+body.owner-body #owner-payout-table .badge-payout-pending {
+  max-width: 150px;
+}
+
+body.owner-body #owner-payout-table .payout-actions-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: center;
+  align-items: center;
+}
+
+body.owner-body #owner-payout-table .btn-mark-payout-paid,
+body.owner-body #owner-payout-table .btn-payout-upi {
+  padding: 5px 9px;
+  font-size: 0.73rem;
+  min-height: 30px;
+  border-radius: 8px;
+  gap: 4px;
+}
+
+body.owner-body #owner-payout-table .btn-mark-payout-paid:disabled,
+body.owner-body #owner-payout-table .btn-payout-upi:disabled {
+  white-space: normal;
+  line-height: 1.2;
+  text-align: center;
+}
+
+/* Fleet Table: all 11 columns fit cleanly without horizontal scrolling */
+body.owner-body #owner-rider-table {
+  font-size: 0.78rem;
+}
+
+body.owner-body #owner-rider-table th {
+  font-size: 0.65rem;
+  padding: 8px 6px;
+}
+
+body.owner-body #owner-rider-table td {
+  padding: 8px 6px;
+}
+
+body.owner-body #owner-rider-table .rider-cell-meta {
+  gap: 7px;
+}
+
+body.owner-body #owner-rider-table .rider-avatar-bubble {
+  width: 28px;
+  height: 28px;
+  font-size: 0.72rem;
+}
+
+body.owner-body #owner-rider-table .rider-name-box {
+  max-width: 165px;
+}
+
+body.owner-body #owner-rider-table .settle-badge {
+  white-space: normal;
+  line-height: 1.25;
+  font-size: 0.7rem;
+  padding: 3px 7px;
+  text-align: center;
+  justify-content: center;
+}
+
+body.owner-body #owner-rider-table .rc-action-btn-group {
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+}
+
+body.owner-body #owner-rider-table .btn-owner-edit-rider,
+body.owner-body #owner-rider-table .btn-owner-delete-rider {
+  padding: 5px 8px;
+  font-size: 0.72rem;
+  min-height: 28px;
+}
+
+/* Orders & Report Tables: prevent wide text cells & action groups from overflowing */
+body.owner-body #owner-orders-table,
+body.owner-body #report-orders-table,
+body.owner-body #report-rider-table {
+  font-size: 0.79rem;
+}
+
+body.owner-body #owner-orders-table th,
+body.owner-body #owner-orders-table td,
+body.owner-body #report-orders-table th,
+body.owner-body #report-orders-table td,
+body.owner-body #report-rider-table th,
+body.owner-body #report-rider-table td {
+  padding: 8px 7px;
+}
+
+body.owner-body #owner-orders-table .order-location-cell {
+  max-width: 175px;
+  min-width: 100px;
+}
+
+body.owner-body #owner-orders-table .order-items-cell {
+  max-width: 190px;
+  min-width: 110px;
+}
+
+body.owner-body #owner-orders-table .btn-view-receipt,
+body.owner-body #owner-orders-table .btn-owner-cod-block,
+body.owner-body #owner-orders-table .btn-owner-return-kitchen {
+  padding: 5px 9px;
+  font-size: 0.72rem;
+}
+
+body.owner-body #report-orders-table td {
+  overflow-wrap: break-word;
+}
+
+body.owner-body .owner-cut-table th,
+body.owner-body .owner-cut-table td {
+  white-space: normal;
+  word-break: break-word;
+}
+
+body.owner-body .owner-cut-input {
+  max-width: 100%;
+}
+
+@media (max-width: 1366px) and (min-width: 769px) {
+  body.owner-body .owner-main {
+    padding: 18px 14px 60px 14px;
+  }
+
+  body.owner-body .owner-section {
+    padding: 18px 14px;
+  }
+
+  body.owner-body .owner-table th,
+  body.owner-body .owner-table td {
+    padding: 8px 7px;
+  }
+
+  body.owner-body #owner-payout-table th,
+  body.owner-body #owner-payout-table td {
+    padding: 8px 6px;
+  }
+
+  body.owner-body #owner-rider-table th,
+  body.owner-body #owner-rider-table td {
+    padding: 7px 5px;
+  }
+}
+
+@media (max-width: 1160px) and (min-width: 769px) {
+  body.owner-body .owner-main {
+    padding: 14px 10px 60px 10px;
+  }
+
+  body.owner-body .owner-section {
+    padding: 16px 10px;
+  }
+
+  body.owner-body .owner-table {
+    font-size: 0.76rem;
+  }
+
+  body.owner-body .owner-table th {
+    font-size: 0.64rem;
+    padding: 7px 5px;
+  }
+
+  body.owner-body .owner-table td {
+    padding: 7px 5px;
+  }
+
+  body.owner-body #owner-payout-table .rider-name-box {
+    max-width: 145px;
+  }
+
+  body.owner-body #owner-payout-table .payout-actions-cell {
+    max-width: 112px;
+    margin: 0 auto;
+  }
+
+  body.owner-body #owner-payout-table .btn-mark-payout-paid,
+  body.owner-body #owner-payout-table .btn-payout-upi {
+    padding: 4px 7px;
+    font-size: 0.7rem;
+    min-height: 27px;
+  }
+
+  body.owner-body #owner-orders-table .order-location-cell {
+    max-width: 135px;
+  }
+
+  body.owner-body #owner-orders-table .order-items-cell {
+    max-width: 145px;
+  }
+
+  body.owner-body #owner-cash-table .btn-mark-cash-taken {
+    padding: 5px 9px;
+    font-size: 0.73rem;
+    white-space: normal;
+    line-height: 1.2;
+  }
+}
+
+@media (max-width: 960px) and (min-width: 769px) {
+  body.owner-body #owner-rider-table {
+    font-size: 0.72rem;
+  }
+
+  body.owner-body #owner-rider-table th {
+    font-size: 0.6rem;
+    padding: 6px 4px;
+  }
+
+  body.owner-body #owner-rider-table td {
+    padding: 6px 4px;
+  }
+
+  body.owner-body #owner-rider-table .rider-name-box {
+    max-width: 120px;
+  }
+}
+
+@media (max-width: 768px) {
+  body.owner-body .owner-table {
+    min-width: 760px;
+  }
 }
 
 

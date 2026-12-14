@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, ArrowRight, Sparkles, Clock } from 'lucide-react';
+import { ArrowUpRight, ArrowRight, Sparkles, Clock, Sunrise, MoonStar, PauseCircle } from 'lucide-react';
 import { DishImage } from './DishImage';
+import { getStoreClosedDisplayInfo } from '../services/dataService';
 
 function splitHeadline(name) {
   const words = String(name || 'SMM Taj Imperia').trim().split(/\s+/);
@@ -13,6 +14,12 @@ function splitHeadline(name) {
   };
 }
 
+function renderClosedModeIcon(mode) {
+  if (mode === 'closed_night') return <MoonStar className="w-4 h-4" />;
+  if (mode === 'manual_paused') return <PauseCircle className="w-4 h-4" />;
+  return <Sunrise className="w-4 h-4" />;
+}
+
 export function HeroBanner({
   items = [],
   loading = false,
@@ -21,6 +28,7 @@ export function HeroBanner({
   rushRemainingSeconds,
   openTime,
   closeTime,
+  closedInfo: closedInfoProp = null,
   onOrderFeatured,
   onExploreMenu,
 }) {
@@ -89,31 +97,53 @@ export function HeroBanner({
   const slide = slides[activeIndex] || null;
   const mins = Math.floor(Math.max(0, rushRemainingSeconds) / 60);
   const secs = Math.max(0, rushRemainingSeconds) % 60;
+  const isClosed = statusMode === 'closed';
+  const isPaused = statusMode === 'rush';
+  const closedInfo = useMemo(
+    () => (isClosed ? (closedInfoProp || getStoreClosedDisplayInfo(storeSettings)) : null),
+    [isClosed, closedInfoProp, storeSettings]
+  );
+  const isNightClosed = Boolean(isClosed && closedInfo?.closedMode === 'closed_night');
 
   const statusTag =
     statusMode === 'open'
       ? {
           dot: 'bg-[#22C55E]',
+          pillExtra: '',
+          lead: '',
           text: `Open Now • ${openTime} – ${closeTime} • Delivery & Pickup`,
         }
-      : statusMode === 'rush'
+      : isPaused
       ? {
-          dot: 'bg-[#FBBF24]',
-          text: `High Kitchen Rush • Resumes in ${mins}m ${String(secs).padStart(2, '0')}s`,
+          dot: 'bg-[#FBBF24] animate-pulse',
+          pillExtra: 'border-amber-400/35 bg-black/35',
+          lead: 'Kitchen Rush',
+          text: `Orders resume in ${mins}m ${String(secs).padStart(2, '0')}s`,
         }
       : {
-          dot: 'bg-[#94A3B8]',
-          text: `Kitchen Closed • Reopens ${openTime} • Browsing Only`,
+          dot: isNightClosed ? 'bg-[#C4B5FD]' : 'bg-[#F59E0B] animate-pulse',
+          pillExtra: isNightClosed
+            ? 'border-violet-300/35 bg-[#140F20]/80'
+            : 'border-amber-400/35 bg-[#1C120B]/80',
+          lead: closedInfo?.pillLead || 'Kitchen Closed',
+          text: closedInfo?.pillCountdown || `Opens ${openTime}`,
         };
 
   return (
     <section
-      className="max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pt-2 md:pt-4 pb-2"
+      id="hero-section"
+      className={`hero-section max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pt-2 md:pt-4 pb-2 ${
+        isClosed ? 'is-kitchen-closed' : ''
+      } ${isNightClosed ? 'closed-mode-night' : ''}`}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
     >
       <div className="rounded-[26px] md:rounded-[32px] overflow-hidden taj-surface select-none">
-        <div className="taj-hero-surface relative text-white px-4 pt-4 pb-10 md:px-10 md:pt-8 md:pb-14">
+        <div
+          className={`taj-hero-surface relative text-white px-4 pt-4 pb-10 md:px-10 md:pt-8 md:pb-14 ${
+            isClosed ? 'is-kitchen-closed' : ''
+          } ${isNightClosed ? 'closed-mode-night' : ''}`}
+        >
           {loading && !slide ? (
             <div className="grid grid-cols-12 gap-4 items-center py-6 relative z-10 animate-pulse">
               <div className="col-span-7 space-y-3">
@@ -130,47 +160,95 @@ export function HeroBanner({
             <>
               <div className="grid grid-cols-12 gap-3 md:gap-8 items-center relative z-10">
                 {/* Left Copy */}
-                <div className="col-span-7 md:col-span-7 space-y-2 md:space-y-4">
+                <div className="col-span-7 md:col-span-7 space-y-2.5 md:space-y-4">
                   <div
                     id="restaurant-status-tag"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 backdrop-blur-md border border-white/15 text-[10px] md:text-[11.5px] font-bold text-white/95 max-w-full"
+                    className={`restaurant-status-tag inline-flex flex-wrap items-center gap-1.5 px-2.5 md:px-3 py-1 rounded-full backdrop-blur-md border text-[10.5px] md:text-[11.5px] font-bold text-white/95 max-w-full whitespace-normal leading-snug ${
+                      statusTag.pillExtra || 'bg-white/12 border-white/15'
+                    }`}
                   >
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${statusTag.dot} ${
                         statusMode === 'open' ? 'animate-pulse' : ''
                       }`}
                     />
-                    <span className="truncate">{statusTag.text}</span>
+                    {statusTag.lead ? (
+                      <span className="inline-flex flex-wrap items-center gap-1">
+                        <span className="font-extrabold text-white">{statusTag.lead}</span>
+                        <span className="opacity-60" aria-hidden="true">·</span>
+                        <span className="text-white/90 tabular-nums">{statusTag.text}</span>
+                      </span>
+                    ) : (
+                      <span>{statusTag.text}</span>
+                    )}
                   </div>
 
-                  <h1 className="text-[24px] sm:text-[31px] md:text-[44px] lg:text-[52px] leading-[1.04] tracking-[-0.02em] font-bold text-white">
-                    <span className="font-editorial font-bold">{slide.line1} </span>
-                    <span className="font-editorial italic font-semibold text-[var(--taj-coral)]">
-                      {slide.italicWord}
-                    </span>
-                    {slide.line2 && <span className="block">{slide.line2}</span>}
-                  </h1>
+                  {isClosed && closedInfo ? (
+                    <div className="hero-closed-showcase" id="hero-closed-showcase">
+                      <h1
+                        className="hero-closed-title text-[24px] sm:text-[31px] md:text-[44px] lg:text-[50px]"
+                        id="hero-closed-title"
+                      >
+                        <span className="block" id="hero-closed-title-line1">
+                          {closedInfo.heroTitleLine1}
+                        </span>
+                        <span className="block closed-title-accent" id="hero-closed-title-line2">
+                          {closedInfo.heroTitleLine2}
+                        </span>
+                      </h1>
 
-                  <p className="text-[11px] md:text-[14.5px] leading-relaxed text-white/80 max-w-[440px] line-clamp-2 md:line-clamp-none">
-                    {slide.subtitle}
-                  </p>
+                      <div className="hero-closed-card" id="hero-closed-card">
+                        <span className="hero-closed-icon-badge" id="hero-closed-icon-badge" aria-hidden="true">
+                          {renderClosedModeIcon(closedInfo.closedMode)}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[11.5px] md:text-[13px] font-extrabold text-[#FFFBF5] leading-snug" id="hero-closed-hours">
+                            {closedInfo.heroHoursText}
+                          </div>
+                          <div className="text-[10px] md:text-[11.5px] font-medium text-white/75 leading-snug mt-0.5" id="hero-closed-hint">
+                            {closedInfo.heroHintText}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <h1 className="text-[24px] sm:text-[31px] md:text-[44px] lg:text-[52px] leading-[1.04] tracking-[-0.02em] font-bold text-white">
+                        <span className="font-editorial font-bold">{slide.line1} </span>
+                        <span className="font-editorial italic font-semibold text-[var(--taj-coral)]">
+                          {slide.italicWord}
+                        </span>
+                        {slide.line2 && <span className="block">{slide.line2}</span>}
+                      </h1>
+
+                      <p className="text-[11px] md:text-[14.5px] leading-relaxed text-white/80 max-w-[440px] line-clamp-2 md:line-clamp-none">
+                        {slide.subtitle}
+                      </p>
+                    </>
+                  )}
 
                   <div className="flex items-center gap-2.5 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => onOrderFeatured(slide.featuredItemId)}
-                      aria-label={`Order ${slide.line1} ${slide.italicWord}`}
-                      className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-[var(--taj-coral)] hover:opacity-95 text-[var(--taj-plum-deep)] flex items-center justify-center shadow-[0_8px_20px_rgba(232,140,126,0.38)] transition transform hover:scale-105 active:scale-95 cursor-pointer shrink-0"
-                    >
-                      <ArrowUpRight className="w-5 h-5 stroke-[2.4]" />
-                    </button>
+                    {!isClosed && !isPaused && (
+                      <button
+                        type="button"
+                        onClick={() => onOrderFeatured(slide.featuredItemId)}
+                        aria-label={`Order ${slide.line1} ${slide.italicWord}`}
+                        className="w-10 h-10 md:w-12 md:h-12 rounded-full bg-[var(--taj-coral)] hover:opacity-95 text-[var(--taj-plum-deep)] flex items-center justify-center shadow-[0_8px_20px_rgba(232,140,126,0.38)] transition transform hover:scale-105 active:scale-95 cursor-pointer shrink-0"
+                      >
+                        <ArrowUpRight className="w-5 h-5 stroke-[2.4]" />
+                      </button>
+                    )}
 
                     <button
                       type="button"
                       onClick={onExploreMenu}
-                      className="inline-flex items-center gap-1.5 px-3.5 md:px-5 py-2 md:py-2.5 rounded-full bg-white/12 hover:bg-white/20 border border-white/20 text-white text-[11.5px] md:text-[13px] font-bold transition cursor-pointer"
+                      className={`inline-flex items-center gap-1.5 px-4 md:px-5 py-2 md:py-2.5 rounded-full text-[11.5px] md:text-[13px] font-extrabold transition cursor-pointer ${
+                        isClosed || isPaused
+                          ? 'bg-[var(--taj-coral)] hover:opacity-95 text-[var(--taj-plum-deep)] shadow-[0_8px_20px_rgba(232,140,126,0.34)]'
+                          : 'bg-white/12 hover:bg-white/20 border border-white/20 text-white'
+                      }`}
                     >
-                      <span>Explore Menu</span>
+                      <span>{isClosed || isPaused ? 'Browse Menu' : 'Explore Menu'}</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
@@ -237,21 +315,53 @@ export function HeroBanner({
             <div className="py-8 space-y-3 relative z-10">
               <div
                 id="restaurant-status-tag"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/12 border border-white/15 text-[11px] font-bold text-white/95"
+                className={`restaurant-status-tag inline-flex flex-wrap items-center gap-1.5 px-2.5 md:px-3 py-1 rounded-full border text-[11px] font-bold text-white/95 max-w-full whitespace-normal leading-snug ${
+                  statusTag.pillExtra || 'bg-white/12 border-white/15'
+                }`}
               >
-                <span className={`w-2 h-2 rounded-full ${statusTag.dot}`} />
-                <span>{statusTag.text}</span>
+                <span className={`w-2 h-2 rounded-full shrink-0 ${statusTag.dot}`} />
+                {statusTag.lead ? (
+                  <span className="inline-flex flex-wrap items-center gap-1">
+                    <span className="font-extrabold text-white">{statusTag.lead}</span>
+                    <span className="opacity-60" aria-hidden="true">·</span>
+                    <span className="text-white/90 tabular-nums">{statusTag.text}</span>
+                  </span>
+                ) : (
+                  <span>{statusTag.text}</span>
+                )}
               </div>
-              <h1 className="text-[28px] md:text-[42px] font-bold text-white">
-                <span className="font-editorial">SMM </span>
-                <span className="font-editorial italic text-[var(--taj-coral)]">Taj Imperia</span>
-              </h1>
+              {isClosed && closedInfo ? (
+                <div className="hero-closed-showcase" id="hero-closed-showcase">
+                  <h1 className="hero-closed-title text-[28px] md:text-[42px]" id="hero-closed-title">
+                    <span className="block" id="hero-closed-title-line1">{closedInfo.heroTitleLine1}</span>
+                    <span className="block closed-title-accent" id="hero-closed-title-line2">{closedInfo.heroTitleLine2}</span>
+                  </h1>
+                  <div className="hero-closed-card" id="hero-closed-card">
+                    <span className="hero-closed-icon-badge" id="hero-closed-icon-badge" aria-hidden="true">
+                      {renderClosedModeIcon(closedInfo.closedMode)}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-[12px] md:text-[13px] font-extrabold text-[#FFFBF5]" id="hero-closed-hours">
+                        {closedInfo.heroHoursText}
+                      </div>
+                      <div className="text-[10.5px] md:text-[11.5px] font-medium text-white/75 mt-0.5" id="hero-closed-hint">
+                        {closedInfo.heroHintText}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <h1 className="text-[28px] md:text-[42px] font-bold text-white">
+                  <span className="font-editorial">SMM </span>
+                  <span className="font-editorial italic text-[var(--taj-coral)]">Taj Imperia</span>
+                </h1>
+              )}
               <button
                 type="button"
                 onClick={onExploreMenu}
                 className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[var(--taj-coral)] text-[var(--taj-plum-deep)] text-[13px] font-extrabold cursor-pointer"
               >
-                <span>Explore Live Kitchen</span>
+                <span>{isClosed || isPaused ? 'Browse Menu' : 'Explore Live Kitchen'}</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -286,10 +396,10 @@ export function HeroBanner({
 
           <button
             type="button"
-            onClick={() => (slide ? onOrderFeatured(slide.featuredItemId) : onExploreMenu())}
+            onClick={() => (!isClosed && !isPaused && slide ? onOrderFeatured(slide.featuredItemId) : onExploreMenu())}
             className="px-4 md:px-5 py-2 md:py-2.5 rounded-full bg-[var(--taj-coral)] hover:opacity-95 text-[var(--taj-plum-deep)] text-[11px] md:text-[12.5px] font-extrabold whitespace-nowrap shadow-sm transition active:scale-95 cursor-pointer shrink-0"
           >
-            {slide ? 'Order Dish' : 'Explore Menu'}
+            {isClosed || isPaused ? 'Browse Menu' : (slide ? 'Order Dish' : 'Explore Menu')}
           </button>
         </div>
       </div>

@@ -585,5 +585,13 @@ test('DUAL-DOT EXTENDED DELIVERY DISTANCE & COD CUTOFF LIMITS — FULL STACK PAR
     assert.match(cartJsx, /hasFreshServerDistance/);
     assert.match(cartJsx, /prevLocalCodDistRef/);
     assert.match(cartJsx, /if\s*\(!validPhone\s*&&\s*!authUser\?\.id\s*&&\s*!checkoutOpen\)/);
+
+    // 7b. Kitchen corner updates purge public settings cache so storefronts refresh distance rules immediately
+    const cfAdminStoreSrc = readProjectFile('functions/api/admin-store.js');
+    const nodeAdminStoreSrc = readProjectFile('api/admin-store.js');
+    assert.match(cfAdminStoreSrc, /case 'save_corner':[\s\S]*?purgeKitchenStoreSettingsEdgeCache/);
+    assert.match(cfAdminStoreSrc, /case 'delete_corner':[\s\S]*?purgeKitchenStoreSettingsEdgeCache/);
+    assert.match(nodeAdminStoreSrc, /case 'save_corner':[\s\S]*?invalidateKitchenStoreSettingsCache/);
+    assert.match(nodeAdminStoreSrc, /case 'delete_corner':[\s\S]*?invalidateKitchenStoreSettingsCache/);
   });
 });

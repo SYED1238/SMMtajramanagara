@@ -18,19 +18,27 @@ import {
   computeRoadDistanceKm,
   evaluateCornerAwareCheckout,
   resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
   verifyCheckoutCart,
   checkCodEligibility,
   isCodEnabled,
   placeCustomerOrder,
   getCashfreeStatus,
   createCashfreeOrder,
+  verifyCashfreePayment,
   launchCashfreeCheckout,
+  loadPendingOnlineOrderDraft,
+  savePendingOnlineOrderDraft,
+  clearPendingOnlineOrderDraft,
+  resetTurnstileChallenge,
   saveTrackedOrderLookup,
   normalizeOrderFromDb,
   executeTurnstileToken,
 } from '../services/dataService';
 import { DishImage } from './DishImage';
 import { CheckoutModal } from './CheckoutModal';
+import { getCustomerSession } from '../services/supabaseClient';
+import { syncActivePushSubscriptionForOrder } from '../../notificationService.js';
 
 function sanitizePhone(val) {
   return String(val || '').replace(/\D/g, '').slice(-10);
@@ -68,6 +76,9 @@ export function CartPage({
   onBrowseMenu,
   onOrderCreated,
   onOpenTrack,
+  onFinalizeVerifiedOnlineOrder,
+  onStartOnlinePaymentPoller,
+  isOnlinePaymentRecoveringRef,
 }) {
   const [promoCode, setPromoCode] = useState(() => {
     try {
@@ -123,8 +134,30 @@ export function CartPage({
   const prevSettingsCodOffRef = useRef(settingsCodOff);
   const [checkoutError, setCheckoutError] = useState('');
   const [placingOrder, setPlacingOrder] = useState(false);
+  const placingOrderRef = useRef(false);
+  const redirectingToPaymentRef = useRef(false);
   const [deliveryNote, setDeliveryNote] = useState(() => selectedAddress?.instructions || '');
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handlePageShow = (evt) => {
+      const pendingMeta = loadPendingOnlineOrderDraft();
+      if (evt?.persisted || placingOrderRef.current || redirectingToPaymentRef.current) {
+        placingOrderRef.current = false;
+        redirectingToPaymentRef.current = false;
+        setPlacingOrder(false);
+        if (evt?.persisted) {
+          resetTurnstileChallenge();
+        }
+      }
+      if (evt?.persisted || pendingMeta?.draft) {
+        setCheckoutError('');
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   const hasDeliveryPin =
     Number.isFinite(Number(deliveryCoords.lat)) &&
@@ -135,10 +168,13 @@ export function CartPage({
   const storeLng = Number(selectedBranch?.lng) || RESTAURANT_ANCHOR.lng;
   const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || selectedBranch?.deliveryRadiusKm || 7);
 
+  const [liveRouteVersion, setLiveRouteVersion] = useState(0);
+
   const roadDistanceKm = useMemo(() => {
     if (!hasDeliveryPin) return null;
+    void liveRouteVersion;
     return computeRoadDistanceKm(storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng);
-  }, [hasDeliveryPin, storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng]);
+  }, [hasDeliveryPin, storeLat, storeLng, deliveryCoords.lat, deliveryCoords.lng, liveRouteVersion]);
 
   const cornersMap = useMemo(() => {
     const map = new Map();
@@ -160,26 +196,56 @@ export function CartPage({
     ownerMarkup: entry.dish.ownerMarkup ?? 0,
   })), [cart]);
 
-  const quotePreview = useMemo(() => evaluateCornerAwareCheckout({
-    verifiedItems: itemsForEval,
-    cornersMap,
-    storeSettings,
-    activePromo: appliedPromo,
-    roadDistFromAnchor: hasDeliveryPin ? roadDistanceKm : null,
-    customerCoords: hasDeliveryPin ? deliveryCoords : null,
-    anchorCoords: { lat: storeLat, lng: storeLng },
-  }), [itemsForEval, cornersMap, storeSettings, appliedPromo, hasDeliveryPin, roadDistanceKm, deliveryCoords, storeLat, storeLng]);
+  const routeOriginsSig = useMemo(
+    () => itemsForEval.map((i) => String(i.cornerId || 'main')).toSorted().join(','),
+    [itemsForEval]
+  );
 
-  const distEval = useMemo(() => (
-    quotePreview.distanceEval || resolveOrderDistanceAndRules({
+  useEffect(() => {
+    if (!hasDeliveryPin) return undefined;
+    let active = true;
+    resolveOrderDistanceAndRulesAsync({
+      items: itemsForEval,
+      cornersMap,
+      storeSettings,
+      customerCoords: { lat: deliveryCoords.lat, lng: deliveryCoords.lng },
+      anchorCoords: { lat: storeLat, lng: storeLng },
+    })
+      .then((res) => {
+        if (active && res && res.distanceKm !== null) {
+          setLiveRouteVersion((v) => v + 1);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [hasDeliveryPin, deliveryCoords.lat, deliveryCoords.lng, storeLat, storeLng, routeOriginsSig]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const quotePreview = useMemo(() => {
+    void liveRouteVersion;
+    return evaluateCornerAwareCheckout({
+      verifiedItems: itemsForEval,
+      cornersMap,
+      storeSettings,
+      activePromo: appliedPromo,
+      roadDistFromAnchor: hasDeliveryPin ? roadDistanceKm : null,
+      customerCoords: hasDeliveryPin ? deliveryCoords : null,
+      anchorCoords: { lat: storeLat, lng: storeLng },
+    });
+  }, [itemsForEval, cornersMap, storeSettings, appliedPromo, hasDeliveryPin, roadDistanceKm, deliveryCoords, storeLat, storeLng, liveRouteVersion]);
+
+  const distEval = useMemo(() => {
+    void liveRouteVersion;
+    return quotePreview.distanceEval || resolveOrderDistanceAndRules({
       items: itemsForEval,
       cornersMap,
       storeSettings,
       customerCoords: hasDeliveryPin ? deliveryCoords : null,
       anchorCoords: { lat: storeLat, lng: storeLng },
       roadDistOverride: hasDeliveryPin ? roadDistanceKm : null,
-    })
-  ), [quotePreview.distanceEval, itemsForEval, cornersMap, storeSettings, hasDeliveryPin, deliveryCoords, storeLat, storeLng, roadDistanceKm]);
+    });
+  }, [quotePreview.distanceEval, itemsForEval, cornersMap, storeSettings, hasDeliveryPin, deliveryCoords, storeLat, storeLng, roadDistanceKm, liveRouteVersion]);
 
   const effectiveDistanceKm = distEval.distanceKm ?? roadDistanceKm;
   const effectiveMaxRadiusKm = distEval.maxRadiusKm || maxRadiusKm;
@@ -465,7 +531,9 @@ export function CartPage({
   const maxActiveLimit = Number(storeSettings?.maxActiveOrdersPerCustomer) || 0;
   const isActiveOrdersLimitReached = maxActiveLimit > 0 && activeOrdersCount >= maxActiveLimit;
 
-  const hasUnavailableCartItems = cart.some((e) => e.dish?.inStockNow === false);
+  const hasUnavailableCartItems = cart.some(
+    (e) => e.dish?.inStockNow === false || (e.portion?.isUnifiedPortion && e.portion?.inStock === false)
+  );
   const minOrderValue = Number(storeSettings?.minOrderValue || storeSettings?.minOrder) || 0;
   const belowMinOrder = minOrderValue > 0 && displaySubtotal < minOrderValue;
 
@@ -523,8 +591,10 @@ export function CartPage({
       price: entry.unitPrice,
       qty: entry.quantity,
       quantity: entry.quantity,
-      portionId: entry.portion?.id || null,
-      spiceLevel: entry.spiceLevel || null,
+      portion: entry.portion?.isUnifiedPortion ? entry.portion.key : (entry.portion?.key || null),
+      portionId: entry.portion?.isUnifiedPortion ? null : (entry.portion?.id || null),
+      ...(entry.spiceLevel ? { spiceLevel: entry.spiceLevel } : {}),
+      ...(entry.sauce ? { sauce: entry.sauce } : {}),
       ingredientQuantities: entry.ingredientQuantities || undefined,
       instructions: deliveryNote.trim() || (!includeCutlery ? 'No cutlery requested' : undefined),
       cornerId: entry.dish.cornerId || null,
@@ -590,7 +660,7 @@ export function CartPage({
   };
 
   const handlePlaceOrder = async () => {
-    if (isCheckoutBlocked || placingOrder) return;
+    if (isCheckoutBlocked || placingOrder || placingOrderRef.current) return;
     setCheckoutError('');
 
     const nameClean = customerName.trim();
@@ -640,6 +710,8 @@ export function CartPage({
       return;
     }
 
+    redirectingToPaymentRef.current = false;
+    placingOrderRef.current = true;
     setPlacingOrder(true);
     try {
       const quote = await runVerifiedCheckout();
@@ -694,6 +766,54 @@ export function CartPage({
         }
       }
 
+      // Prevent creating a second #TAJ- order while a non-terminal Cashfree payment is still verifying/recovering
+      const existingPendingMeta = loadPendingOnlineOrderDraft();
+      const isRecoveryTimerActive = Boolean(isOnlinePaymentRecoveringRef?.current);
+      if (isRecoveryTimerActive || (existingPendingMeta?.draft && existingPendingMeta.ageMs < 90000)) {
+        const pendingDraft = existingPendingMeta?.draft;
+        if (pendingDraft?.cfOrderId) {
+          try {
+            const preVerifyData = await verifyCashfreePayment({
+              cfOrderId: pendingDraft.cfOrderId,
+              orderId: pendingDraft.id,
+              trackingToken: pendingDraft.trackingToken || '',
+            });
+            if (preVerifyData?.paid) {
+              setCheckoutOpen(false);
+              await onFinalizeVerifiedOnlineOrder?.(preVerifyData.order, pendingDraft, pendingDraft.id);
+              return;
+            }
+            const preStatus = String(preVerifyData?.paymentStatus || '').toUpperCase();
+            const isPreTerminal = Boolean(
+              preVerifyData &&
+              preVerifyData.paid === false &&
+              ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(preStatus)
+            );
+            if (isPreTerminal || preVerifyData?.conflictRefundInitiated) {
+              clearPendingOnlineOrderDraft();
+            } else {
+              onStartOnlinePaymentPoller?.(pendingDraft, pendingDraft.id, pendingDraft.cfOrderId, pendingDraft.trackingToken || '');
+              const waitMsg = `⏳ Still verifying your previous online payment for ${pendingDraft.id}. Please wait a moment.`;
+              onNotify?.(waitMsg);
+              setCheckoutError(waitMsg);
+              return;
+            }
+          } catch {
+            if (isRecoveryTimerActive) {
+              const waitMsg = '⏳ Verifying your previous online payment. Please wait a few seconds before trying again.';
+              onNotify?.(waitMsg);
+              setCheckoutError(waitMsg);
+              return;
+            }
+          }
+        } else if (isRecoveryTimerActive) {
+          const waitMsg = '⏳ Verifying your previous online payment. Please wait a few seconds before trying again.';
+          onNotify?.(waitMsg);
+          setCheckoutError(waitMsg);
+          return;
+        }
+      }
+
       if (activePaymentMethod === 'cashfree') {
         const clientOrderId = `#TAJ-${Math.floor(100000 + Math.random() * 900000)}`;
         const returnUrl = `${window.location.origin}/?cf_return=1&cf_order_id={order_id}`;
@@ -736,12 +856,98 @@ export function CartPage({
         }
         if (cfRes?.orderId && cfRes?.trackingToken) {
           saveTrackedOrderLookup(cfRes.orderId, cfRes.trackingToken);
+          try {
+            getCustomerSession()
+              .then((sess) =>
+                syncActivePushSubscriptionForOrder({
+                  orderId: cfRes.orderId,
+                  customerPhone: cleanPhone,
+                  trackingToken: cfRes.trackingToken,
+                  accessToken: sess?.access_token || ''
+                })
+              )
+              .catch(() => {});
+          } catch {}
         }
-        await launchCashfreeCheckout({
+        let pendingDraft = null;
+        if (cfRes?.cfOrderId && cfRes?.orderId) {
+          pendingDraft = {
+            id: cfRes.orderId,
+            cfOrderId: cfRes.cfOrderId,
+            trackingToken: cfRes.trackingToken || '',
+            customerName: nameClean,
+            customerPhone: cleanPhone,
+            amount: quote.numericTotal,
+            createdAt: Date.now(),
+          };
+          savePendingOnlineOrderDraft(pendingDraft);
+        }
+        const cfResult = await launchCashfreeCheckout({
           paymentSessionId: cfRes?.paymentSessionId,
           env: cashfreeStatus.env,
           paymentUrl: cfRes?.paymentUrl,
         });
+        if (cfResult && cfResult.redirect) {
+          redirectingToPaymentRef.current = true;
+          return;
+        }
+        if (cfResult && cfResult.error) {
+          let isTerminalErr = false;
+          try {
+            const vErrData = await verifyCashfreePayment({
+              cfOrderId: cfRes.cfOrderId,
+              orderId: cfRes.orderId,
+              trackingToken: cfRes.trackingToken || '',
+            });
+            if (vErrData?.paid) {
+              setCheckoutOpen(false);
+              await onFinalizeVerifiedOnlineOrder?.(vErrData.order, pendingDraft, cfRes.orderId);
+              return;
+            }
+            const errTx = String(vErrData?.paymentStatus || '').toUpperCase();
+            isTerminalErr = Boolean(
+              vErrData &&
+              vErrData.paid === false &&
+              ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(errTx)
+            );
+          } catch {}
+          if (isTerminalErr) {
+            clearPendingOnlineOrderDraft();
+            setCheckoutError(cfResult.error.message || 'Payment was cancelled or could not be completed. Your basket is still saved.');
+          } else {
+            const pendMsg = cfResult.error.message || 'Payment window closed. If money was debited, your order will auto-confirm shortly once verified.';
+            setCheckoutError(pendMsg);
+            onNotify?.(`⏳ ${pendMsg}`);
+            if (pendingDraft) {
+              onStartOnlinePaymentPoller?.(pendingDraft, cfRes.orderId, cfRes.cfOrderId, cfRes.trackingToken || '');
+            }
+          }
+          return;
+        }
+        try {
+          const vData = await verifyCashfreePayment({
+            cfOrderId: cfRes.cfOrderId,
+            orderId: cfRes.orderId,
+            trackingToken: cfRes.trackingToken || '',
+          });
+          if (vData?.paid) {
+            setCheckoutOpen(false);
+            await onFinalizeVerifiedOnlineOrder?.(vData.order, pendingDraft, cfRes.orderId);
+            return;
+          }
+          const txStatus = String(vData?.paymentStatus || '').toUpperCase();
+          if (vData && vData.paid === false && ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+            clearPendingOnlineOrderDraft();
+            setCheckoutError('Payment was not completed. Your basket is still saved.');
+            return;
+          }
+        } catch {}
+        if (pendingDraft) {
+          onStartOnlinePaymentPoller?.(pendingDraft, cfRes.orderId, cfRes.cfOrderId, cfRes.trackingToken || '');
+          const verifyMsg = 'Payment verification is in progress. If money was debited, your order will confirm automatically.';
+          setCheckoutError(`⏳ ${verifyMsg}`);
+          onNotify?.(`⏳ ${verifyMsg}`);
+        }
         return;
       }
 
@@ -856,7 +1062,10 @@ export function CartPage({
       }
       setCheckoutError(err?.message || 'Could not place order. Please review your details and retry.');
     } finally {
-      setPlacingOrder(false);
+      if (!redirectingToPaymentRef.current) {
+        placingOrderRef.current = false;
+        setPlacingOrder(false);
+      }
     }
   };
 
@@ -1001,7 +1210,8 @@ export function CartPage({
 
           <div className="space-y-2.5">
             {cart.map((entry) => {
-              const itemUnavailable = entry.dish?.inStockNow === false;
+              const portionUnavailable = Boolean(entry.portion?.isUnifiedPortion && entry.portion?.inStock === false);
+              const itemUnavailable = entry.dish?.inStockNow === false || portionUnavailable;
               return (
                 <div
                   key={entry.cartKey}
@@ -1024,7 +1234,7 @@ export function CartPage({
                         </h3>
                         {itemUnavailable && (
                           <span className="inline-block text-[10px] font-extrabold text-[#DC2626] mt-0.5">
-                            {entry.dish.stockReason || 'Currently out of stock'} — remove to checkout
+                            {portionUnavailable ? `${entry.portion?.label || 'Portion'} Sold Out` : (entry.dish.stockReason || 'Currently out of stock')} — remove to checkout
                           </span>
                         )}
                       </div>
@@ -1042,6 +1252,7 @@ export function CartPage({
                       {[
                         entry.portion?.label,
                         entry.spiceLevel,
+                        entry.sauce,
                         entry.addOns?.length ? `+${entry.addOns.length} extra` : null,
                       ]
                         .filter(Boolean)

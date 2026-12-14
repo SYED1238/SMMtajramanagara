@@ -1,6 +1,8 @@
 import React from 'react';
 import { X, Utensils, Check, ChevronRight } from 'lucide-react';
 import { DishImage } from './DishImage';
+import { isTransparentCategoryCutoutUrl } from '../services/dataService';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 export function CategoryExplorerModal({
   open,
@@ -12,6 +14,7 @@ export function CategoryExplorerModal({
   onSelectCategory,
   onClose,
 }) {
+  useModalScrollLock(open);
   if (!open) return null;
 
   const allEntries = [
@@ -32,7 +35,10 @@ export function CategoryExplorerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#180B10]/55 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      data-scroll-lock-overlay="open"
+      role="dialog"
+      aria-modal="true"
+      className="taj-modal-backdrop fixed inset-0 z-50 bg-[#180B10]/55 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
       onClick={onClose}
     >
       <div
@@ -85,7 +91,13 @@ export function CategoryExplorerModal({
                     alt={entry.label}
                     tint={entry.tint}
                     emoji={entry.emoji || '🍽️'}
-                    className={`w-full h-full ${entry.id === null ? 'object-contain bg-[#2B0E1A] p-1' : 'object-cover'}`}
+                    className={`w-full h-full ${
+                      entry.id === null
+                        ? 'object-contain bg-[#2B0E1A] p-1'
+                        : isTransparentCategoryCutoutUrl(entry.image)
+                        ? 'object-contain bg-transparent'
+                        : 'object-cover'
+                    }`}
                   />
                   {isSelected && (
                     <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[var(--taj-pine)] text-white flex items-center justify-center border border-white">

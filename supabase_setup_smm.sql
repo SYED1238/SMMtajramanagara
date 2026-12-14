@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS public.dishes (
   tint TEXT DEFAULT '#F5EAE7',
   description TEXT DEFAULT '',
   portions JSONB DEFAULT '[]'::jsonb,
+  portion_variants JSONB DEFAULT NULL,
   spice_levels JSONB DEFAULT '[]'::jsonb,
   ingredients JSONB DEFAULT '[]'::jsonb,
   instructions JSONB DEFAULT '[]'::jsonb,
@@ -94,6 +95,8 @@ ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS stock_out_date TEXT DEFAULT N
 ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS combo_items JSONB DEFAULT NULL;
 ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS corner_id TEXT DEFAULT NULL;
 ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS stock_out_mode TEXT DEFAULT NULL;
+ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS portion_variants JSONB DEFAULT NULL;
+ALTER TABLE public.dishes ADD COLUMN IF NOT EXISTS detail_options JSONB DEFAULT NULL;
 
 DO $$
 BEGIN
@@ -376,74 +379,62 @@ ALTER TABLE public.cod_blocked_customers ENABLE ROW LEVEL SECURITY;
 
 -- Store Settings: Public read, service_role manage
 DROP POLICY IF EXISTS "public_read_store_settings" ON public.store_settings;
+-- Store Settings: Public read excluding sensitive riders_roster, writes service_role only
 DROP POLICY IF EXISTS "store_settings_public_read" ON public.store_settings;
+DROP POLICY IF EXISTS "public_read_store_settings" ON public.store_settings;
 DROP POLICY IF EXISTS "service_role_manage_store_settings" ON public.store_settings;
-REVOKE INSERT, UPDATE, DELETE ON TABLE public.store_settings FROM anon, public, authenticated;
-GRANT SELECT ON TABLE public.store_settings TO anon, authenticated, public;
+REVOKE ALL ON TABLE public.store_settings FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.store_settings TO anon, authenticated;
 GRANT ALL ON TABLE public.store_settings TO service_role;
-CREATE POLICY "store_settings_public_read" ON public.store_settings FOR SELECT USING (true);
+CREATE POLICY "public_read_store_settings" ON public.store_settings FOR SELECT TO anon, authenticated USING (id <> 'riders_roster');
 CREATE POLICY "service_role_manage_store_settings" ON public.store_settings FOR ALL TO service_role USING (true) WITH CHECK (true);
 
--- Categories: Public read, service_role manage
+-- Categories: Public read, writes service_role only
 DROP POLICY IF EXISTS "public_read_categories" ON public.categories;
 DROP POLICY IF EXISTS "categories_public_read" ON public.categories;
 DROP POLICY IF EXISTS "service_role_manage_categories" ON public.categories;
-REVOKE INSERT, UPDATE, DELETE ON TABLE public.categories FROM anon, public, authenticated;
-GRANT SELECT ON TABLE public.categories TO anon, authenticated, public;
+REVOKE ALL ON TABLE public.categories FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.categories TO anon, authenticated;
 GRANT ALL ON TABLE public.categories TO service_role;
-CREATE POLICY "categories_public_read" ON public.categories FOR SELECT USING (true);
+CREATE POLICY "public_read_categories" ON public.categories FOR SELECT TO anon, authenticated USING (true);
 CREATE POLICY "service_role_manage_categories" ON public.categories FOR ALL TO service_role USING (true) WITH CHECK (true);
 
--- Dishes: Public read, service_role manage
+-- Dishes: Public read, writes service_role only
 DROP POLICY IF EXISTS "public_read_dishes" ON public.dishes;
 DROP POLICY IF EXISTS "dishes_public_read" ON public.dishes;
 DROP POLICY IF EXISTS "service_role_manage_dishes" ON public.dishes;
-REVOKE INSERT, UPDATE, DELETE ON TABLE public.dishes FROM anon, public, authenticated;
-GRANT SELECT ON TABLE public.dishes TO anon, authenticated, public;
+REVOKE ALL ON TABLE public.dishes FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.dishes TO anon, authenticated;
 GRANT ALL ON TABLE public.dishes TO service_role;
-CREATE POLICY "dishes_public_read" ON public.dishes FOR SELECT USING (true);
+CREATE POLICY "public_read_dishes" ON public.dishes FOR SELECT TO anon, authenticated USING (true);
 CREATE POLICY "service_role_manage_dishes" ON public.dishes FOR ALL TO service_role USING (true) WITH CHECK (true);
 
--- Orders: Strictly locked (no anon read/write; service_role manages)
+-- Orders: Strictly locked (no anon/authenticated read or write; service_role manages via server gateway)
 DROP POLICY IF EXISTS "orders_select_owner_or_staff" ON public.orders;
 DROP POLICY IF EXISTS "service_manage_orders" ON public.orders;
 DROP POLICY IF EXISTS "service_role_manage_orders" ON public.orders;
-REVOKE ALL ON TABLE public.orders FROM anon, public;
-REVOKE INSERT, UPDATE, DELETE ON TABLE public.orders FROM authenticated;
-GRANT SELECT ON TABLE public.orders TO authenticated;
+REVOKE ALL ON TABLE public.orders FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.orders TO service_role;
-CREATE POLICY "orders_select_owner_or_staff" ON public.orders
-  FOR SELECT TO authenticated
-  USING (
-    (auth.uid() IS NOT NULL AND auth.uid()::text = user_id)
-    OR (auth.jwt() ->> 'email' IS NOT NULL AND LOWER(auth.jwt() ->> 'email') = LOWER(customer_email))
-    OR (auth.jwt() -> 'app_metadata' ->> 'role') IN ('admin', 'staff', 'rider', 'owner')
-    OR auth.role() = 'service_role'
-  );
 CREATE POLICY "service_role_manage_orders" ON public.orders FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- Riders: service_role only (protects PINs & payouts)
 DROP POLICY IF EXISTS "service_role_manage_riders" ON public.riders;
-REVOKE ALL ON TABLE public.riders FROM anon, authenticated, public;
+REVOKE ALL ON TABLE public.riders FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.riders TO service_role;
 CREATE POLICY "service_role_manage_riders" ON public.riders FOR ALL TO service_role USING (true) WITH CHECK (true);
 
--- User Addresses: owner/staff/service_role only
+-- User Addresses: Authenticated owners only (zero anon access) + service_role
 DROP POLICY IF EXISTS "owner_manage_user_addresses" ON public.user_addresses;
-REVOKE ALL ON TABLE public.user_addresses FROM anon, public;
-GRANT ALL ON TABLE public.user_addresses TO authenticated, service_role;
-CREATE POLICY "owner_manage_user_addresses" ON public.user_addresses
-  FOR ALL USING (
-    (auth.uid() IS NOT NULL AND auth.uid()::text = user_id)
-    OR (auth.jwt() ->> 'email' IS NOT NULL AND auth.jwt() ->> 'email' = user_email)
-    OR (auth.jwt() -> 'app_metadata' ->> 'role') IN ('admin', 'staff', 'rider', 'owner')
-    OR auth.role() = 'service_role'
-  ) WITH CHECK (
-    (auth.uid() IS NOT NULL AND auth.uid()::text = user_id)
-    OR (auth.jwt() ->> 'email' IS NOT NULL AND auth.jwt() ->> 'email' = user_email)
-    OR (auth.jwt() -> 'app_metadata' ->> 'role') IN ('admin', 'staff', 'rider', 'owner')
-    OR auth.role() = 'service_role'
-  );
+DROP POLICY IF EXISTS "authenticated_manage_own_addresses" ON public.user_addresses;
+DROP POLICY IF EXISTS "service_role_manage_user_addresses" ON public.user_addresses;
+REVOKE ALL ON TABLE public.user_addresses FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_addresses TO authenticated;
+GRANT ALL ON TABLE public.user_addresses TO service_role;
+CREATE POLICY "authenticated_manage_own_addresses" ON public.user_addresses
+  FOR ALL TO authenticated
+  USING (auth.uid() IS NOT NULL AND auth.uid()::text = user_id)
+  WITH CHECK (auth.uid() IS NOT NULL AND auth.uid()::text = user_id);
+CREATE POLICY "service_role_manage_user_addresses" ON public.user_addresses FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- Corners, Corner Pricing, Corner Payouts & COD Blocks: service_role only
 DROP POLICY IF EXISTS "service_role_manage_corners" ON public.corners;
@@ -497,6 +488,54 @@ DROP POLICY IF EXISTS "service_role_manage_account_deletion_requests" ON public.
 REVOKE ALL ON TABLE public.account_deletion_requests FROM anon, authenticated, public;
 GRANT ALL ON TABLE public.account_deletion_requests TO service_role;
 CREATE POLICY "service_role_manage_account_deletion_requests" ON public.account_deletion_requests FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- Web Push Subscriptions Table (Migration 28 — strict service_role-only RLS)
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  endpoint text UNIQUE NOT NULL,
+  p256dh text NOT NULL,
+  auth text NOT NULL,
+  customer_phone text DEFAULT NULL,
+  order_id text DEFAULT NULL,
+  user_agent text DEFAULT NULL,
+  created_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now()),
+  updated_at timestamptz NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_customer_phone ON public.push_subscriptions (customer_phone);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_order_id ON public.push_subscriptions (order_id);
+
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_manage_push_subscriptions" ON public.push_subscriptions;
+REVOKE ALL ON TABLE public.push_subscriptions FROM anon, authenticated, public;
+GRANT ALL ON TABLE public.push_subscriptions TO service_role;
+CREATE POLICY "service_role_manage_push_subscriptions" ON public.push_subscriptions FOR ALL TO service_role USING (true) WITH CHECK (true);
+
+-- Resend Email Dispatch & Idempotency Log (Migration 23 — strict service_role-only RLS)
+CREATE TABLE IF NOT EXISTS public.email_dispatch_log (
+  dispatch_key TEXT PRIMARY KEY,
+  email_type TEXT NOT NULL,
+  recipient_email TEXT NOT NULL,
+  user_id TEXT DEFAULT NULL,
+  order_id TEXT DEFAULT NULL,
+  resend_email_id TEXT DEFAULT NULL,
+  send_count INTEGER NOT NULL DEFAULT 1,
+  last_sent_at BIGINT NOT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+  CONSTRAINT chk_email_dispatch_type CHECK (
+    email_type IN ('welcome', 'order_confirmed', 'payment_receipt', 'order_delivered_invoice', 'custom')
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_dispatch_log_recipient_type ON public.email_dispatch_log (recipient_email, email_type);
+CREATE INDEX IF NOT EXISTS idx_email_dispatch_log_order_id ON public.email_dispatch_log (order_id) WHERE order_id IS NOT NULL;
+
+ALTER TABLE public.email_dispatch_log ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "service_role_manage_email_dispatch_log" ON public.email_dispatch_log;
+REVOKE ALL ON TABLE public.email_dispatch_log FROM anon, authenticated, public;
+GRANT ALL ON TABLE public.email_dispatch_log TO service_role;
+CREATE POLICY "service_role_manage_email_dispatch_log" ON public.email_dispatch_log FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- ----------------------------------------------------------------------------
 -- 3. INTEGRITY TRIGGERS & SECURITY DEFINER RPCS
@@ -622,6 +661,7 @@ BEGIN
   END IF;
 
   CASE OLD.status
+    WHEN 'pending_payment' THEN old_rank := -1;
     WHEN 'pending' THEN old_rank := 0;
     WHEN 'accepted' THEN old_rank := 1;
     WHEN 'cooking' THEN old_rank := 2;
@@ -633,6 +673,7 @@ BEGIN
   END CASE;
 
   CASE NEW.status
+    WHEN 'pending_payment' THEN new_rank := -1;
     WHEN 'pending' THEN new_rank := 0;
     WHEN 'accepted' THEN new_rank := 1;
     WHEN 'cooking' THEN new_rank := 2;
@@ -649,7 +690,8 @@ BEGIN
 
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql
+SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_prevent_order_status_reversal ON public.orders;
 CREATE TRIGGER trg_prevent_order_status_reversal
@@ -714,7 +756,8 @@ BEGIN
   END IF;
   RAISE EXCEPTION 'Orders cannot be deleted: Orders are permanent financial and audit records.';
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql
+SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_prevent_order_deletion ON public.orders;
 CREATE TRIGGER trg_prevent_order_deletion
@@ -748,7 +791,7 @@ CREATE OR REPLACE FUNCTION public.delete_category_cascade(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
     v_target_key TEXT;

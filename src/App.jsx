@@ -9,17 +9,33 @@ import {
   isCornerOwnedCategory,
   isCornerOwnedDish,
   resolveStoreStatusMode,
+  getStoreClosedDisplayInfo,
   resolveStoreBranch,
   resolveOrderDistanceAndRules,
   normalizeCornerRecord,
   applyCornerDistanceConfigsMap,
+  applyCornerPrepTimesMap,
+  normalizePortionVariants,
+  resolveDishPortion,
+  stripHalfFullFromDishName,
+  resolveDishDetailPresentation,
   computeLoyaltyPoints,
   loadTrackedOrderLookups,
   saveTrackedOrderLookup,
   syncCustomerOrders,
   cancelGuestOrder,
   verifyCashfreePayment,
+  createMidDeliveryCashfreeOrder,
+  launchCashfreeMidDeliveryCheckout,
+  applyMidDeliveryPaymentToOrderList,
+  loadPendingOnlineOrderDraft,
+  clearPendingOnlineOrderDraft,
+  normalizeOrderFromDb,
+  isOrderPaidOnline,
+  canPayOrderMidDelivery,
+  getOrderNumericTotal,
   loadCustomerAddresses,
+  healCustomerAddressesRoadDistances,
   saveCustomerAddressRecord,
   deleteCustomerAddressRecord,
   setDefaultCustomerAddressRecord,
@@ -35,6 +51,7 @@ import {
   signOutCustomer,
   updateCustomerMetadata,
 } from './services/supabaseClient';
+import { syncActivePushSubscriptionForOrder } from '../notificationService.js';
 import { AppShell } from './components/AppShell';
 import { StoreStatusBanner } from './components/StoreStatusBanner';
 import { TopBar } from './components/TopBar';
@@ -47,11 +64,13 @@ import { ProfilePage } from './components/ProfilePage';
 import { BottomNav } from './components/BottomNav';
 import { DishDetailModal } from './components/DishDetailModal';
 import { CategoryExplorerModal } from './components/CategoryExplorerModal';
+import { CornersExplorerModal } from './components/CornersExplorerModal';
 import { TrackOrderModal } from './components/TrackOrderModal';
 import { MyOrdersModal } from './components/MyOrdersModal';
 import { AvatarPickerModal } from './components/AvatarPickerModal';
 import { AddressPickerModal } from './components/AddressPickerModal';
 import { DeleteAccountModal } from './components/DeleteAccountModal';
+import { syncPageScrollLock } from './utils/scrollLock';
 
 const DEFAULT_SETTINGS = {
   orderAlerts: true,
@@ -117,6 +136,63 @@ function resolveAvatarById(avatarId, genderHint) {
   return null;
 }
 
+const WEEKLY_WELCOME_EMAIL_STORAGE_KEY = 'smm_taj_weekly_welcome_email_map';
+const WEEKLY_WELCOME_EMAIL_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+const welcomeEmailInFlight = new Set();
+
+async function triggerWeeklyWelcomeEmail(session) {
+  try {
+    const accessToken = session?.access_token;
+    const email = String(session?.user?.email || '').trim().toLowerCase();
+    if (
+      !accessToken ||
+      !email ||
+      email === 'foodie.google@gmail.com' ||
+      email === 'customer@smmtajimperia.com' ||
+      email === 'customer@smmtaj.com' ||
+      email === 'customer@saveraparadise.com'
+    ) {
+      return;
+    }
+    if (welcomeEmailInFlight.has(email)) return;
+
+    const now = Date.now();
+    let cacheMap = {};
+    try {
+      cacheMap = JSON.parse(localStorage.getItem(WEEKLY_WELCOME_EMAIL_STORAGE_KEY) || '{}') || {};
+    } catch {
+      cacheMap = {};
+    }
+    const lastCheckedAt = Number(cacheMap[email] || 0);
+    if (lastCheckedAt > 0 && (now - lastCheckedAt) < WEEKLY_WELCOME_EMAIL_COOLDOWN_MS) {
+      return;
+    }
+
+    welcomeEmailInFlight.add(email);
+    try {
+      const resp = await fetch('/api/customer-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`
+        },
+        body: JSON.stringify({ action: 'send_welcome' })
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (data?.sent || data?.throttled) {
+          cacheMap[email] = now;
+          try {
+            localStorage.setItem(WEEKLY_WELCOME_EMAIL_STORAGE_KEY, JSON.stringify(cacheMap));
+          } catch {}
+        }
+      }
+    } finally {
+      welcomeEmailInFlight.delete(email);
+    }
+  } catch {}
+}
+
 export default function App({ onNavigatePath }) {
   const [activeTab, setActiveTab] = useState('home'); // 'home' | 'menu' | 'cart' | 'offers' | 'profile'
   const [categories, setCategories] = useState([]);
@@ -159,6 +235,7 @@ export default function App({ onNavigatePath }) {
   // Kitchen Working Status state: 'open' | 'rush' | 'closed'
   const [statusMode, setStatusMode] = useState('open');
   const [rushRemainingSeconds, setRushRemainingSeconds] = useState(0);
+  const [closedTickMs, setClosedTickMs] = useState(() => Date.now());
 
   const [theme, setTheme] = useState(() => {
     try {
@@ -196,11 +273,22 @@ export default function App({ onNavigatePath }) {
 
   // Modals
   const [categoryExplorerOpen, setCategoryExplorerOpen] = useState(false);
+  const [cornersExplorerOpen, setCornersExplorerOpen] = useState(false);
   const [trackModalOpen, setTrackModalOpen] = useState(false);
+  const [preferredTrackOrderId, setPreferredTrackOrderId] = useState(null);
+  const [trackingDeepLinkLoading, setTrackingDeepLinkLoading] = useState(false);
+  const trackingDeepLinkReqRef = useRef(0);
   const [myOrdersModalOpen, setMyOrdersModalOpen] = useState(false);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [addressModalOpen, setAddressModalOpen] = useState(false);
   const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [midPayLoadingOrderId, setMidPayLoadingOrderId] = useState(null);
+  const midPayRecoveryTimerRef = useRef(null);
+  const isMidPayRedirectingRef = useRef(false);
+  const onlinePayRecoveryTimerRef = useRef(null);
+  const isRecoveringOnlinePayRef = useRef(false);
+  const lastOnlineRecoveryCheckAtRef = useRef(0);
+  const forceOnlineRecoveryPollerRef = useRef(false);
   const [addressPickerFromCart, setAddressPickerFromCart] = useState(false);
   const [editingAddress, setEditingAddress] = useState(null);
   const [resumeCheckoutNonce, setResumeCheckoutNonce] = useState(0);
@@ -211,7 +299,8 @@ export default function App({ onNavigatePath }) {
   const hydratedCorners = useMemo(() => {
     if (!Array.isArray(corners) || corners.length === 0) return [];
     const withCfg = applyCornerDistanceConfigsMap(corners, storeSettings?.cornerDistanceConfigs);
-    return withCfg
+    const withPrep = applyCornerPrepTimesMap(withCfg, storeSettings?.cornerPrepTimes);
+    return withPrep
       .map((c, idx) => {
         const norm = normalizeCornerRecord(c);
         if (!norm || !norm.id) return null;
@@ -225,7 +314,7 @@ export default function App({ onNavigatePath }) {
         };
       })
       .filter(Boolean);
-  }, [corners, storeSettings?.cornerDistanceConfigs]);
+  }, [corners, storeSettings?.cornerDistanceConfigs, storeSettings?.cornerPrepTimes]);
 
   const cornersMap = useMemo(() => {
     const map = new Map();
@@ -334,7 +423,9 @@ export default function App({ onNavigatePath }) {
     setActiveCategory(null);
   }, []);
 
+  const branchAnchorRef = useRef({ lat: 12.7214574, lng: 77.2829333 });
   const selectedBranch = useMemo(() => resolveStoreBranch(storeSettings), [storeSettings]);
+  branchAnchorRef.current = { lat: selectedBranch.lat, lng: selectedBranch.lng };
   const addressPickerZone = useMemo(() => {
     const fallback = {
       lat: selectedBranch.lat,
@@ -442,6 +533,19 @@ export default function App({ onNavigatePath }) {
         phone: targetPhone || 'guest',
       });
       setSavedAddresses(list);
+      healCustomerAddressesRoadDistances({
+        user: targetUser,
+        phone: targetPhone || 'guest',
+        addresses: list,
+        anchorLat: branchAnchorRef.current.lat,
+        anchorLng: branchAnchorRef.current.lng,
+      })
+        .then((healed) => {
+          if (healed?.updated && Array.isArray(healed.addresses)) {
+            setSavedAddresses(healed.addresses);
+          }
+        })
+        .catch(() => {});
     } catch {}
   }, [authUser, userPhone]);
 
@@ -502,10 +606,20 @@ export default function App({ onNavigatePath }) {
           changed = true;
           continue;
         }
-        const livePortion = entry.portion?.id
-          ? (liveDish.portions || []).find((p) => p.id === entry.portion.id) || null
-          : null;
-        const portionDelta = livePortion ? Number(livePortion.delta || 0) : 0;
+        const pv = normalizePortionVariants(liveDish.portionVariants ?? liveDish.portion_variants);
+        let livePortion = null;
+        let baseDishPrice = liveDish.price;
+        if (pv && pv.enabled) {
+          const reqKey = entry.portion?.key || entry.portion?.id || '';
+          const matchedP = resolveDishPortion(liveDish, reqKey, '', { preferInStock: false })?.portion || pv.portions[1];
+          livePortion = matchedP ? { ...matchedP, id: matchedP.key, isUnifiedPortion: true } : null;
+          baseDishPrice = matchedP ? Number(matchedP.price || liveDish.price) : liveDish.price;
+        } else {
+          livePortion = entry.portion?.id
+            ? (liveDish.portions || []).find((p) => p.id === entry.portion.id) || null
+            : null;
+          baseDishPrice = liveDish.price + (livePortion ? Number(livePortion.delta || 0) : 0);
+        }
         let extraCost = 0;
         if (entry.ingredientQuantities && typeof entry.ingredientQuantities === 'object') {
           for (const ing of liveDish.ingredients || []) {
@@ -514,8 +628,13 @@ export default function App({ onNavigatePath }) {
             extraCost += Math.max(0, qty - base) * (Number(ing.extraPrice) || 0);
           }
         }
-        const liveUnitPrice = Math.max(1, liveDish.price + portionDelta + extraCost);
-        if (liveUnitPrice !== entry.unitPrice || liveDish.inStockNow !== entry.dish.inStockNow || liveDish.image !== entry.dish.image) {
+        const liveUnitPrice = Math.max(1, baseDishPrice + extraCost);
+        if (
+          liveUnitPrice !== entry.unitPrice ||
+          liveDish.inStockNow !== entry.dish.inStockNow ||
+          liveDish.image !== entry.dish.image ||
+          Boolean(livePortion?.inStock === false) !== Boolean(entry.portion?.inStock === false)
+        ) {
           changed = true;
         }
         next.push({
@@ -529,6 +648,437 @@ export default function App({ onNavigatePath }) {
     });
   }, [menuItems, menuLoadedOnce, rawDishes.length]);
 
+  const clearPendingMidPayMeta = useCallback(() => {
+    try {
+      window.sessionStorage.removeItem('smm_pending_mid_pay');
+      window.localStorage.removeItem('smm_pending_mid_pay');
+    } catch {}
+  }, []);
+
+  const finalizeMidDeliveryPayment = useCallback(async (serverOrder, fallbackOrderId = null) => {
+    if (midPayRecoveryTimerRef.current) {
+      clearInterval(midPayRecoveryTimerRef.current);
+      midPayRecoveryTimerRef.current = null;
+    }
+    clearPendingMidPayMeta();
+    const rawOrdId = serverOrder?.id || fallbackOrderId || '';
+    const cleanId = String(rawOrdId).replace(/^#/, '');
+    const tok = serverOrder?.tracking_token || serverOrder?.trackingToken || '';
+    if (cleanId && tok) {
+      saveTrackedOrderLookup(`#${cleanId}`, tok);
+    }
+    setOrders((prev) => applyMidDeliveryPaymentToOrderList(prev, serverOrder, rawOrdId));
+    setMidPayLoadingOrderId(null);
+    isMidPayRedirectingRef.current = false;
+    await refreshTrackedOrders();
+    setTrackModalOpen(true);
+    showToast('✅ Paid Online! ₹0 to collect at delivery — rider & kitchen updated live!');
+  }, [clearPendingMidPayMeta, refreshTrackedOrders, showToast]);
+
+  const handlePayMidDelivery = useCallback(async (order) => {
+    if (!order || midPayLoadingOrderId) return;
+    if (!canPayOrderMidDelivery(order)) {
+      showToast(isOrderPaidOnline(order) ? '✅ This order is already paid online!' : 'This order can no longer be paid online.');
+      return;
+    }
+    const ordId = String(order.rawId || order.id || '').trim();
+    const cleanId = ordId.replace(/^#/, '');
+    setMidPayLoadingOrderId(cleanId || ordId);
+    isMidPayRedirectingRef.current = false;
+
+    const resetLoading = () => {
+      setMidPayLoadingOrderId(null);
+      isMidPayRedirectingRef.current = false;
+    };
+
+    try {
+      const lookups = loadTrackedOrderLookups();
+      const matchedLookup = lookups.find((l) => String(l.orderId || '').replace(/^#/, '') === cleanId);
+      const trackingToken = order.trackingToken || order.tracking_token || matchedLookup?.trackingToken || '';
+      const returnUrl = `${window.location.origin}/?payment_return=1&mid_pay=1&order_id=${encodeURIComponent(cleanId)}&cf_order_id={order_id}`;
+
+      const pgData = await createMidDeliveryCashfreeOrder({
+        orderId: ordId,
+        trackingToken,
+        returnUrl,
+        customerPhone: order.customerPhone || userPhone || undefined,
+        customerName: order.customerName || userName || undefined,
+      }).catch((err) => {
+        if (err?.data?.alreadyPaid) {
+          return { alreadyPaid: true };
+        }
+        throw err;
+      });
+
+      if (pgData?.alreadyPaid) {
+        await refreshTrackedOrders();
+        showToast('✅ This order is already paid online!');
+        resetLoading();
+        return;
+      }
+
+      if (!pgData?.success || !pgData?.cfOrderId) {
+        showToast(`⚠️ ${pgData?.message || pgData?.error || 'Could not start online payment.'}`);
+        resetLoading();
+        return;
+      }
+
+      const effToken = pgData.trackingToken || trackingToken;
+      if (effToken) {
+        try {
+          window.sessionStorage.setItem(`smm_cf_tok_${pgData.cfOrderId}`, effToken);
+        } catch {}
+      }
+      const pendingMeta = JSON.stringify({
+        orderId: pgData.orderId || ordId,
+        cfOrderId: pgData.cfOrderId,
+        trackingToken: effToken,
+        ts: Date.now()
+      });
+      try {
+        window.sessionStorage.setItem('smm_pending_mid_pay', pendingMeta);
+        window.localStorage.setItem('smm_pending_mid_pay', pendingMeta);
+      } catch {}
+
+      const verifyMidPayNow = () => verifyCashfreePayment({
+        cfOrderId: pgData.cfOrderId,
+        orderId: pgData.orderId || ordId,
+        trackingToken: effToken
+      });
+
+      if (pgData.isMock) {
+        const amt = pgData.amount || getOrderNumericTotal(order);
+        const simulatePaid = typeof window.confirm === 'function'
+          ? window.confirm(`[Local Sandbox Mode] Simulate ₹${amt} mid-delivery online payment for Order #${cleanId}?`)
+          : true;
+        if (!simulatePaid) {
+          clearPendingMidPayMeta();
+          showToast('Online payment cancelled. Order remains Cash on Delivery.');
+          resetLoading();
+          return;
+        }
+      } else {
+        const cfResult = await launchCashfreeMidDeliveryCheckout({
+          paymentSessionId: pgData.paymentSessionId,
+          cashfreeMode: pgData.cashfreeMode,
+          env: pgData.environment
+        });
+
+        if (cfResult && cfResult.redirect) {
+          isMidPayRedirectingRef.current = true;
+          return;
+        }
+
+        if (cfResult && cfResult.error) {
+          let lastData = null;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+              const vData = await verifyMidPayNow();
+              lastData = vData;
+              if (vData?.conflictRefundInitiated) {
+                clearPendingMidPayMeta();
+                await refreshTrackedOrders();
+                showToast(`⚠️ ${vData.message || 'Order was already settled; an automatic refund was initiated.'}`);
+                resetLoading();
+                return;
+              }
+              if (vData?.paid) {
+                await finalizeMidDeliveryPayment(vData.order, pgData.orderId || ordId);
+                return;
+              }
+              const txStatus = String(vData?.paymentStatus || '').toUpperCase();
+              if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+                break;
+              }
+            } catch {}
+            if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
+          }
+          const finalTx = String(lastData?.paymentStatus || '').toUpperCase();
+          if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(finalTx)) {
+            clearPendingMidPayMeta();
+            showToast(`⚠️ ${cfResult.error.message || 'Online payment cancelled. Order remains unpaid / COD.'}`);
+          } else {
+            showToast(`⏳ ${cfResult.error.message || 'Payment window closed. If money was debited, your order will update to Paid automatically.'}`);
+          }
+          resetLoading();
+          return;
+        }
+      }
+
+      const verifyData = await verifyMidPayNow();
+      if (verifyData?.conflictRefundInitiated) {
+        clearPendingMidPayMeta();
+        await refreshTrackedOrders();
+        showToast(`⚠️ ${verifyData.message || 'Order was already settled; an automatic refund was initiated.'}`);
+        resetLoading();
+        return;
+      }
+
+      if (verifyData?.success && verifyData?.paid) {
+        await finalizeMidDeliveryPayment(verifyData.order, pgData.orderId || ordId);
+        return;
+      }
+
+      showToast('⏳ Payment not confirmed yet. If debited, your order will automatically update to Paid shortly.');
+      resetLoading();
+
+      if (midPayRecoveryTimerRef.current) clearInterval(midPayRecoveryTimerRef.current);
+      const pollStart = Date.now();
+      midPayRecoveryTimerRef.current = setInterval(async () => {
+        if (Date.now() - pollStart > 90000) {
+          clearInterval(midPayRecoveryTimerRef.current);
+          midPayRecoveryTimerRef.current = null;
+          return;
+        }
+        try {
+          const pData = await verifyMidPayNow();
+          if (pData?.paid) {
+            await finalizeMidDeliveryPayment(pData.order, pgData.orderId || ordId);
+          } else if (pData?.conflictRefundInitiated) {
+            clearInterval(midPayRecoveryTimerRef.current);
+            midPayRecoveryTimerRef.current = null;
+            clearPendingMidPayMeta();
+            await refreshTrackedOrders();
+            showToast(`⚠️ ${pData.message || 'Order already settled; automatic refund initiated.'}`);
+          }
+        } catch {}
+      }, 4000);
+    } catch (err) {
+      showToast(`⚠️ ${err?.message || 'Unable to process online payment right now.'}`);
+      resetLoading();
+    }
+  }, [clearPendingMidPayMeta, finalizeMidDeliveryPayment, midPayLoadingOrderId, refreshTrackedOrders, showToast, userName, userPhone]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const recoverMidPay = async () => {
+      if (isMidPayRedirectingRef.current) {
+        isMidPayRedirectingRef.current = false;
+        setMidPayLoadingOrderId(null);
+      }
+      let rawMid = null;
+      try {
+        rawMid = window.sessionStorage.getItem('smm_pending_mid_pay') || window.localStorage.getItem('smm_pending_mid_pay');
+      } catch {}
+      if (!rawMid) return;
+      let parsed = null;
+      try { parsed = JSON.parse(rawMid); } catch {
+        clearPendingMidPayMeta();
+        return;
+      }
+      const cfOrderId = String(parsed?.cfOrderId || '').trim();
+      const orderId = String(parsed?.orderId || '').trim();
+      const ts = Number(parsed?.ts || 0);
+      if (!cfOrderId || (ts > 0 && Date.now() - ts > 2 * 60 * 60 * 1000)) {
+        clearPendingMidPayMeta();
+        return;
+      }
+      try {
+        const qp = new URLSearchParams(window.location.search);
+        if (qp.get('payment_return') === '1' && qp.get('cf_order_id') === cfOrderId) return;
+      } catch {}
+      try {
+        const res = await verifyCashfreePayment({
+          cfOrderId,
+          orderId,
+          trackingToken: parsed?.trackingToken || ''
+        });
+        if (res?.conflictRefundInitiated) {
+          clearPendingMidPayMeta();
+          await refreshTrackedOrders();
+          showToast(`⚠️ ${res.message || 'Order was already settled; automatic refund initiated.'}`);
+        } else if (res?.paid) {
+          await finalizeMidDeliveryPayment(res.order, res.orderId || orderId);
+        } else if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(String(res?.paymentStatus || '').toUpperCase())) {
+          clearPendingMidPayMeta();
+        }
+      } catch {}
+    };
+    const tId = setTimeout(recoverMidPay, 850);
+    const onVis = () => { if (!document.hidden) recoverMidPay(); };
+    const onPageShow = () => recoverMidPay();
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      clearTimeout(tId);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pageshow', onPageShow);
+      if (midPayRecoveryTimerRef.current) {
+        clearInterval(midPayRecoveryTimerRef.current);
+        midPayRecoveryTimerRef.current = null;
+      }
+    };
+  }, [clearPendingMidPayMeta, finalizeMidDeliveryPayment, refreshTrackedOrders, showToast]);
+
+  const finalizeVerifiedOnlineOrder = useCallback(async (serverOrder, fallbackDraft = null, fallbackOrderId = null) => {
+    if (onlinePayRecoveryTimerRef.current) {
+      clearInterval(onlinePayRecoveryTimerRef.current);
+      onlinePayRecoveryTimerRef.current = null;
+    }
+    clearPendingOnlineOrderDraft();
+    const rawOrd = serverOrder || {};
+    const finalId = rawOrd.id || fallbackDraft?.id || fallbackOrderId || '';
+    const cleanId = String(finalId).replace(/^#/, '');
+    const tok = rawOrd.tracking_token || rawOrd.trackingToken || fallbackDraft?.trackingToken || '';
+    if (finalId && tok) {
+      saveTrackedOrderLookup(finalId, tok);
+    }
+    if (serverOrder && typeof serverOrder === 'object') {
+      const normalized = normalizeOrderFromDb({ ...serverOrder, tracking_token: tok });
+      setOrders((prev) => [normalized, ...prev.filter((o) => String(o?.id || '').replace(/^#/, '') !== cleanId)]);
+    }
+    try {
+      const phoneCandidate = String(
+        rawOrd.customerPhone ||
+        rawOrd.customer_phone ||
+        rawOrd.addressDetails?.phone ||
+        rawOrd.address_details?.phone ||
+        fallbackDraft?.customerPhone ||
+        userPhone ||
+        ''
+      ).trim();
+      getCustomerSession()
+        .then((sess) =>
+          syncActivePushSubscriptionForOrder({
+            orderId: finalId,
+            customerPhone: phoneCandidate,
+            trackingToken: tok || '',
+            accessToken: sess?.access_token || ''
+          })
+        )
+        .catch(() => {});
+    } catch {}
+    setCart([]);
+    setPreferredTrackOrderId(cleanId || null);
+    await refreshTrackedOrders();
+    setTrackModalOpen(true);
+    showToast(`Payment confirmed! Order #${cleanId} sent to kitchen.`);
+  }, [refreshTrackedOrders, showToast, userPhone]);
+
+  const startOnlinePaymentRecoveryPoller = useCallback((pendingDraft, recoveryOrderId, recoveryCfOrderId, recoveryToken = '') => {
+    if (!recoveryCfOrderId || !recoveryOrderId) return;
+    if (onlinePayRecoveryTimerRef.current) {
+      clearInterval(onlinePayRecoveryTimerRef.current);
+      onlinePayRecoveryTimerRef.current = null;
+    }
+    const pollStart = Date.now();
+    const timer = setInterval(async () => {
+      if (Date.now() - pollStart > 90000) {
+        clearInterval(timer);
+        if (onlinePayRecoveryTimerRef.current === timer) {
+          onlinePayRecoveryTimerRef.current = null;
+        }
+        return;
+      }
+      try {
+        const pData = await verifyCashfreePayment({
+          cfOrderId: recoveryCfOrderId,
+          orderId: recoveryOrderId,
+          trackingToken: recoveryToken
+        });
+        if (pData?.success && pData?.paid) {
+          clearInterval(timer);
+          if (onlinePayRecoveryTimerRef.current === timer) {
+            onlinePayRecoveryTimerRef.current = null;
+          }
+          await finalizeVerifiedOnlineOrder(pData.order, pendingDraft, recoveryOrderId);
+          return;
+        }
+        const txStatus = String(pData?.paymentStatus || '').toUpperCase();
+        if (pData && pData.paid === false && ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+          clearInterval(timer);
+          if (onlinePayRecoveryTimerRef.current === timer) {
+            onlinePayRecoveryTimerRef.current = null;
+          }
+          clearPendingOnlineOrderDraft();
+        }
+      } catch {}
+    }, 4000);
+    onlinePayRecoveryTimerRef.current = timer;
+  }, [finalizeVerifiedOnlineOrder]);
+
+  const recoverPendingOnlinePaymentIfAny = useCallback(async ({ force = false, startPollerIfPending = false } = {}) => {
+    if (typeof window === 'undefined' || isRecoveringOnlinePayRef.current) return;
+    const now = Date.now();
+    if (!force && (now - lastOnlineRecoveryCheckAtRef.current < 5000)) return;
+    const shouldStartPoller = Boolean(startPollerIfPending || forceOnlineRecoveryPollerRef.current);
+    forceOnlineRecoveryPollerRef.current = false;
+
+    const pendingMeta = loadPendingOnlineOrderDraft();
+    if (!pendingMeta?.draft) return;
+    const pendingDraft = pendingMeta.draft;
+    const cfOrderId = String(pendingDraft.cfOrderId || '').trim();
+    const orderId = String(pendingDraft.id || '').trim();
+    if (!cfOrderId || !orderId) {
+      clearPendingOnlineOrderDraft();
+      return;
+    }
+    try {
+      const qp = new URLSearchParams(window.location.search);
+      const urlCf = qp.get('cf_order_id') || qp.get('order_id');
+      if ((qp.get('cf_return') === '1' || qp.get('payment_return') === '1') && urlCf === cfOrderId) {
+        return;
+      }
+    } catch {}
+
+    isRecoveringOnlinePayRef.current = true;
+    lastOnlineRecoveryCheckAtRef.current = now;
+    try {
+      let tok = pendingDraft.trackingToken || '';
+      try {
+        tok = window.sessionStorage.getItem(`smm_cf_tok_${cfOrderId}`) || tok;
+      } catch {}
+      const vData = await verifyCashfreePayment({
+        cfOrderId,
+        orderId,
+        trackingToken: tok
+      });
+      if (vData?.paid) {
+        await finalizeVerifiedOnlineOrder(vData.order, pendingDraft, orderId);
+      } else {
+        const txStatus = String(vData?.paymentStatus || '').toUpperCase();
+        const isTerminal = Boolean(
+          vData &&
+          vData.paid === false &&
+          ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)
+        );
+        if (isTerminal || vData?.conflictRefundInitiated) {
+          clearPendingOnlineOrderDraft();
+        } else if (shouldStartPoller && !onlinePayRecoveryTimerRef.current) {
+          startOnlinePaymentRecoveryPoller(pendingDraft, orderId, cfOrderId, tok);
+        }
+      }
+    } catch {} finally {
+      isRecoveringOnlinePayRef.current = false;
+    }
+  }, [finalizeVerifiedOnlineOrder, startOnlinePaymentRecoveryPoller]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const tId = setTimeout(() => { recoverPendingOnlinePaymentIfAny(); }, 850);
+    const onVis = () => {
+      if (!document.hidden) recoverPendingOnlinePaymentIfAny();
+    };
+    const onPageShow = (evt) => {
+      const hasDraft = Boolean(loadPendingOnlineOrderDraft()?.draft);
+      if (evt?.persisted || hasDraft) {
+        forceOnlineRecoveryPollerRef.current = true;
+        recoverPendingOnlinePaymentIfAny({ force: true, startPollerIfPending: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      clearTimeout(tId);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pageshow', onPageShow);
+      if (onlinePayRecoveryTimerRef.current) {
+        clearInterval(onlinePayRecoveryTimerRef.current);
+        onlinePayRecoveryTimerRef.current = null;
+      }
+    };
+  }, [recoverPendingOnlinePaymentIfAny]);
+
   // Verify Cashfree redirect return at App root (works regardless of active tab)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -537,38 +1087,174 @@ export default function App({ onNavigatePath }) {
     const isReturn = params.get('cf_return') === '1' || params.get('payment_return') === '1';
     if (!isReturn || !cfOrderId) return;
 
+    const isMidPayParam = params.get('mid_pay') === '1' || String(cfOrderId || '').startsWith('midpay_');
+    const orderIdParam = params.get('order_id') || '';
+    const cleanOrderParam = orderIdParam.replace(/^#+/, '');
+
     let cancelled = false;
     (async () => {
       showToast('Verifying online payment with Cashfree...');
+      let pendingMidMeta = null;
       try {
-        const storedTok = window.sessionStorage.getItem(`smm_cf_tok_${cfOrderId}`) || '';
-        const res = await verifyCashfreePayment({ cfOrderId, trackingToken: storedTok });
+        const rawMid = window.sessionStorage.getItem('smm_pending_mid_pay') || window.localStorage.getItem('smm_pending_mid_pay');
+        if (rawMid) pendingMidMeta = JSON.parse(rawMid);
+      } catch {}
+      const isMidRedirectMatch = Boolean(
+        isMidPayParam || (pendingMidMeta && String(pendingMidMeta.cfOrderId || '') === String(cfOrderId))
+      );
+
+      try {
+        let storedTok = window.sessionStorage.getItem(`smm_cf_tok_${cfOrderId}`) || pendingMidMeta?.trackingToken || '';
+        if (!storedTok && cleanOrderParam) {
+          const hit = loadTrackedOrderLookups().find((x) => String(x.orderId || '').replace(/^#/, '') === cleanOrderParam);
+          if (hit?.trackingToken) storedTok = hit.trackingToken;
+        }
+        const res = await verifyCashfreePayment({
+          cfOrderId,
+          orderId: orderIdParam || pendingMidMeta?.orderId || undefined,
+          trackingToken: storedTok
+        });
         if (cancelled) return;
-        if (res?.paid && res?.order) {
-          const cleanId = String(res.order.id || res.orderId || '').replace(/^#/, '');
-          const tok = res.trackingToken || res.order.tracking_token || storedTok;
+        if (res?.conflictRefundInitiated) {
+          clearPendingMidPayMeta();
+          clearPendingOnlineOrderDraft();
+          await refreshTrackedOrders();
+          showToast(`⚠️ ${res.message || 'Order was already completed; an automatic refund has been initiated.'}`);
+        } else if (res?.paid) {
+          const cleanId = String(res.order?.id || res.orderId || cleanOrderParam || '').replace(/^#/, '');
+          const tok = res.trackingToken || res.order?.tracking_token || storedTok;
           if (cleanId && tok) {
             saveTrackedOrderLookup(`#${cleanId}`, tok);
           }
-          setCart([]);
-          await refreshTrackedOrders();
-          setTrackModalOpen(true);
-          showToast(`Payment confirmed! Order #${cleanId} sent to kitchen.`);
+          try {
+            const ordObj = res.order || {};
+            const phoneCandidate = String(
+              ordObj.customerPhone ||
+              ordObj.customer_phone ||
+              ordObj.addressDetails?.phone ||
+              ordObj.address_details?.phone ||
+              userPhone ||
+              ''
+            ).trim();
+            getCustomerSession()
+              .then((sess) =>
+                syncActivePushSubscriptionForOrder({
+                  orderId: cleanId,
+                  customerPhone: phoneCandidate,
+                  trackingToken: tok || '',
+                  accessToken: sess?.access_token || ''
+                })
+              )
+              .catch(() => {});
+          } catch {}
+          const resolvedMidPay = Boolean(
+            isMidRedirectMatch || res?.isMidDelivery || res?.order?.address_details?.paidMidDelivery
+          );
+          if (resolvedMidPay) {
+            await finalizeMidDeliveryPayment(res.order, res.orderId || orderIdParam);
+          } else {
+            clearPendingOnlineOrderDraft();
+            if (onlinePayRecoveryTimerRef.current) {
+              clearInterval(onlinePayRecoveryTimerRef.current);
+              onlinePayRecoveryTimerRef.current = null;
+            }
+            setCart([]);
+            setPreferredTrackOrderId(cleanId || null);
+            await refreshTrackedOrders();
+            setTrackModalOpen(true);
+            showToast(`Payment confirmed! Order #${cleanId} sent to kitchen.`);
+          }
         } else {
-          showToast('Payment was not completed. Your tray is still saved.');
+          if (isMidRedirectMatch) {
+            clearPendingMidPayMeta();
+          } else {
+            const txStatus = String(res?.paymentStatus || '').toUpperCase();
+            if (res && res.paid === false && ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+              clearPendingOnlineOrderDraft();
+            } else {
+              const pendingMeta = loadPendingOnlineOrderDraft();
+              if (pendingMeta?.draft && !onlinePayRecoveryTimerRef.current) {
+                startOnlinePaymentRecoveryPoller(pendingMeta.draft, pendingMeta.draft.id, pendingMeta.draft.cfOrderId, storedTok || pendingMeta.draft.trackingToken || '');
+              }
+            }
+          }
+          showToast(isMidRedirectMatch ? 'Payment was not completed. Order remains unpaid / COD.' : 'Payment was not completed. Your tray is still saved.');
         }
       } catch (err) {
         if (!cancelled) {
+          if (isMidRedirectMatch) clearPendingMidPayMeta();
           showToast(err?.message || 'Could not confirm Cashfree payment yet. Check Track Order.');
         }
       } finally {
+        setMidPayLoadingOrderId(null);
+        isMidPayRedirectingRef.current = false;
         if (!cancelled) {
           window.history.replaceState({}, '', window.location.pathname);
         }
       }
     })();
     return () => { cancelled = true; };
-  }, [refreshTrackedOrders, showToast]);
+  }, [clearPendingMidPayMeta, finalizeMidDeliveryPayment, refreshTrackedOrders, showToast, startOnlinePaymentRecoveryPoller, userPhone]);
+
+  // Handle lock-screen push deep-links (?trackOrder=<id>) & warm SW click messages
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const triggerDeepLinkTrackerSync = () => {
+      trackingDeepLinkReqRef.current += 1;
+      const reqId = trackingDeepLinkReqRef.current;
+      setTrackingDeepLinkLoading(true);
+      refreshTrackedOrders()
+        .catch(() => {})
+        .finally(() => {
+          if (trackingDeepLinkReqRef.current === reqId) {
+            setTrackingDeepLinkLoading(false);
+          }
+        });
+    };
+
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.has('trackOrder') && !urlParams.has('payment_return') && !urlParams.has('cf_return')) {
+        const requestedTrackOrderId = String(urlParams.get('trackOrder') || '').trim().replace(/^#+/, '');
+        try {
+          urlParams.delete('trackOrder');
+          const nextQs = urlParams.toString();
+          const cleanUrl = `${window.location.pathname}${nextQs ? '?' + nextQs : ''}${window.location.hash || ''}`;
+          window.history.replaceState({}, '', cleanUrl);
+        } catch {}
+        if (requestedTrackOrderId) {
+          setTimeout(() => {
+            setPreferredTrackOrderId(requestedTrackOrderId);
+            setTrackModalOpen(true);
+            triggerDeepLinkTrackerSync();
+          }, 200);
+        }
+      }
+    } catch {}
+
+    let handleSwMessage = null;
+    try {
+      if ('serviceWorker' in navigator) {
+        handleSwMessage = (event) => {
+          if (event.data?.type === 'OPEN_ORDER_TRACKER') {
+            const clickedOrderId = String(event.data.orderId || '').trim().replace(/^#+/, '');
+            setPreferredTrackOrderId(clickedOrderId || null);
+            setTrackModalOpen(true);
+            triggerDeepLinkTrackerSync();
+          }
+        };
+        navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      }
+    } catch {}
+
+    return () => {
+      if (handleSwMessage && 'serviceWorker' in navigator) {
+        try {
+          navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+        } catch {}
+      }
+    };
+  }, [refreshTrackedOrders]);
 
   useEffect(() => {
     const applyAuthSession = (session) => {
@@ -605,6 +1291,7 @@ export default function App({ onNavigatePath }) {
         }
         refreshTrackedOrders(user);
         refreshAddresses(user, meta.phone || userPhone);
+        triggerWeeklyWelcomeEmail(session);
       } else {
         setIsLoggedIn(false);
         refreshTrackedOrders(null);
@@ -652,6 +1339,33 @@ export default function App({ onNavigatePath }) {
     };
   }, [refreshLiveMenu, refreshLiveSettings]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Defensive scroll-lock recovery on back/forward navigation, bfcache restore, or tab return
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+    const onPopStateLockSync = () => {
+      syncPageScrollLock();
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => syncPageScrollLock());
+      }
+    };
+    const onPageShowLockSync = () => {
+      syncPageScrollLock();
+    };
+    const onVisibilityLockSync = () => {
+      if (!document.hidden) {
+        syncPageScrollLock();
+      }
+    };
+    window.addEventListener('popstate', onPopStateLockSync);
+    window.addEventListener('pageshow', onPageShowLockSync);
+    document.addEventListener('visibilitychange', onVisibilityLockSync);
+    return () => {
+      window.removeEventListener('popstate', onPopStateLockSync);
+      window.removeEventListener('pageshow', onPageShowLockSync);
+      document.removeEventListener('visibilitychange', onVisibilityLockSync);
+    };
+  }, []);
+
   // Authenticated realtime orders & addresses subscriptions
   useEffect(() => {
     if (!authUser?.id) return undefined;
@@ -672,6 +1386,12 @@ export default function App({ onNavigatePath }) {
       stopAddrs();
     };
   }, [authUser, userPhone, refreshTrackedOrders, refreshAddresses]);
+
+  useEffect(() => {
+    if ((trackModalOpen || myOrdersModalOpen) && !trackingDeepLinkLoading) {
+      refreshTrackedOrders();
+    }
+  }, [trackModalOpen, myOrdersModalOpen, trackingDeepLinkLoading, refreshTrackedOrders]);
 
   useEffect(() => {
     try {
@@ -745,6 +1465,21 @@ export default function App({ onNavigatePath }) {
     }, 10000);
     return () => clearInterval(iv);
   }, [hasActiveOrder, refreshTrackedOrders]);
+
+  const closedDisplayInfo = useMemo(
+    () => (statusMode === 'closed' ? getStoreClosedDisplayInfo(storeSettings, new Date(closedTickMs)) : null),
+    [statusMode, storeSettings, closedTickMs]
+  );
+
+  // Refresh closed-kitchen countdown while closed (1s under 1h for smooth seconds, 15s otherwise)
+  useEffect(() => {
+    if (statusMode !== 'closed') return undefined;
+    const stepMs = (closedDisplayInfo?.hasTimer && (closedDisplayInfo?.remainingSeconds || 0) < 3600) ? 1000 : 15000;
+    const timer = setInterval(() => {
+      setClosedTickMs(Date.now());
+    }, stepMs);
+    return () => clearInterval(timer);
+  }, [statusMode, closedDisplayInfo?.hasTimer, closedDisplayInfo?.remainingSeconds]);
 
   const effectiveOpenTime = selectedBranch.openTime;
   const effectiveCloseTime = selectedBranch.closeTime;
@@ -851,14 +1586,20 @@ export default function App({ onNavigatePath }) {
     [cart]
   );
 
-  const addToCart = ({ dish, portion, spiceLevel, addOns = [], ingredientQuantities = undefined, quantity = 1, unitPrice }) => {
+  const addToCart = ({ dish, portion, spiceLevel = '', sauce = '', addOns = [], ingredientQuantities = undefined, quantity = 1, unitPrice }) => {
     if (dish.inStockNow === false) {
       showToast(`${dish.name} is currently unavailable (${dish.stockReason || 'Sold Out'})`);
       return;
     }
-    const portionId = portion?.id || 'default';
+    if (portion?.isUnifiedPortion && portion?.inStock === false) {
+      showToast(`${dish.name} (${portion.label || 'Portion'}) is currently Sold Out`);
+      return;
+    }
+    const portionId = portion?.key || portion?.id || 'default';
+    const spicePart = typeof spiceLevel === 'string' ? spiceLevel.trim() : '';
+    const saucePart = typeof sauce === 'string' ? sauce.trim() : '';
     const addOnIds = addOns.map((a) => a.id).toSorted().join(',');
-    const cartKey = `${dish.id}::${portionId}::${spiceLevel}::${addOnIds}`;
+    const cartKey = `${dish.id}::${portionId}::${spicePart}::${saucePart}::${addOnIds}`;
 
     setCart((prev) => {
       const existing = prev.find((e) => e.cartKey === cartKey);
@@ -867,7 +1608,7 @@ export default function App({ onNavigatePath }) {
           e.cartKey === cartKey ? { ...e, quantity: e.quantity + quantity } : e
         );
       }
-      return [...prev, { cartKey, dish, portion, spiceLevel, addOns, ingredientQuantities, quantity, unitPrice }];
+      return [...prev, { cartKey, dish, portion, spiceLevel: spicePart, sauce: saucePart, addOns, ingredientQuantities, quantity, unitPrice }];
     });
 
     if (settings.soundEffects) {
@@ -881,12 +1622,38 @@ export default function App({ onNavigatePath }) {
       showToast(`${dish.name} is ${dish.stockReason || 'currently unavailable'}`);
       return;
     }
+    const detailPres = resolveDishDetailPresentation(dish);
+    const customSpiceOpts = dish.detailOptions?.spiceOptions || dish.detail_options?.spiceOptions;
+    const effectiveSpiceList = (!customSpiceOpts?.length && Array.isArray(dish.spiceLevels) && dish.spiceLevels.length > 0)
+      ? dish.spiceLevels
+      : detailPres.spices;
+    const spiceMatch = effectiveSpiceList.find((s) => s === settings.defaultSpice);
+    const quickSpice = detailPres.showSpice
+      ? (spiceMatch || effectiveSpiceList[0] || settings.defaultSpice || 'Medium Classic')
+      : '';
+    const quickSauce = detailPres.showSauce ? (detailPres.sauces[0] || '') : '';
+
+    const pv = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+    if (pv && pv.enabled) {
+      const preferred = resolveDishPortion(dish, dish.lastOrderedPortion || '', '', { preferInStock: true })?.portion || pv.portions[1];
+      const unifiedPortion = preferred ? { ...preferred, id: preferred.key, isUnifiedPortion: true } : null;
+      addToCart({
+        dish,
+        portion: unifiedPortion,
+        spiceLevel: quickSpice,
+        sauce: quickSauce,
+        addOns: [],
+        quantity: 1,
+        unitPrice: Number(preferred?.price || dish.price || 0),
+      });
+      return;
+    }
     const defaultPortion = dish.portions?.[0] || null;
-    const spiceMatch = (dish.spiceLevels || []).find((s) => s === settings.defaultSpice);
     addToCart({
       dish,
       portion: defaultPortion,
-      spiceLevel: spiceMatch || dish.spiceLevels?.[0] || settings.defaultSpice || 'Classic',
+      spiceLevel: quickSpice,
+      sauce: quickSauce,
       addOns: [],
       quantity: 1,
       unitPrice: Number(dish.price || 0) + (Number(defaultPortion?.delta) || 0),
@@ -1033,15 +1800,44 @@ export default function App({ onNavigatePath }) {
 
     if (rawItems.length > 0) {
       for (const item of rawItems) {
-        const dish = menuItems.find((m) => m.id === item?.id || m.name === item?.name);
+        const strippedKey = item?.name ? stripHalfFullFromDishName(item.name).normalizedKey : '';
+        let aliasPortion = '';
+        let dish = menuItems.find((m) => m.id === item?.id || m.name === item?.name) || null;
+        if (!dish) {
+          for (const m of menuItems) {
+            const halfSnap = m.portionVariants?.legacyPairBackup?.halfDish;
+            if (halfSnap && ((item?.id && halfSnap.id === item.id) || (item?.name && String(halfSnap.name || '').toLowerCase() === String(item.name).toLowerCase()))) {
+              dish = m;
+              aliasPortion = 'half';
+              break;
+            }
+          }
+        }
+        if (!dish && strippedKey) {
+          dish = menuItems.find((m) => stripHalfFullFromDishName(m.name).normalizedKey === strippedKey) || null;
+        }
         if (!dish || dish.inStockNow === false) {
           skippedCount += 1;
           continue;
         }
-        const portion = item.portionId
-          ? (dish.portions || []).find((p) => p.id === item.portionId) || dish.portions?.[0] || null
-          : dish.portions?.[0] || null;
-        const unitPrice = dish.price + (portion ? Number(portion.delta || 0) : 0);
+        const pv = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+        let portion = null;
+        let unitPrice = dish.price;
+        if (pv && pv.enabled) {
+          const reqKey = item.portion || item.portionId || aliasPortion || stripHalfFullFromDishName(item.name || '').role || '';
+          const pMatch = resolveDishPortion(dish, reqKey, item.name || '', { preferInStock: true })?.portion || pv.portions[1];
+          if (pMatch && pMatch.inStock === false) {
+            skippedCount += 1;
+            continue;
+          }
+          portion = pMatch ? { ...pMatch, id: pMatch.key, isUnifiedPortion: true } : null;
+          unitPrice = pMatch ? Number(pMatch.price || dish.price) : dish.price;
+        } else {
+          portion = item.portionId
+            ? (dish.portions || []).find((p) => p.id === item.portionId) || dish.portions?.[0] || null
+            : dish.portions?.[0] || null;
+          unitPrice = dish.price + (portion ? Number(portion.delta || 0) : 0);
+        }
         addToCart({
           dish,
           portion,
@@ -1152,6 +1948,9 @@ export default function App({ onNavigatePath }) {
         activeTab={activeTab}
         onChangeTab={setActiveTab}
         onOpenCategories={() => setCategoryExplorerOpen(true)}
+        onOpenCorners={() => setCornersExplorerOpen(true)}
+        hasCorners={outletCorners.length > 0}
+        cornersOpen={cornersExplorerOpen}
         onOpenTrack={() => setTrackModalOpen(true)}
         onOpenOrdersModal={() => setMyOrdersModalOpen(true)}
         hasActiveOrder={hasActiveOrder}
@@ -1197,6 +1996,7 @@ export default function App({ onNavigatePath }) {
               rushRemainingSeconds={rushRemainingSeconds}
               openTime={effectiveOpenTime}
               closeTime={effectiveCloseTime}
+              closedInfo={closedDisplayInfo}
               onOrderFeatured={(id) => {
                 const match = mainMenuItems.find((m) => m.id === id) || mainMenuItems[0];
                 if (match) {
@@ -1208,6 +2008,16 @@ export default function App({ onNavigatePath }) {
                 document
                   .getElementById('home-menu-section')
                   ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                if (statusMode === 'closed' && closedDisplayInfo) {
+                  const reopenHint = closedDisplayInfo.closedMode === 'opening_soon'
+                    ? `when we open at ${closedDisplayInfo.openTimeStr}`
+                    : (closedDisplayInfo.closedMode === 'closed_night'
+                      ? `when we reopen tomorrow at ${closedDisplayInfo.openTimeStr}`
+                      : 'for when orders resume');
+                  showToast(`🍽️ Browsing Menu — save your favorites to basket ${reopenHint}!`);
+                } else if (statusMode === 'rush') {
+                  showToast('⚡ High kitchen rush — browse the menu and save your basket while we catch up!');
+                }
               }}
             />
 
@@ -1218,6 +2028,7 @@ export default function App({ onNavigatePath }) {
                 outletCorners={outletCorners}
                 activeOutlet={resolvedOutlet}
                 onSelectOutlet={handleSelectOutlet}
+                onOpenCornersExplorer={() => setCornersExplorerOpen(true)}
                 orders={orders}
                 loading={menuLoading}
                 error={menuError}
@@ -1240,6 +2051,10 @@ export default function App({ onNavigatePath }) {
                 userName={userName}
                 isLoggedIn={isLoggedIn}
                 activeAvatar={activeAvatar}
+                statusMode={statusMode}
+                rushRemainingSeconds={rushRemainingSeconds}
+                storeSettings={storeSettings}
+                closedInfo={closedDisplayInfo}
                 isEmbedded
               />
             </div>
@@ -1263,6 +2078,7 @@ export default function App({ onNavigatePath }) {
             outletCorners={outletCorners}
             activeOutlet={resolvedOutlet}
             onSelectOutlet={handleSelectOutlet}
+            onOpenCornersExplorer={() => setCornersExplorerOpen(true)}
             orders={orders}
             loading={menuLoading}
             error={menuError}
@@ -1285,6 +2101,10 @@ export default function App({ onNavigatePath }) {
             userName={userName}
             isLoggedIn={isLoggedIn}
             activeAvatar={activeAvatar}
+            statusMode={statusMode}
+            rushRemainingSeconds={rushRemainingSeconds}
+            storeSettings={storeSettings}
+            closedInfo={closedDisplayInfo}
           />
         )}
 
@@ -1322,8 +2142,31 @@ export default function App({ onNavigatePath }) {
             onOrderCreated={(newOrd) => {
               setOrders((prev) => [newOrd, ...prev.filter((p) => p.id !== newOrd.id)]);
               refreshTrackedOrders();
+              try {
+                const rawOrderId = newOrd?.rawId || newOrd?.id || '';
+                const phoneCandidate = String(
+                  newOrd?.customerPhone ||
+                  newOrd?.customer_phone ||
+                  newOrd?.addressDetails?.phone ||
+                  userPhone ||
+                  ''
+                ).trim();
+                getCustomerSession()
+                  .then((sess) =>
+                    syncActivePushSubscriptionForOrder({
+                      orderId: rawOrderId,
+                      customerPhone: phoneCandidate,
+                      trackingToken: newOrd?.trackingToken || '',
+                      accessToken: sess?.access_token || ''
+                    })
+                  )
+                  .catch(() => {});
+              } catch {}
             }}
             onOpenTrack={() => setTrackModalOpen(true)}
+            onFinalizeVerifiedOnlineOrder={finalizeVerifiedOnlineOrder}
+            onStartOnlinePaymentPoller={startOnlinePaymentRecoveryPoller}
+            isOnlinePaymentRecoveringRef={onlinePayRecoveryTimerRef}
           />
         )}
 
@@ -1393,6 +2236,9 @@ export default function App({ onNavigatePath }) {
         activeTab={activeTab}
         onChangeTab={setActiveTab}
         onOpenCategories={() => setCategoryExplorerOpen(true)}
+        onOpenCorners={() => setCornersExplorerOpen(true)}
+        hasCorners={outletCorners.length > 0}
+        cornersOpen={cornersExplorerOpen}
         onOpenTrack={() => setTrackModalOpen(true)}
         cartCount={cartCount}
         cartTotal={cartTotal}
@@ -1416,6 +2262,7 @@ export default function App({ onNavigatePath }) {
       {/* Modals */}
       {selectedDish && (
         <DishDetailModal
+          key={selectedDish.id}
           dish={selectedDish}
           initialPortion={selectedDishPortion}
           defaultSpice={settings.defaultSpice}
@@ -1428,6 +2275,33 @@ export default function App({ onNavigatePath }) {
           onAddToCart={addToCart}
         />
       )}
+
+      <CornersExplorerModal
+        open={cornersExplorerOpen}
+        corners={outletCorners}
+        items={menuItems}
+        categories={categories}
+        storeSettings={storeSettings}
+        mainCornerImage={selectedBranch.mainCornerImage}
+        cart={cart}
+        cartCount={cartCount}
+        cartTotal={cartTotal}
+        onClose={() => setCornersExplorerOpen(false)}
+        onSelectDish={(dish, portion = null) => {
+          setSelectedDish(dish);
+          setSelectedDishPortion(portion);
+        }}
+        onQuickAdd={handleQuickAdd}
+        onDecrementDish={handleDecrementDish}
+        onGoToCart={() => {
+          setCornersExplorerOpen(false);
+          setActiveTab('cart');
+        }}
+        onSelectOutletAndClose={(outletId) => {
+          handleSelectOutlet(outletId);
+          setActiveTab('menu');
+        }}
+      />
 
       <CategoryExplorerModal
         open={categoryExplorerOpen}
@@ -1446,15 +2320,25 @@ export default function App({ onNavigatePath }) {
       <TrackOrderModal
         open={trackModalOpen}
         orders={orders}
+        loading={trackingDeepLinkLoading || ordersLoading}
         storeSettings={storeSettings}
+        preferredOrderId={preferredTrackOrderId}
+        userPhone={userPhone}
+        onNotify={showToast}
         onRefresh={() => refreshTrackedOrders()}
-        onClose={() => setTrackModalOpen(false)}
+        onClose={() => {
+          setTrackModalOpen(false);
+          setPreferredTrackOrderId(null);
+          setTrackingDeepLinkLoading(false);
+        }}
         onViewMyOrders={() => setMyOrdersModalOpen(true)}
         onBrowseMenu={() => setActiveTab('menu')}
         onLookupOrder={async (orderIdInput, tokenInput) => {
           saveTrackedOrderLookup(orderIdInput, tokenInput);
           await refreshTrackedOrders();
         }}
+        onPayMidDelivery={handlePayMidDelivery}
+        midPayLoadingOrderId={midPayLoadingOrderId}
         onCancelOrder={async (ord) => {
           await cancelGuestOrder({
             orderId: ord.rawId || ord.id,
@@ -1474,6 +2358,8 @@ export default function App({ onNavigatePath }) {
         onReorder={handleReorder}
         onTrackOrder={() => setTrackModalOpen(true)}
         onExploreMenu={() => setActiveTab('menu')}
+        onPayMidDelivery={handlePayMidDelivery}
+        midPayLoadingOrderId={midPayLoadingOrderId}
       />
 
       <AvatarPickerModal

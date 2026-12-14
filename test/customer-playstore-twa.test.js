@@ -133,4 +133,81 @@ test('SMM Taj Imperia Play Store Customer TWA & Storefront PWA Configuration', a
     assert.match(workflowYml, /bundleRelease/);
     assert.match(workflowYml, /SMM-Taj-Imperia-Customer\.aab/);
   });
+
+  await t.test('6. App Links restrict smmtaj-ramanagara.foodbliz.in to / and /index.html without hijacking staff/API paths', () => {
+    const attrRegex = /([a-zA-Z0-9_:.-]+)\s*=\s*"([^"]*)"/g;
+    const parseAttrs = (tag) => {
+      const out = {};
+      let m;
+      attrRegex.lastIndex = 0;
+      while ((m = attrRegex.exec(tag)) !== null) out[m[1]] = m[2];
+      return out;
+    };
+
+    const activityMatch = androidManifest.match(
+      /<activity[^>]*android:name="com\.foodbliz\.smmtaj\.SmmTajLauncherActivity"[^>]*>([\s\S]*?)<\/activity>/
+    );
+    assert.ok(activityMatch, 'SmmTajLauncherActivity must exist in AndroidManifest.xml');
+    const autoVerifyFilters = [...activityMatch[1].matchAll(/<intent-filter\b([^>]*)>([\s\S]*?)<\/intent-filter>/g)]
+      .filter((m) => /android:autoVerify="true"/.test(m[1]));
+    assert.equal(autoVerifyFilters.length, 1);
+
+    const dataTags = [...autoVerifyFilters[0][2].matchAll(/<data\b([\s\S]*?)\/>/g)].map((m) => parseAttrs(m[1]));
+    assert.equal(dataTags.length, 2, 'autoVerify filter must declare exactly / and /index.html paths');
+    assert.deepEqual(dataTags.map((d) => d['android:path']).sort(), ['/', '/index.html']);
+
+    const matchesUrl = (rawUrl) => {
+      const u = new URL(rawUrl);
+      const scheme = u.protocol.replace(/:$/, '');
+      return dataTags.some((a) =>
+        (!a['android:scheme'] || a['android:scheme'] === scheme) &&
+        (!a['android:host'] || a['android:host'] === u.hostname) &&
+        (a['android:path'] ? u.pathname === a['android:path'] : true)
+      );
+    };
+
+    assert.equal(matchesUrl('https://smmtaj-ramanagara.foodbliz.in/'), true);
+    assert.equal(matchesUrl('https://smmtaj-ramanagara.foodbliz.in/?trackOrder=TAJ-1042'), true);
+    assert.equal(matchesUrl('https://smmtaj-ramanagara.foodbliz.in/index.html?trackOrder=TAJ-1042'), true);
+    for (const nonCustomer of [
+      'https://smmtaj-ramanagara.foodbliz.in/admin',
+      'https://smmtaj-ramanagara.foodbliz.in/owner',
+      'https://smmtaj-ramanagara.foodbliz.in/delivery',
+      'https://smmtaj-ramanagara.foodbliz.in/corner',
+      'https://smmtaj-ramanagara.foodbliz.in/api/order-action',
+    ]) {
+      assert.equal(matchesUrl(nonCustomer), false, `Must not intercept ${nonCustomer}`);
+    }
+  });
+
+  await t.test('7. SmmTajLauncherActivity guards /admin, /owner, /delivery, /corner, /api URLs and launches external browser', () => {
+    assert.match(launcherJava, /toLowerCase\(Locale\.ROOT\)/);
+    for (const prefix of ['/admin', '/owner', '/delivery', '/corner', '/api']) {
+      assert.ok(launcherJava.includes(`"${prefix}"`), `SmmTajLauncherActivity must guard ${prefix}`);
+    }
+    assert.match(launcherJava, /shouldLaunchImmediately\(\)[\s\S]*?isStaffOrApiUri\(/);
+    assert.match(
+      launcherJava,
+      /onCreate\([\s\S]*?if\s*\(redirectStaffPortal\)\s*\{[\s\S]*?launchExternalBrowserExcludingSelf\([\s\S]*?finish\(\);[\s\S]*?return;/
+    );
+    assert.match(launcherJava, /pkg\.equals\(selfPackage\)/);
+    assert.match(launcherJava, /com\.android\.chrome/);
+    assert.match(launcherJava, /EXTRA_EXCLUDE_COMPONENTS/);
+    assert.match(launcherJava, /SmmTajLauncherActivity\.class/);
+    assert.match(androidManifest, /<queries>[\s\S]*?android\.intent\.action\.VIEW[\s\S]*?android:scheme="https"/);
+  });
+
+  await t.test('8. Play Flexible In-App Updates dep and non-blocking lifecycle hooks are integrated', () => {
+    assert.match(buildGradle, /com\.google\.android\.play:app-update:2\.1\.0/);
+    assert.match(launcherJava, /AppUpdateManagerFactory\.create\(this\)/);
+    assert.match(launcherJava, /getAppUpdateInfo\(\)/);
+    assert.match(launcherJava, /UpdateAvailability\.UPDATE_AVAILABLE/);
+    assert.match(launcherJava, /isUpdateTypeAllowed\(AppUpdateType\.FLEXIBLE\)/);
+    assert.match(launcherJava, /AppUpdateOptions\.newBuilder\(AppUpdateType\.FLEXIBLE\)/);
+    assert.match(launcherJava, /startUpdateFlowForResult\(/);
+    assert.match(launcherJava, /InstallStatus\.DOWNLOADED/);
+    assert.match(launcherJava, /completeUpdate\(\)/);
+    assert.match(launcherJava, /unregisterListener\(/);
+    assert.match(launcherJava, /addOnFailureListener\(/);
+  });
 });

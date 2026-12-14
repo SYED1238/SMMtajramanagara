@@ -24,6 +24,9 @@ export function TopBar({
   activeTab,
   onChangeTab,
   onOpenCategories,
+  onOpenCorners,
+  hasCorners = false,
+  cornersOpen = false,
   onOpenTrack,
   onOpenOrdersModal,
   hasActiveOrder,
@@ -59,6 +62,9 @@ export function TopBar({
   const desktopTabs = [
     { id: 'home', label: 'Home', onClick: () => onChangeTab('home') },
     { id: 'menu', label: 'Menu', onClick: () => onChangeTab('menu') },
+    ...(hasCorners && typeof onOpenCorners === 'function'
+      ? [{ id: 'corners', label: 'Corners', onClick: onOpenCorners }]
+      : []),
     { id: 'categories', label: 'Categories', onClick: onOpenCategories },
     { id: 'track', label: 'Track', onClick: onOpenTrack, isTrack: true },
     { id: 'offers', label: 'Offers', onClick: () => onChangeTab('offers') },
@@ -105,7 +111,7 @@ export function TopBar({
     : 'Sign in for synced orders & addresses';
 
   return (
-    <header className="relative z-30 shrink-0 md:sticky md:top-0 bg-[var(--taj-bg)]/94 backdrop-blur-md border-b border-[var(--taj-border)]">
+    <header className="taj-topbar-chrome relative z-30 shrink-0 md:sticky md:top-0 bg-[var(--taj-bg)]/94 backdrop-blur-md border-b border-[var(--taj-border)]">
       <div className="max-w-[1280px] mx-auto px-3 md:px-4 xl:px-6 py-2.5 md:py-3 flex items-center justify-between gap-2 lg:gap-3">
         {/* Left: Brand Logo & Live Kitchen Info Pill */}
         <div className="flex items-center gap-2.5 shrink-0">
@@ -179,7 +185,7 @@ export function TopBar({
           className="hidden md:flex items-center gap-0.5 bg-[var(--taj-surface-soft)]/85 p-1 rounded-full border border-[var(--taj-border)] shrink-0"
         >
           {desktopTabs.map((tab) => {
-            const active = activeTab === tab.id;
+            const active = cornersOpen ? tab.id === 'corners' : activeTab === tab.id;
             return (
               <button
                 key={tab.id}

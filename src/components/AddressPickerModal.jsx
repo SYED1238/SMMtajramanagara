@@ -23,9 +23,11 @@ import {
   RESTAURANT_ANCHOR,
   composeFullAddress,
   computeRoadDistanceKm,
+  fetchLiveRoadRoute,
   olaAutocomplete,
   olaReverseGeocode,
 } from '../services/dataService';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 const TAG_OPTIONS = [
   { id: 'Home', label: 'House', Icon: Home },
@@ -257,10 +259,28 @@ export function AddressPickerModal({
     [triggerReverseGeocode]
   );
 
+  const [liveRouteVersion, setLiveRouteVersion] = useState(0);
+
+  useEffect(() => {
+    if (!open || !hasPinned) return undefined;
+    let active = true;
+    fetchLiveRoadRoute(anchorLat, anchorLng, coords.lat, coords.lng)
+      .then((route) => {
+        if (active && route && route.source === 'osrm_live_road') {
+          setLiveRouteVersion((v) => v + 1);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, hasPinned, anchorLat, anchorLng, coords.lat, coords.lng]);
+
   const roadDistanceKm = useMemo(() => {
     if (!hasPinned) return null;
+    void liveRouteVersion;
     return computeRoadDistanceKm(anchorLat, anchorLng, coords.lat, coords.lng);
-  }, [hasPinned, anchorLat, anchorLng, coords.lat, coords.lng]);
+  }, [hasPinned, anchorLat, anchorLng, coords.lat, coords.lng, liveRouteVersion]);
 
   const isOutOfZone = hasPinned && roadDistanceKm !== null && roadDistanceKm > maxRadiusKm;
 
@@ -336,11 +356,11 @@ export function AddressPickerModal({
     return undefined;
   }, [open, initialAddress, anchorLat, anchorLng, defaultName, defaultPhone, hasExistingAddresses]);
 
-  // Body scroll lock + Escape key handling
+  // Centralized body/root scroll lock + Escape key handling
+  useModalScrollLock(open);
+
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return undefined;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (!open || typeof window === 'undefined') return undefined;
 
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -354,7 +374,6 @@ export function AddressPickerModal({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open, step, onClose]);
@@ -835,7 +854,8 @@ export function AddressPickerModal({
 
   const modalNode = (
     <div
-      className="fixed inset-0 z-[80] bg-[#180B10]/62 backdrop-blur-[4px] flex items-end md:items-center justify-center md:p-5"
+      data-scroll-lock-overlay="open"
+      className="taj-modal-backdrop fixed inset-0 z-[80] bg-[#180B10]/62 backdrop-blur-[4px] flex items-end md:items-center justify-center md:p-5"
       onClick={onClose}
     >
       <div

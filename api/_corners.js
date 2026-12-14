@@ -5,6 +5,7 @@
  * - Cloudflare Pages Functions (functions/api/*)
  * - Vite browser storefront & portals (dataService.js)
  */
+import { normalizePortionVariants, resolveEffectivePortionsInStock } from './_portions.js';
 
 export const RESTAURANT_ANCHOR = {
   lat: 12.7214574,
@@ -55,15 +56,33 @@ export function resolveEffectiveDishInStock(dish, settings = null, refTime = Dat
   return todayKey > effectiveAnchor;
 }
 
-export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
+const LIVE_ROAD_ROUTE_CACHE = new Map();
+const IN_FLIGHT_ROAD_ROUTES = new Map();
+const LIVE_ROAD_ROUTE_TTL_MS = 30 * 60 * 1000;
+const LIVE_ROAD_ROUTE_MAX_ENTRIES = 500;
+const OSRM_ROUTE_ENDPOINTS = [
+  'https://router.project-osrm.org/route/v1/driving',
+  'https://routing.openstreetmap.de/routed-car/route/v1/driving'
+];
+
+function isValidCoordPair(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+}
+
+function isRestaurantOriginCoords(lat, lng) {
+  return Math.abs(lat - RESTAURANT_ANCHOR.lat) < 0.0002 && Math.abs(lng - RESTAURANT_ANCHOR.lng) < 0.0002;
+}
+
+function buildRoadRoutePairKey(lat1, lng1, lat2, lng2) {
+  return `${lat1.toFixed(4)},${lng1.toFixed(4)}->${lat2.toFixed(4)},${lng2.toFixed(4)}`;
+}
+
+export function computeStraightDistanceKm(lat1, lng1, lat2, lng2) {
   const aLat = Number(lat1);
   const aLng = Number(lng1);
   const bLat = Number(lat2);
   const bLng = Number(lng2);
-  if (!Number.isFinite(aLat) || !Number.isFinite(aLng) || !Number.isFinite(bLat) || !Number.isFinite(bLng)) {
-    return null;
-  }
-  if ((aLat === 0 && aLng === 0) || (bLat === 0 && bLng === 0)) {
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) {
     return null;
   }
   const R = 6371;
@@ -75,7 +94,217 @@ export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
     Math.cos(bLat * (Math.PI / 180)) *
     Math.sin(dLng / 2) * Math.sin(dLng / 2);
   const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
-  return Math.round(R * c * 1.55 * 10) / 10;
+  return R * c;
+}
+
+export function clearRoadRouteCache() {
+  LIVE_ROAD_ROUTE_CACHE.clear();
+  IN_FLIGHT_ROAD_ROUTES.clear();
+}
+
+export function getCachedRoadRoute(lat1, lng1, lat2, lng2) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) {
+    return null;
+  }
+
+  const pairKey = buildRoadRoutePairKey(aLat, aLng, bLat, bLng);
+  const memEntry = LIVE_ROAD_ROUTE_CACHE.get(pairKey);
+  if (memEntry) {
+    if (Date.now() - memEntry.cachedAt < LIVE_ROAD_ROUTE_TTL_MS) {
+      return memEntry.route;
+    }
+    LIVE_ROAD_ROUTE_CACHE.delete(pairKey);
+  }
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const storageKeys = [`sb_road_route_pair_${pairKey}`];
+      if (isRestaurantOriginCoords(aLat, aLng)) {
+        storageKeys.push(`sb_road_route_${bLat.toFixed(4)}_${bLng.toFixed(4)}`);
+      }
+      for (const sKey of storageKeys) {
+        const raw = sessionStorage.getItem(sKey);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (
+          parsed &&
+          typeof parsed.distanceMeters === 'number' &&
+          Number.isFinite(parsed.distanceMeters) &&
+          parsed.distanceMeters >= 0 &&
+          parsed.source !== 'calibrated_road'
+        ) {
+          if (LIVE_ROAD_ROUTE_CACHE.size >= LIVE_ROAD_ROUTE_MAX_ENTRIES) {
+            const oldestKey = LIVE_ROAD_ROUTE_CACHE.keys().next().value;
+            if (oldestKey) LIVE_ROAD_ROUTE_CACHE.delete(oldestKey);
+          }
+          LIVE_ROAD_ROUTE_CACHE.set(pairKey, { route: parsed, cachedAt: Date.now() });
+          return parsed;
+        }
+      }
+    }
+  } catch {}
+
+  return null;
+}
+
+export function setCachedRoadRoute(lat1, lng1, lat2, lng2, routeData) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) return;
+  if (!routeData || typeof routeData.distanceMeters !== 'number' || !Number.isFinite(routeData.distanceMeters) || routeData.source === 'calibrated_road') {
+    return;
+  }
+
+  const pairKey = buildRoadRoutePairKey(aLat, aLng, bLat, bLng);
+  if (LIVE_ROAD_ROUTE_CACHE.size >= LIVE_ROAD_ROUTE_MAX_ENTRIES) {
+    const oldestKey = LIVE_ROAD_ROUTE_CACHE.keys().next().value;
+    if (oldestKey) LIVE_ROAD_ROUTE_CACHE.delete(oldestKey);
+  }
+  LIVE_ROAD_ROUTE_CACHE.set(pairKey, { route: routeData, cachedAt: Date.now() });
+
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const serialized = JSON.stringify(routeData);
+      sessionStorage.setItem(`sb_road_route_pair_${pairKey}`, serialized);
+      if (isRestaurantOriginCoords(aLat, aLng)) {
+        sessionStorage.setItem(`sb_road_route_${bLat.toFixed(4)}_${bLng.toFixed(4)}`, serialized);
+      }
+    }
+  } catch {}
+}
+
+export function computeRoadDistanceKm(lat1, lng1, lat2, lng2) {
+  const straightKm = computeStraightDistanceKm(lat1, lng1, lat2, lng2);
+  if (straightKm === null) {
+    return null;
+  }
+  if (straightKm < 0.02) {
+    return 0;
+  }
+  const cached = getCachedRoadRoute(lat1, lng1, lat2, lng2);
+  if (cached && typeof cached.distanceMeters === 'number' && cached.distanceMeters > 0) {
+    return Math.round((cached.distanceMeters / 1000) * 10) / 10;
+  }
+  return Math.round(straightKm * 1.55 * 10) / 10;
+}
+
+export async function fetchLiveRoadRoute(lat1, lng1, lat2, lng2, options = {}) {
+  const aLat = Number(lat1);
+  const aLng = Number(lng1);
+  const bLat = Number(lat2);
+  const bLng = Number(lng2);
+  if (!isValidCoordPair(aLat, aLng) || !isValidCoordPair(bLat, bLng)) {
+    return null;
+  }
+
+  const straightKm = computeStraightDistanceKm(aLat, aLng, bLat, bLng);
+  if (straightKm === null) return null;
+  if (straightKm < 0.02) {
+    return {
+      distanceKm: 0,
+      roundedKm: 0,
+      distanceMeters: 0,
+      durationMins: 3,
+      distanceDisplay: '0 m',
+      source: 'same_origin'
+    };
+  }
+
+  const cached = getCachedRoadRoute(aLat, aLng, bLat, bLng);
+  if (cached) {
+    return cached;
+  }
+
+  const syncRoadKm = Math.round(straightKm * 1.55 * 100) / 100;
+  const syncRoundedKm = Math.round(straightKm * 1.55 * 10) / 10;
+  const syncMeters = Math.round(syncRoadKm * 1000);
+  const syncDurationMins = Math.max(3, Math.round(syncRoadKm * 3.5));
+  const fallbackResult = {
+    distanceKm: syncRoadKm,
+    roundedKm: syncRoundedKm,
+    distanceMeters: syncMeters,
+    durationMins: syncDurationMins,
+    distanceDisplay: syncMeters < 1000 ? `${syncMeters} m` : `${syncRoundedKm.toFixed(1)} km`,
+    source: 'calibrated_road'
+  };
+
+  const isTestRuntime = typeof process !== 'undefined' && Boolean(process?.env) && (
+    process.env.NODE_ENV === 'test' ||
+    process.env.npm_lifecycle_event === 'test' ||
+    (Array.isArray(process.argv) && process.argv.some(a => typeof a === 'string' && a.includes('test')))
+  );
+  const allowNetwork = Boolean(options.forceNetwork || globalThis.__ENABLE_TEST_LIVE_ROAD_ROUTING__ || !isTestRuntime);
+  if (!allowNetwork || typeof fetch === 'undefined') {
+    return fallbackResult;
+  }
+
+  const pairKey = buildRoadRoutePairKey(aLat, aLng, bLat, bLng);
+  const existingInFlight = IN_FLIGHT_ROAD_ROUTES.get(pairKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const timeoutMs = Number.isFinite(Number(options.timeoutMs)) && Number(options.timeoutMs) > 0
+    ? Number(options.timeoutMs)
+    : 2500;
+  const headers = typeof window === 'undefined' ? { 'User-Agent': 'SMMTajImperia/1.0' } : undefined;
+
+  const routePromise = (async () => {
+    for (const baseEndpoint of OSRM_ROUTE_ENDPOINTS) {
+      let timeoutId = null;
+      try {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        if (controller) {
+          timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        }
+        const url = `${baseEndpoint}/${aLng},${aLat};${bLng},${bLat}?overview=false`;
+        const response = await fetch(url, {
+          ...(headers ? { headers } : {}),
+          ...(controller ? { signal: controller.signal } : {})
+        });
+        if (timeoutId) clearTimeout(timeoutId);
+
+        if (!response || !response.ok) continue;
+        const data = await response.json();
+        const route = data && data.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0
+          ? data.routes[0]
+          : null;
+        const rawMeters = Number(route?.distance);
+        if (!route || !Number.isFinite(rawMeters) || rawMeters < Math.max(0, straightKm * 1000 - 250)) {
+          continue;
+        }
+
+        const roadMeters = Math.round(rawMeters);
+        const roadKm = Math.round((roadMeters / 1000) * 100) / 100;
+        const roundedKm = Math.round((roadMeters / 1000) * 10) / 10;
+        const durationMins = Math.max(3, Math.round((Number(route.duration) || 0) / 60) + 1);
+        const result = {
+          distanceKm: roadKm,
+          roundedKm,
+          distanceMeters: roadMeters,
+          durationMins,
+          distanceDisplay: roadMeters < 1000 ? `${roadMeters} m` : `${roundedKm.toFixed(1)} km`,
+          source: 'osrm_live_road'
+        };
+        setCachedRoadRoute(aLat, aLng, bLat, bLng, result);
+        return result;
+      } catch {
+        if (timeoutId) clearTimeout(timeoutId);
+      }
+    }
+    return fallbackResult;
+  })().finally(() => {
+    IN_FLIGHT_ROAD_ROUTES.delete(pairKey);
+  });
+
+  IN_FLIGHT_ROAD_ROUTES.set(pairKey, routePromise);
+  return routePromise;
 }
 
 export function computeCornerRiderDistanceFee(distanceKm, storeSettings = {}) {
@@ -302,6 +531,66 @@ export function resolveOrderDistanceAndRules({
     failingCornerName: failingCorner ? failingCorner.cornerName : null,
     perCorner
   };
+}
+
+export async function resolveOrderDistanceAndRulesAsync({
+  items = [],
+  cornersMap = new Map(),
+  storeSettings = {},
+  customerCoords = null,
+  anchorCoords = RESTAURANT_ANCHOR,
+  routingOverride = null,
+  roadDistOverride = null,
+  forceNetwork = false,
+  timeoutMs = 2500
+} = {}) {
+  const safeAnchor = (anchorCoords && Number.isFinite(Number(anchorCoords.lat)) && Number.isFinite(Number(anchorCoords.lng)))
+    ? { lat: Number(anchorCoords.lat), lng: Number(anchorCoords.lng) }
+    : RESTAURANT_ANCHOR;
+  const safeItems = Array.isArray(items) ? items : [];
+  const routing = routingOverride || buildOrderCornerRouting(safeItems, cornersMap, storeSettings);
+  const validCoords = customerCoords &&
+    Number.isFinite(Number(customerCoords.lat)) &&
+    Number.isFinite(Number(customerCoords.lng)) &&
+    (Number(customerCoords.lat) !== 0 || Number(customerCoords.lng) !== 0)
+    ? { lat: Number(customerCoords.lat), lng: Number(customerCoords.lng) }
+    : null;
+
+  if (validCoords) {
+    const originsMap = new Map();
+    if (routing.orderScope !== 'outside_only') {
+      originsMap.set(`${safeAnchor.lat.toFixed(4)},${safeAnchor.lng.toFixed(4)}`, safeAnchor);
+    } else {
+      const cornerIds = Array.isArray(routing.outsideCornerIds) ? routing.outsideCornerIds : [];
+      for (const cid of cornerIds) {
+        const corner = cornersMap.get(cid);
+        const cLat = Number(corner?.lat);
+        const cLng = Number(corner?.lng);
+        const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
+        const origin = hasCornerCoords ? { lat: cLat, lng: cLng } : safeAnchor;
+        originsMap.set(`${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}`, origin);
+      }
+      if (originsMap.size === 0) {
+        originsMap.set(`${safeAnchor.lat.toFixed(4)},${safeAnchor.lng.toFixed(4)}`, safeAnchor);
+      }
+    }
+
+    await Promise.all(
+      Array.from(originsMap.values()).map((origin) =>
+        fetchLiveRoadRoute(origin.lat, origin.lng, validCoords.lat, validCoords.lng, { forceNetwork, timeoutMs }).catch(() => null)
+      )
+    );
+  }
+
+  return resolveOrderDistanceAndRules({
+    items: safeItems,
+    cornersMap,
+    storeSettings,
+    customerCoords: validCoords,
+    anchorCoords: safeAnchor,
+    routingOverride: routing,
+    roadDistOverride
+  });
 }
 
 export function normalizeCornerRecord(row) {
@@ -562,8 +851,109 @@ export function buildOrderCornerRouting(verifiedItems = [], cornersMap = new Map
     cornerStatuses: outsideCornerIds.length > 0 ? cornerStatuses : null,
     pickupLocationType,
     pickupCornerId,
+    directCornerIds: directCorners,
+    needsMainPickup: needsMain,
     outsideCornerIds,
     hasMainOrPersonalItems
+  };
+}
+
+export function resolveOrderDirectPickupStops(order) {
+  const fallback = { pickupLocationType: 'smm_main', directCornerIds: [], includesMainKitchen: true };
+  if (!order || typeof order !== 'object') return fallback;
+  const pickupType = String(
+    order.pickup_location_type ||
+    order.pickupLocationType ||
+    order.address_details?.pickupLocationType ||
+    order.addressDetails?.pickupLocationType ||
+    'smm_main'
+  ).trim().toLowerCase();
+  const cs = (order.corner_statuses && typeof order.corner_statuses === 'object')
+    ? order.corner_statuses
+    : ((order.cornerStatuses && typeof order.cornerStatuses === 'object')
+      ? order.cornerStatuses
+      : (order.address_details?.cornerStatuses && typeof order.address_details.cornerStatuses === 'object'
+        ? order.address_details.cornerStatuses
+        : (order.addressDetails?.cornerStatuses && typeof order.addressDetails.cornerStatuses === 'object'
+          ? order.addressDetails.cornerStatuses
+          : null)));
+
+  const seen = new Set();
+  const directCornerIds = [];
+  const addCid = (cid) => {
+    const clean = String(cid || '').trim().toLowerCase();
+    if (!clean || clean === 'main' || seen.has(clean)) return;
+    seen.add(clean);
+    directCornerIds.push(clean);
+  };
+
+  let hasPendingMain = false;
+  let hasPendingBringToMain = false;
+  if (cs) {
+    for (const [key, slot] of Object.entries(cs)) {
+      if (!slot || typeof slot !== 'object') continue;
+      const st = String(slot.status || 'pending').trim().toLowerCase();
+      if (st === 'rejected' || st === 'handed_over') continue;
+      if (key === 'main' || slot.type === 'main') {
+        hasPendingMain = true;
+        continue;
+      }
+      const mode = String(slot.handoverMode || slot.handover_mode || '').trim().toLowerCase();
+      if (mode === 'rider_direct' || (!mode && pickupType === 'outside_corner')) {
+        addCid(slot.cornerId || slot.corner_id || key);
+      } else if (mode === 'bring_to_main' || mode === 'bring_to_savera') {
+        hasPendingBringToMain = true;
+      }
+    }
+  }
+
+  const explicitDirectList = order.address_details?.directCornerIds ?? order.addressDetails?.directCornerIds ?? order.directCornerIds;
+  if (directCornerIds.length === 0 && Array.isArray(explicitDirectList)) {
+    for (const cid of explicitDirectList) {
+      const clean = String(cid || '').trim().toLowerCase();
+      const slotStatus = String(cs?.[clean]?.status || 'pending').trim().toLowerCase();
+      if (clean && slotStatus !== 'rejected' && slotStatus !== 'handed_over') {
+        addCid(clean);
+      }
+    }
+  }
+
+  if (directCornerIds.length === 0 && (pickupType === 'outside_corner' || pickupType === 'multi_corner')) {
+    const primaryCid = String(order.pickup_corner_id || order.pickupCornerId || '').trim().toLowerCase();
+    const primaryStatus = String(cs?.[primaryCid]?.status || 'pending').trim().toLowerCase();
+    if (primaryCid && primaryStatus !== 'rejected' && primaryStatus !== 'handed_over') {
+      addCid(primaryCid);
+    } else {
+      const accounting = order.address_details?.cornerAccounting || order.addressDetails?.cornerAccounting || order.cornerAccounting;
+      if (accounting && typeof accounting === 'object') {
+        for (const k of Object.keys(accounting)) {
+          const cleanK = String(k || '').trim().toLowerCase();
+          const slotStatus = String(cs?.[cleanK]?.status || 'pending').trim().toLowerCase();
+          if (cleanK && cleanK !== 'main' && slotStatus !== 'rejected' && slotStatus !== 'handed_over') {
+            addCid(cleanK);
+            if (pickupType === 'outside_corner') break;
+          }
+        }
+      }
+    }
+  }
+
+  const includesMainKitchen = (pickupType === 'smm_main' || pickupType === 'savera_main')
+    ? true
+    : (pickupType === 'multi_corner' && (
+        hasPendingMain ||
+        hasPendingBringToMain ||
+        order.address_details?.needsMainPickup === true ||
+        order.addressDetails?.needsMainPickup === true ||
+        order.address_details?.needsSaveraPickup === true ||
+        order.addressDetails?.needsSaveraPickup === true ||
+        directCornerIds.length === 0
+      ));
+
+  return {
+    pickupLocationType: pickupType,
+    directCornerIds,
+    includesMainKitchen
   };
 }
 
@@ -761,8 +1151,6 @@ export function evaluateCornerAwareCheckout({
         storeMatchedRule = { code: 'TAJ15', minOrder, isFlat: false, pct: 15, flatAmt: 0, freeDelivery: false };
       } else if (cleanCode === 'SAVE10') {
         storeMatchedRule = { code: 'SAVE10', minOrder: 149, isFlat: false, pct: 10, flatAmt: 0, freeDelivery: false };
-      } else if (cleanCode === 'FIRSTORDER' || cleanCode === 'WELCOME50') {
-        storeMatchedRule = { code: cleanCode, minOrder: 0, isFlat: true, pct: 0, flatAmt: 50, freeDelivery: false };
       }
     }
 
@@ -1150,6 +1538,33 @@ export function sanitizeCornerInput(rawCorner) {
 }
 
 /**
+ * Sanitizes dish portion_variants for the isolated Outside Corner portal (/corner):
+ * strips owner_markup, customer-facing markup prices, and legacyPairBackup snapshots.
+ */
+export function sanitizeCornerPortalPortionVariants(dish) {
+  const norm = normalizePortionVariants(dish?.portionVariants ?? dish?.portion_variants);
+  if (!norm) return null;
+  const fallbackCornerRate = Math.max(0, Math.round(Number(dish?.corner_price ?? dish?.cornerPrice ?? dish?.price ?? 0) || 0));
+  const portions = norm.portions.map((p) => {
+    const cornerPrice = p.cornerPrice !== undefined
+      ? Math.max(0, Math.round(Number(p.cornerPrice) || 0))
+      : Math.max(0, Math.round(Number(p.price ?? fallbackCornerRate) || 0));
+    return {
+      key: p.key,
+      label: p.label || (p.key === 'half' ? 'Half' : 'Full'),
+      price: cornerPrice,
+      cornerPrice,
+      inStock: p.inStock !== false
+    };
+  });
+  return {
+    enabled: true,
+    defaultPortion: norm.defaultPortion || 'full',
+    portions
+  };
+}
+
+/**
  * Projects dishes for the isolated Outside Corner portal (/corner).
  * Strictly sets `price` to the Corner Base Price (`corner_price`) and strips
  * `owner_markup` and customer-facing markup so Corner vendors only see their own rates.
@@ -1170,6 +1585,11 @@ export function buildCornerPortalDishes(dishes = [], pricingRows = [], cornerId 
       const basePrice = pRow
         ? Math.max(0, Number(pRow.corner_price ?? pRow.cornerPrice ?? 0))
         : Math.max(0, Number(d.corner_price ?? d.cornerPrice ?? d.price ?? 0));
+      const portionVariants = sanitizeCornerPortalPortionVariants({ ...d, cornerPrice: basePrice });
+      const rawInStock = d.in_stock !== false && d.inStock !== false;
+      const effectiveInStock = portionVariants
+        ? resolveEffectivePortionsInStock({ portionVariants }, rawInStock)
+        : rawInStock;
       return {
         id: d.id,
         name: d.name,
@@ -1181,20 +1601,119 @@ export function buildCornerPortalDishes(dishes = [], pricingRows = [], cornerId 
         image: d.image || '',
         badge: d.badge || '',
         diet: d.diet || '',
-        inStock: d.in_stock !== false && d.inStock !== false,
+        inStock: effectiveInStock,
         stockOutDate: d.stock_out_date ?? d.stockOutDate ?? null,
         stockOutMode: d.stock_out_mode ?? d.stockOutMode ?? null,
-        sortOrder: d.sort_order ?? d.sortOrder ?? null
+        sortOrder: d.sort_order ?? d.sortOrder ?? null,
+        ...(portionVariants ? { portionVariants } : {})
       };
     });
 }
 
 /**
+ * Computes normalized DB update fields for `corner_toggle_stock` (whole dish or single Half/Full portion),
+ * ensuring turning a portioned dish ON also re-enables portions when all were out of stock.
+ */
+export function buildCornerStockTogglePatch(existingDish = null, payload = {}, refTime = Date.now()) {
+  const rawMode = String(payload.mode || (payload.in_stock === true ? 'on' : (payload.stock_out_mode || 'today'))).trim().toLowerCase();
+  const isOn = rawMode === 'on' || payload.in_stock === true;
+  const rawPortionKey = String(payload.portionKey ?? payload.portion_key ?? '').trim().toLowerCase();
+  const targetPortionKey = (rawPortionKey === 'half' || rawPortionKey === 'full') ? rawPortionKey : '';
+  const dayKey = getOperationalDayKey(refTime);
+
+  const existingVariants = normalizePortionVariants(existingDish?.portion_variants ?? existingDish?.portionVariants);
+
+  if (targetPortionKey && existingVariants) {
+    const parentWasOut = Boolean(existingDish && (existingDish.in_stock === false || existingDish.inStock === false));
+    const nextPortions = existingVariants.portions.map(p => {
+      if (p.key === targetPortionKey) {
+        return { ...p, inStock: isOn };
+      }
+      // If parent was wholly marked out earlier while portions were marked available, preserve non-target portions as out when turning only 1 portion ON
+      return (isOn && parentWasOut) ? { ...p, inStock: false } : p;
+    });
+    const anyInStock = nextPortions.some(p => p.inStock !== false);
+    const nextVariants = { ...existingVariants, portions: nextPortions };
+    const stockOutMode = anyInStock ? null : (rawMode === 'manual' ? 'manual' : 'today');
+    const stockOutDate = anyInStock ? null : (stockOutMode === 'today' ? dayKey : null);
+    return {
+      isOn,
+      targetPortionKey,
+      hasPortionsPatch: true,
+      updateFields: {
+        in_stock: anyInStock,
+        stock_out_mode: stockOutMode,
+        stock_out_date: stockOutDate,
+        portion_variants: nextVariants
+      },
+      fallbackFields: { in_stock: anyInStock }
+    };
+  }
+
+  const stockOutMode = isOn ? null : (rawMode === 'manual' ? 'manual' : 'today');
+  const stockOutDate = isOn ? null : (stockOutMode === 'today' ? dayKey : null);
+  let restockedVariants = null;
+  if (isOn && existingVariants && !existingVariants.portions.some(p => p.inStock !== false)) {
+    restockedVariants = {
+      ...existingVariants,
+      portions: existingVariants.portions.map(p => ({ ...p, inStock: true }))
+    };
+  }
+
+  return {
+    isOn,
+    targetPortionKey: '',
+    hasPortionsPatch: Boolean(restockedVariants),
+    updateFields: {
+      in_stock: isOn,
+      stock_out_mode: stockOutMode,
+      stock_out_date: stockOutDate,
+      ...(restockedVariants ? { portion_variants: restockedVariants } : {})
+    },
+    fallbackFields: { in_stock: isOn }
+  };
+}
+
+/**
+ * Monotonically merges two cornerStatuses maps so concurrent Kitchen/Corner A/Corner B
+ * mutations never revert another participant's higher-ranked status or metadata.
+ */
+export function mergeMonotonicCornerStatuses(latestStatuses, incomingStatuses) {
+  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3, rejected: 4 };
+  const merged = (latestStatuses && typeof latestStatuses === 'object')
+    ? JSON.parse(JSON.stringify(latestStatuses))
+    : {};
+  if (!incomingStatuses || typeof incomingStatuses !== 'object') return merged;
+  for (const [key, incSlot] of Object.entries(incomingStatuses)) {
+    if (!incSlot || typeof incSlot !== 'object') continue;
+    const prevSlot = merged[key];
+    if (!prevSlot || typeof prevSlot !== 'object') {
+      merged[key] = JSON.parse(JSON.stringify(incSlot));
+      continue;
+    }
+    const prevRank = RANK[String(prevSlot.status || 'pending').toLowerCase()] ?? 0;
+    const incRank = RANK[String(incSlot.status || 'pending').toLowerCase()] ?? 0;
+    const prevTs = Number(prevSlot.updatedAt) || 0;
+    const incTs = Number(incSlot.updatedAt) || 0;
+    if (incRank > prevRank || (incRank === prevRank && incTs >= prevTs)) {
+      merged[key] = { ...prevSlot, ...incSlot };
+    } else {
+      merged[key] = {
+        ...incSlot,
+        ...prevSlot,
+        ...(prevSlot.prepMins === undefined && incSlot.prepMins !== undefined ? { prepMins: incSlot.prepMins } : {})
+      };
+    }
+  }
+  return merged;
+}
+
+/**
  * Evaluates PUBG Lobby state transition when an actor ('main' or cornerId) advances status.
  */
-export function applyCornerLobbyTransition(order, actorId, targetStatus, now = Date.now()) {
+export function applyCornerLobbyTransition(order, actorId, targetStatus, now = Date.now(), meta = {}) {
   const cleanActor = String(actorId || '').trim().toLowerCase();
-  const currentScope = String(order?.order_scope ?? order?.orderScope ?? 'main_only');
+  const currentScope = String(order?.order_scope ?? order?.orderScope ?? order?.address_details?.orderScope ?? 'main_only');
   const rawStatuses = (order?.corner_statuses && typeof order.corner_statuses === 'object')
     ? JSON.parse(JSON.stringify(order.corner_statuses))
     : ((order?.cornerStatuses && typeof order.cornerStatuses === 'object')
@@ -1206,41 +1725,95 @@ export function applyCornerLobbyTransition(order, actorId, targetStatus, now = D
           : {})));
 
   const prevEntry = rawStatuses[cleanActor] || {};
-  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3 };
-  const prevRank = RANK[prevEntry.status] ?? 0;
+  const RANK = { pending: 0, accepted: 1, cooking: 2, handed_over: 3, ready: 3, rejected: 4 };
+  const prevStatusLower = String(prevEntry.status || 'pending').toLowerCase();
+  const prevRank = RANK[prevStatusLower] ?? 0;
   const nextRank = RANK[targetStatus] ?? 0;
-  if (nextRank < prevRank) {
+
+  if (prevStatusLower === 'rejected' && targetStatus !== 'rejected') {
+    return { error: `Cannot advance ${cleanActor} status after rejection (${prevEntry.status} -> ${targetStatus})` };
+  }
+  if (targetStatus === 'rejected') {
+    if (cleanActor === 'main') {
+      return { error: 'Main kitchen cannot use corner reject action; use cancel_order instead' };
+    }
+    if (prevStatusLower === 'handed_over' || prevStatusLower === 'ready') {
+      return { error: `Cannot reject after ${cleanActor} has already marked items ready/handed over` };
+    }
+  } else if (nextRank < prevRank) {
     return { error: `Cannot revert ${cleanActor} status backwards (${prevEntry.status} -> ${targetStatus})` };
   }
+
+  const rawPrep = meta?.prepMins ?? meta?.prepMinutes;
+  const parsedPrep = (rawPrep !== undefined && rawPrep !== null && rawPrep !== '')
+    ? Math.round(Number(rawPrep))
+    : NaN;
+  const validPrepMins = (Number.isFinite(parsedPrep) && parsedPrep >= 1 && parsedPrep <= 180)
+    ? parsedPrep
+    : null;
+  const cleanReason = targetStatus === 'rejected'
+    ? (String(meta?.reason || 'Item(s) out of stock at corner').trim().slice(0, 180) || 'Item(s) out of stock at corner')
+    : null;
 
   rawStatuses[cleanActor] = {
     ...prevEntry,
     status: targetStatus,
+    ...(validPrepMins !== null ? { prepMins: validPrepMins } : {}),
+    ...(targetStatus === 'accepted' && !prevEntry.acceptedAt ? { acceptedAt: now } : {}),
+    ...(targetStatus === 'rejected' ? {
+      rejectedAt: now,
+      rejectionReason: cleanReason,
+      ...(Array.isArray(meta?.unavailableDishIds) ? { unavailableDishIds: meta.unavailableDishIds.slice(0, 20) } : {})
+    } : {}),
     updatedAt: now
   };
 
-  // Determine whether every lobby participant is ready/handed_over
+  // Determine whether every lobby participant is ready/handed_over or any corner rejected
   const participantKeys = Object.keys(rawStatuses);
   const pendingParticipants = [];
+  const rejectedParticipants = [];
+  const activeNonRejectedOutside = [];
   let allParticipantsReady = participantKeys.length > 0;
 
   for (const key of participantKeys) {
     const slot = rawStatuses[key];
-    const s = String(slot?.status || 'pending');
+    const s = String(slot?.status || 'pending').toLowerCase();
+    const label = slot?.cornerName || (key === 'main' ? 'Main Kitchen' : key);
+    if (s === 'rejected') {
+      allParticipantsReady = false;
+      rejectedParticipants.push(label);
+      continue;
+    }
+    if (key !== 'main') {
+      activeNonRejectedOutside.push(key);
+    }
     const isDone = (key === 'main')
       ? (s === 'ready')
       : (s === 'handed_over' || s === 'ready');
     if (!isDone) {
       allParticipantsReady = false;
-      pendingParticipants.push(slot?.cornerName || (key === 'main' ? 'Main Kitchen' : key));
+      pendingParticipants.push(label);
     }
   }
 
   let nextOrderStatus = order?.status || 'accepted';
   let nextStatusLabel = order?.status_label || order?.statusLabel || 'Accepted';
   let nextStepIndex = typeof order?.step_index === 'number' ? order.step_index : (typeof order?.stepIndex === 'number' ? order.stepIndex : 0);
+  const hasRejection = rejectedParticipants.length > 0;
+  const isFullCornerCancellation = hasRejection && currentScope === 'outside_only' && activeNonRejectedOutside.length === 0;
 
-  if (allParticipantsReady) {
+  if (isFullCornerCancellation) {
+    nextOrderStatus = 'cancelled';
+    nextStatusLabel = 'Cancelled (Corner Out of Stock)';
+    nextStepIndex = 4;
+  } else if (hasRejection) {
+    if (nextOrderStatus === 'pending') {
+      nextOrderStatus = 'accepted';
+    }
+    nextStatusLabel = `Rejected by ${rejectedParticipants.join(', ')} — Kitchen Review`;
+    nextStepIndex = Math.max(0, Math.min(1, nextStepIndex));
+    allParticipantsReady = false;
+  } else if (allParticipantsReady) {
     nextOrderStatus = 'ready_for_pickup';
     nextStatusLabel = 'Ready to Dispatch';
     nextStepIndex = 2;
@@ -1270,6 +1843,9 @@ export function applyCornerLobbyTransition(order, actorId, targetStatus, now = D
     nextStepIndex,
     lobbyReady: allParticipantsReady,
     pendingParticipants,
+    rejectedParticipants,
+    hasRejection,
+    isFullCornerCancellation,
     orderScope: currentScope
   };
 }
@@ -1347,6 +1923,9 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
     const addrDetails = order.address_details || order.addressDetails || {};
     const acctMap = addrDetails?.cornerAccounting || order.cornerAccounting || {};
     const settledMap = order.settled_corners || order.settledCorners || {};
+    const cornerStatusesMap = (order.corner_statuses && typeof order.corner_statuses === 'object')
+      ? order.corner_statuses
+      : (addrDetails?.cornerStatuses || order.cornerStatuses || {});
 
     deliveryAndFeesTotal += (Number(order.delivery_fee ?? order.deliveryFee ?? addrDetails?.deliveryFee ?? 0) || 0)
       + (Number(order.platform_fee ?? order.platformFee ?? addrDetails?.platformFee ?? 0) || 0);
@@ -1358,8 +1937,13 @@ export function computeCornerUnsettledAndLedger(orders = [], corners = [], prici
       const cid = (item.cornerId ?? item.corner_id) ? String(item.cornerId ?? item.corner_id).trim().toLowerCase() : null;
       const corner = cid ? cornerMap.get(cid) : null;
       const cType = item.cornerType || (corner ? corner.cornerType : null);
+      const slotStatus = cid ? String(cornerStatusesMap?.[cid]?.status || '').toLowerCase() : '';
 
       if (cType === 'outside' && cid) {
+        if (slotStatus === 'rejected') {
+          mainKitchenSales += itemTotal;
+          continue;
+        }
         if (!orderCornerItems.has(cid)) orderCornerItems.set(cid, []);
         orderCornerItems.get(cid).push({ item, qty, itemTotal });
       } else if (cType === 'personal' && cid) {

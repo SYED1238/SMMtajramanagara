@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronRight, ChevronDown, ChevronUp, Check } from 'lucide-react';
 import { DishImage } from './DishImage';
+import { isTransparentCategoryCutoutUrl } from '../services/dataService';
 
 export function CategoryStrip({
   categories = [],
@@ -63,7 +64,13 @@ export function CategoryStrip({
                       alt={cat.label}
                       tint={cat.tint}
                       emoji={cat.emoji || '🍽️'}
-                      className={`w-full h-full ${cat.id === null ? 'object-contain bg-[#2B0E1A] p-1' : 'object-cover'}`}
+                      className={`w-full h-full ${
+                        cat.id === null
+                          ? 'object-contain bg-[#2B0E1A] p-1'
+                          : isTransparentCategoryCutoutUrl(cat.image)
+                          ? 'object-contain bg-transparent'
+                          : 'object-cover'
+                      }`}
                     />
                   </div>
                   {isActive && (

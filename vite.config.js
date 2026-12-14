@@ -14,9 +14,11 @@ const API_FILES = {
   '/api/cashfree-payout': 'cashfree-payout.js',
   '/api/cashfree-webhook': 'cashfree-webhook.js',
   '/api/checkout': 'checkout.js',
+  '/api/customer-email': 'customer-email.js',
   '/api/delete-account': 'delete-account.js',
   '/api/ola-maps': 'ola-maps.js',
   '/api/order-action': 'order-action.js',
+  '/api/push-subscribe': 'push-subscribe.js',
   '/api/r2-audio': 'r2-audio.js',
   '/api/r2-delete': 'r2-delete.js',
   '/api/r2-image': 'r2-image.js',
@@ -181,7 +183,11 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss(), localApiAndMpaDevPlugin(envVars), appVersionManifestPlugin()],
     envPrefix: ['VITE_'],
     build: {
-      rollupOptions: {
+      target: ['es2019', 'chrome70'],
+      cssTarget: 'chrome70',
+      sourcemap: false,
+      minify: 'oxc',
+      rolldownOptions: {
         input: {
           main: path.resolve(rootDir, 'index.html'),
           admin: path.resolve(rootDir, 'admin.html'),
@@ -196,6 +202,16 @@ export default defineConfig(({ mode }) => {
           refund: path.resolve(rootDir, 'refund.html'),
           shipping: path.resolve(rootDir, 'shipping.html'),
           deleteAccount: path.resolve(rootDir, 'delete-account.html')
+        },
+        output: {
+          minify: {
+            compress: {
+              dropConsole: true,
+              dropDebugger: true
+            },
+            mangle: true
+          },
+          comments: false
         }
       }
     }

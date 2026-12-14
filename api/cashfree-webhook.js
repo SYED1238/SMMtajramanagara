@@ -4,6 +4,8 @@
  * Cryptographically verifies and processes Cashfree payment notifications.
  */
 import { verifyCashfreeWebhookSignature, recordVerifiedCashfreePayment, recordVerifiedCashfreeRefund, recordVerifiedCashfreePayoutWebhook } from './_cashfree.js';
+import { invalidateRidersListCache } from './admin-store.js';
+import { invalidateOrderActionMemoryCache } from './order-action.js';
 
 export const config = {
   api: {
@@ -54,19 +56,35 @@ export default async function handler(req, res) {
     const eventType = payload.type || '';
     const eventData = payload.data || {};
 
-    // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, etc.)
+    // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, TRANSFER_REVERSED, etc.)
     if (eventType.startsWith('TRANSFER_')) {
-      const transferId = String(eventData.transfer_id || eventData.transferId || '');
-      const transferStatus = String(eventData.status || eventType.replace('TRANSFER_', '')).toUpperCase();
-      const utr = String(eventData.utr || '');
-      const amount = Number(eventData.transfer_amount || eventData.amount || 0);
+      const transferObj = eventData.transfer || eventData;
+      const transferId = String(transferObj.transfer_id || transferObj.transferId || eventData.transfer_id || eventData.transferId || '');
+      const transferStatus = String(transferObj.status || eventData.status || eventType.replace('TRANSFER_', '')).toUpperCase();
+      const utr = String(transferObj.transfer_utr || transferObj.utr || eventData.transfer_utr || eventData.utr || '');
+      const amount = Number(transferObj.transfer_amount || transferObj.amount || eventData.transfer_amount || eventData.amount || 0);
+
+      const isTestWebhook = Boolean(
+        typeof process !== 'undefined' && (
+          process.env?.NODE_ENV === 'test' ||
+          process.env?.npm_lifecycle_event === 'test' ||
+          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+        )
+      );
 
       try {
-        await recordVerifiedCashfreePayoutWebhook({
+        const payoutRec = await recordVerifiedCashfreePayoutWebhook({
           transferId,
           transferStatus,
-          amount
+          amount,
+          sb: (isTestWebhook && req?.sb) ? req.sb : null
         });
+        if (payoutRec?.updated) {
+          try {
+            invalidateRidersListCache();
+            invalidateOrderActionMemoryCache({ preserveSyncOrders: true });
+          } catch {}
+        }
       } catch (payoutErr) {
         console.error('[Cashfree Webhook] Payout update error:', payoutErr?.message);
         return res.status(500).json({
@@ -105,12 +123,20 @@ export default async function handler(req, res) {
       }
 
       const cleanOrderId = cfOrderId
-        .replace(/^(?:order_|taj_|qb_|doorstep_|cf_)+/, '')
+        .replace(/^(?:order_|taj_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
       if (!cleanOrderId) {
         return res.status(400).json({ error: 'Invalid Order ID in webhook event' });
       }
+
+      const isTestWebhook = Boolean(
+        typeof process !== 'undefined' && (
+          process.env?.NODE_ENV === 'test' ||
+          process.env?.npm_lifecycle_event === 'test' ||
+          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+        )
+      );
 
       // Safe update in Supabase if server-side client is available
       try {
@@ -118,7 +144,8 @@ export default async function handler(req, res) {
           cfOrderId,
           cfPaymentId,
           paymentAmount,
-          cleanOrderId
+          cleanOrderId,
+          sb: (isTestWebhook && req?.sb) ? req.sb : null
         });
 
         if (recorded?.idempotent) {
@@ -127,6 +154,19 @@ export default async function handler(req, res) {
             orderId: cleanOrderId,
             idempotent: true,
             message: 'Duplicate webhook acknowledged. Payment already recorded.'
+          });
+        }
+
+        if (recorded?.conflictRefundInitiated) {
+          try {
+            invalidateOrderActionMemoryCache();
+          } catch {}
+          return res.status(200).json({
+            success: true,
+            orderId: cleanOrderId,
+            conflictRefundInitiated: true,
+            conflictReason: recorded.conflictReason,
+            message: recorded.conflictReason || 'Order already settled; automatic refund initiated.'
           });
         }
 
@@ -140,13 +180,8 @@ export default async function handler(req, res) {
 
         if (!recorded?.updated && !recorded?.idempotent) {
           const isTestWithoutDb = Boolean(
-            (
-              (typeof process !== 'undefined' && (
-                process.env?.NODE_ENV === 'test' ||
-                process.env?.npm_lifecycle_event === 'test' ||
-                (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-              ))
-            ) &&
+            isTestWebhook &&
+            !req?.sb &&
             (!process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {
@@ -159,6 +194,9 @@ export default async function handler(req, res) {
             });
           }
         }
+        try {
+          invalidateOrderActionMemoryCache();
+        } catch {}
       } catch (err) {
         console.error('[Cashfree Webhook] Supabase sync failure:', err.message);
         return res.status(500).json({
@@ -190,7 +228,7 @@ export default async function handler(req, res) {
       const refundAmount = Number(refundObj.refund_amount || 0);
 
       const cleanOrderId = cfOrderId
-        .replace(/^(?:order_|taj_|qb_|doorstep_|cf_)+/, '')
+        .replace(/^(?:order_|taj_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
       let recordedRefund = null;
@@ -226,6 +264,9 @@ export default async function handler(req, res) {
             });
           }
         }
+        try {
+          invalidateOrderActionMemoryCache();
+        } catch {}
       } catch (err) {
         console.error('[Cashfree Webhook] Refund sync failure:', err.message);
         return res.status(500).json({

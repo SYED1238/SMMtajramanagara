@@ -10,10 +10,12 @@
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
 
   <!-- FontAwesome -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer"></noscript>
 
   <!-- PWA & Mobile Web App Meta -->
   <link rel="manifest" href="/manifest-corner.json">
@@ -32,6 +34,249 @@
   <link rel="stylesheet" href="/passcodeLock.css">
   <link rel="stylesheet" href="/corner.css">
   <link rel="stylesheet" href="/pwa.css">
+  <style>
+    .smm-boot-fallback-banner {
+      display: none;
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 1000001;
+      background: #1C1917;
+      color: #FAF9F6;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    html.smm-boot-fallback:not(.smm-booted) .smm-boot-fallback-banner {
+      display: flex !important;
+    }
+    .smm-boot-fallback-btn {
+      flex-shrink: 0;
+      border: none;
+      border-radius: 10px;
+      background: #F59E0B;
+      color: #1C1410;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 8px 14px;
+      cursor: pointer;
+    }
+  </style>
+  <script>
+    (function () {
+      if (typeof window === 'undefined') return;
+      try {
+        if (typeof globalThis === 'undefined') { window.globalThis = window; }
+        if (typeof Object.fromEntries !== 'function') {
+          Object.fromEntries = function (entries) {
+            var out = {};
+            if (!entries) return out;
+            if (typeof Symbol === 'function' && Symbol.iterator && typeof entries[Symbol.iterator] === 'function') {
+              var it = entries[Symbol.iterator](), step;
+              while (!(step = it.next()).done) {
+                var pair = step.value;
+                if (pair) out[pair[0]] = pair[1];
+              }
+              return out;
+            }
+            for (var i = 0; i < entries.length; i++) {
+              if (entries[i]) out[entries[i][0]] = entries[i][1];
+            }
+            return out;
+          };
+        }
+        if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+          Promise.allSettled = function (list) {
+            var items = [];
+            if (list) {
+              if (typeof Symbol === 'function' && Symbol.iterator && typeof list[Symbol.iterator] === 'function' && typeof Array.from === 'function') {
+                items = Array.from(list);
+              } else {
+                items = Array.prototype.slice.call(list);
+              }
+            }
+            return Promise.all(items.map(function (item) {
+              return Promise.resolve(item).then(
+                function (value) { return { status: 'fulfilled', value: value }; },
+                function (reason) { return { status: 'rejected', reason: reason }; }
+              );
+            }));
+          };
+        }
+        var asyncLinks = document.querySelectorAll('link[media="print"][rel="stylesheet"]');
+        for (var li = 0; li < asyncLinks.length; li++) {
+          if (asyncLinks[li].sheet) asyncLinks[li].media = 'all';
+        }
+      } catch (e) {}
+      var RECOVERY_KEY = 'smm_boot_recovery_state';
+      var recoveryTriggered = false;
+
+      function readState() {
+        try {
+          var raw = sessionStorage.getItem(RECOVERY_KEY);
+          return raw ? JSON.parse(raw) : { count: 0, ts: 0 };
+        } catch (e) {
+          return { count: 0, ts: 0 };
+        }
+      }
+
+      function writeState(state) {
+        try {
+          sessionStorage.setItem(RECOVERY_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+
+      function purgeCachesAndReload(forceResetCount) {
+        if (forceResetCount) {
+          try { sessionStorage.removeItem(RECOVERY_KEY); } catch (e) {}
+        }
+        var jobs = [];
+        try {
+          if ('caches' in window && typeof caches.keys === 'function') {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) {
+                  return k !== 'smmtaj-map-tiles-v1' ? caches.delete(k).catch(function () {}) : Promise.resolve();
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        try {
+          if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (reg) {
+                  return reg.unregister().catch(function () {});
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        function finishReload() {
+          try {
+            var baseSearch = String(window.location.search || '')
+              .replace(/([?&])_fresh=\d+&?/g, '$1')
+              .replace(/[?&]$/, '');
+            var sep = baseSearch ? '&' : '?';
+            var nextUrl = window.location.pathname + baseSearch + sep + '_fresh=' + Date.now() + (window.location.hash || '');
+            window.location.replace(nextUrl);
+          } catch (e) {
+            window.location.reload();
+          }
+        }
+        Promise.all(jobs).then(finishReload, finishReload);
+      }
+
+      function showFallbackBanner(isOffline) {
+        document.documentElement.classList.add('smm-boot-fallback');
+        var mount = function () {
+          if (window.__smmAppBooted === true) return;
+          if (!document.body || document.getElementById('smm-boot-fallback-banner')) return;
+          var banner = document.createElement('div');
+          banner.id = 'smm-boot-fallback-banner';
+          banner.className = 'smm-boot-fallback-banner';
+          banner.setAttribute('role', 'alert');
+          var msg = document.createElement('span');
+          msg.textContent = isOffline
+            ? 'Offline — check internet connection and tap Retry.'
+            : 'Portal failed to finish loading. Tap Retry to refresh.';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'smm-boot-fallback-btn';
+          btn.textContent = 'Retry';
+          btn.onclick = function () {
+            btn.disabled = true;
+            btn.textContent = 'Reloading...';
+            purgeCachesAndReload(true);
+          };
+          banner.appendChild(msg);
+          banner.appendChild(btn);
+          document.body.appendChild(banner);
+        };
+        if (document.body) {
+          mount();
+        } else if (document.addEventListener) {
+          document.addEventListener('DOMContentLoaded', mount);
+        }
+      }
+
+      function clearStaleCachesAndReload(reason) {
+        if (window.__smmAppBooted === true || recoveryTriggered) return;
+        var host = window.location && window.location.hostname;
+        if (host === 'localhost' || host === '127.0.0.1') return;
+
+        var now = Date.now();
+        var prev = readState();
+        var count = (prev && Number(prev.ts) > 0 && (now - Number(prev.ts) < 90000)) ? (Number(prev.count) || 0) : 0;
+        var maxRetries = reason === 'boot-timeout' ? 1 : 2;
+        if (count >= maxRetries) {
+          showFallbackBanner(false);
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+          return;
+        }
+
+        recoveryTriggered = true;
+        writeState({ count: count + 1, ts: now, reason: reason });
+        purgeCachesAndReload(false);
+      }
+
+      window.addEventListener('error', function (evt) {
+        if (window.__smmAppBooted === true) return;
+        var target = evt && evt.target;
+        var msg = String((evt && evt.message) || '');
+        if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+          var url = String(target.src || target.href || '');
+          if (url.indexOf('/assets/') !== -1 || url.indexOf('/admin.js') !== -1 || url.indexOf('/delivery.js') !== -1 || url.indexOf('/owner.js') !== -1 || url.indexOf('/corner.js') !== -1) {
+            clearStaleCachesAndReload('asset-load-error');
+            return;
+          }
+        }
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('SyntaxError') !== -1 ||
+            msg.indexOf('globalThis') !== -1) {
+          clearStaleCachesAndReload('module-mime-error');
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (evt) {
+        if (window.__smmAppBooted === true) return;
+        var reason = evt && evt.reason;
+        var msg = String((reason && reason.message) || reason || '');
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1) {
+          clearStaleCachesAndReload('module-rejection');
+        }
+      });
+
+      setTimeout(function () {
+        if (window.__smmAppBooted !== true && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+        }
+      }, 6500);
+
+      setTimeout(function () {
+        if (window.__smmAppBooted !== true) {
+          clearStaleCachesAndReload('boot-timeout');
+        }
+      }, 22000);
+    })();
+  </script>
 </head>
 <body class="corner-body portal-admin">
 

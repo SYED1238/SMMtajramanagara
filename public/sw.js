@@ -7,7 +7,7 @@
  * 4. Background Supabase Order Polling & Sync Channel
  */
 
-const CACHE_NAME = 'crispy-pwa-v34';
+const CACHE_NAME = 'crispy-pwa-v37';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -114,7 +114,8 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          const contentType = ((networkResponse && networkResponse.headers && networkResponse.headers.get('content-type')) || '').toLowerCase();
+          if (networkResponse && networkResponse.status === 200 && contentType.includes('text/html')) {
             const responseToCache = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
           }
@@ -133,16 +134,58 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  const isNonHtmlAssetRequest = url.pathname.startsWith('/assets/') ||
+    /\.(?:m?js|css|json|webmanifest|svg|png|jpe?g|webp|gif|ico|woff2?|ttf|eot)$/i.test(url.pathname);
+
+  const purgeStaleHtmlShells = () => {
+    caches.open(CACHE_NAME).then((cache) => {
+      cache.delete(event.request).catch(() => {});
+      ['/', '/index.html', '/admin.html', '/delivery.html', '/owner.html', '/corner.html', '/delete-account.html'].forEach((shellPath) => {
+        cache.delete(shellPath).catch(() => {});
+      });
+    }).catch(() => {});
+  };
+
   event.respondWith(
     fetch(event.request)
       .then((networkResponse) => {
+        const respType = ((networkResponse && networkResponse.headers && networkResponse.headers.get('content-type')) || '').toLowerCase();
+        const isHtmlFallback = Boolean(networkResponse && networkResponse.status === 200 && respType.includes('text/html'));
+
+        if (isNonHtmlAssetRequest && (isHtmlFallback || (networkResponse && networkResponse.status === 404))) {
+          purgeStaleHtmlShells();
+          if (isHtmlFallback) {
+            return new Response('Stale asset not found', {
+              status: 404,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'no-store'
+              }
+            });
+          }
+          return networkResponse;
+        }
+
         if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
         }
         return networkResponse;
       })
-      .catch(() => caches.match(event.request).then(cached => cached || new Response('Offline: Asset not available in cache', { status: 503, statusText: 'Service Unavailable' })))
+      .catch(() => caches.match(event.request).then(cached => {
+        if (cached) {
+          const cachedType = ((cached.headers && cached.headers.get('content-type')) || '').toLowerCase();
+          if (isNonHtmlAssetRequest && cachedType.includes('text/html')) {
+            purgeStaleHtmlShells();
+            return new Response('Stale cached asset rejected', {
+              status: 404,
+              headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }
+            });
+          }
+          return cached;
+        }
+        return new Response('Offline: Asset not available in cache', { status: 503, statusText: 'Service Unavailable' });
+      }))
   );
 });
 
@@ -155,52 +198,95 @@ self.addEventListener('push', (event) => {
     data = { title: 'SMM Taj Imperia Alert', body: event.data ? event.data.text() : 'New order update!' };
   }
 
+  const cleanOrderId = String(data.orderId || data.data?.orderId || '').replace(/^#+/, '').trim();
+  const resolvedUrl =
+    data.url ||
+    data.data?.url ||
+    (cleanOrderId ? `/?trackOrder=${encodeURIComponent(cleanOrderId)}` : '/');
   const title = data.title || '🔔 SMM Taj Imperia Order Update';
-  const options = {
-    body: data.body || 'Your order status has updated!',
-    icon: '/icon-192.png',
-    badge: '/icon-192.png',
-    tag: data.tag || 'quickbite-order',
-    data: {
-      url: data.url || '/',
-      orderId: data.orderId || ''
-    },
-    vibrate: [200, 100, 200],
-    requireInteraction: true,
-    actions: [
-      { action: 'open_order', title: '👀 View Details' },
-      { action: 'dismiss', title: '✕ Dismiss' }
-    ]
+  const silent = Boolean(data.silent);
+  const tag = data.tag || (cleanOrderId ? `smm-order-${cleanOrderId}` : 'smm-order-update');
+  const renotify = silent
+    ? false
+    : (typeof data.renotify === 'boolean' ? data.renotify : true);
+
+  const notifProto = typeof Notification !== 'undefined' && Notification.prototype ? Notification.prototype : null;
+  const supportsActions = !notifProto || ('actions' in notifProto);
+  const supportsVibrate = !notifProto || ('vibrate' in notifProto);
+  const supportsImage = !notifProto || ('image' in notifProto);
+
+  const body = data.body || 'Your order status has updated!';
+  const notifData = {
+    url: resolvedUrl,
+    orderId: cleanOrderId
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  const options = {
+    body,
+    icon: data.icon || '/icon-192.png',
+    badge: data.badge || '/icon-192.png',
+    ...(data.image && supportsImage ? { image: data.image } : {}),
+    tag,
+    renotify,
+    silent,
+    data: notifData,
+    ...(!silent && supportsVibrate ? { vibrate: [200, 100, 200] } : {}),
+    requireInteraction: typeof data.requireInteraction === 'boolean' ? data.requireInteraction : false,
+    ...(supportsActions
+      ? {
+          actions: [
+            { action: 'open_order', title: '👀 Track Order' },
+            { action: 'dismiss', title: '✕ Dismiss' }
+          ]
+        }
+      : {})
+  };
+
+  event.waitUntil(
+    Promise.resolve()
+      .then(() => self.registration.showNotification(title, options))
+      .catch(() =>
+        self.registration.showNotification(title, {
+          body,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          tag,
+          data: notifData
+        })
+      )
+  );
 });
 
-// Notification Click Event - Focus or Open App Window
+// Notification Click Event - Focus or Open /?trackOrder=<orderId>
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
   if (event.action === 'dismiss') return;
 
-  const targetUrl = event.notification.data?.url || '/';
+  const notifData = event.notification.data || {};
+  const cleanOrderId = String(notifData.orderId || '').replace(/^#+/, '').trim();
+  const targetUrl = notifData.url || (cleanOrderId ? `/?trackOrder=${encodeURIComponent(cleanOrderId)}` : '/');
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      // Find matching client that has the targetUrl path
       const normalize = (p) => { const c = (p || '/').replace(/\.html$/, '').replace(/\/$/, '') || '/'; return c === '/index' ? '/' : c; };
-      const targetPath = new URL(targetUrl, self.location.origin).pathname;
-      const normalizedTarget = normalize(targetPath);
+      const parsedTarget = new URL(targetUrl, self.location.origin);
+      const normalizedTarget = normalize(parsedTarget.pathname);
       for (const client of windowClients) {
         if ('focus' in client) {
           const clientPath = new URL(client.url).pathname;
           if (normalize(clientPath) === normalizedTarget) {
+            try {
+              if (cleanOrderId) {
+                client.postMessage({ type: 'OPEN_ORDER_TRACKER', orderId: cleanOrderId, url: targetUrl });
+              }
+            } catch {}
             return client.focus();
           }
         }
       }
-      // If not already open, open a fresh window to the target portal
       if (clients.openWindow) {
-        return clients.openWindow(targetUrl);
+        return clients.openWindow(parsedTarget.href);
       }
     })
   );

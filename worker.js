@@ -9,8 +9,10 @@ import { onRequest as cashfreeGenerateQr } from './functions/api/cashfree-genera
 import { onRequest as cashfreePayout } from './functions/api/cashfree-payout.js';
 import { onRequest as cashfreeWebhook } from './functions/api/cashfree-webhook.js';
 import { onRequest as checkout } from './functions/api/checkout.js';
+import { onRequest as customerEmail } from './functions/api/customer-email.js';
 import { onRequest as olaMaps } from './functions/api/ola-maps.js';
 import { onRequest as orderAction } from './functions/api/order-action.js';
+import { onRequest as pushSubscribe } from './functions/api/push-subscribe.js';
 import { onRequest as r2Audio } from './functions/api/r2-audio.js';
 import { onRequest as deleteAccount } from './functions/api/delete-account.js';
 import { onRequest as r2Delete } from './functions/api/r2-delete.js';
@@ -27,9 +29,11 @@ const API_ROUTES = {
   '/api/cashfree-payout': cashfreePayout,
   '/api/cashfree-webhook': cashfreeWebhook,
   '/api/checkout': checkout,
+  '/api/customer-email': customerEmail,
   '/api/delete-account': deleteAccount,
   '/api/ola-maps': olaMaps,
   '/api/order-action': orderAction,
+  '/api/push-subscribe': pushSubscribe,
   '/api/r2-audio': r2Audio,
   '/api/r2-delete': r2Delete,
   '/api/r2-image': r2Image,
@@ -56,6 +60,28 @@ const CLEAN_HTML_ROUTES = {
   '/rider-apk': '/rider-qr-standee.html'
 };
 
+const API_SECURITY_HEADERS = {
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains; preload',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Robots-Tag': 'noindex, nofollow',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin'
+};
+
+function withApiSecurityHeaders(response) {
+  if (!(response instanceof Response)) return response;
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(API_SECURITY_HEADERS)) {
+    headers.set(key, value);
+  }
+  const body = (response.status === 204 || response.status === 304) ? null : response.body;
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -75,19 +101,17 @@ export default {
         next: () => (env?.ASSETS ? env.ASSETS.fetch(request) : new Response('Not found', { status: 404 }))
       });
 
-      const cloned = new Response(response.body, response);
-      cloned.headers.set('X-Robots-Tag', 'noindex, nofollow');
-      return cloned;
+      return withApiSecurityHeaders(response);
     }
 
     if (cleanPath.startsWith('/api/')) {
-      return new Response(JSON.stringify({ error: `API route not found: ${cleanPath}` }), {
+      return withApiSecurityHeaders(new Response(JSON.stringify({ error: `API route not found: ${cleanPath}` }), {
         status: 404,
         headers: {
           'Content-Type': 'application/json',
-          'X-Robots-Tag': 'noindex, nofollow'
+          'Cache-Control': 'no-store'
         }
-      });
+      }));
     }
 
     if (url.pathname.startsWith('/menu/')) {
@@ -104,6 +128,21 @@ export default {
         const localAssetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
         if (localAssetRes.ok) return localAssetRes;
       }
+    }
+
+    if (url.pathname.startsWith('/assets/') && env?.ASSETS) {
+      const assetResponse = await env.ASSETS.fetch(request);
+      const contentType = (assetResponse.headers.get('content-type') || '').toLowerCase();
+      if (assetResponse.status === 200 && contentType.includes('text/html')) {
+        return new Response('Static asset not found', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store'
+          }
+        });
+      }
+      return assetResponse;
     }
 
     if (env && env.ASSETS) {

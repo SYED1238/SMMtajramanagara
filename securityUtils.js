@@ -381,8 +381,18 @@ export function setStaffSessionActive(role) {
  */
 export function clearStaffSession(role) {
   try {
-    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
-      try { window.AndroidNative.setStaffAuthToken(''); } catch {}
+    if (typeof window !== 'undefined' && window.AndroidNative) {
+      if (typeof window.AndroidNative.setStaffAuthToken === 'function') {
+        try { window.AndroidNative.setStaffAuthToken(''); } catch {}
+      }
+      if (role === 'corner') {
+        if (typeof window.AndroidNative.setCornerId === 'function') {
+          try { window.AndroidNative.setCornerId(''); } catch {}
+        }
+        if (typeof window.AndroidNative.stopAlarm === 'function') {
+          try { window.AndroidNative.stopAlarm(); } catch {}
+        }
+      }
     }
     const key = getSessionAuthStorageKey(role);
     if (typeof sessionStorage !== 'undefined') {
@@ -555,4 +565,29 @@ export async function verifyStaffPin(role, inputPin, options = {}) {
   }
 
   return false;
+}
+
+/**
+ * Signals to the inline HTML boot-recovery watchdog that the portal ES module booted cleanly,
+ * clears any stale _fresh query parameter, and resets boot recovery retry counters.
+ */
+export function markPortalAppBooted() {
+  if (typeof window === 'undefined') return;
+  window.__smmAppBooted = true;
+  try {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.classList.add('smm-booted');
+      document.documentElement.classList.remove('smm-boot-fallback');
+    }
+    const cleanParams = new URLSearchParams(window.location.search);
+    if (cleanParams.has('_fresh')) {
+      cleanParams.delete('_fresh');
+      const nextSearch = cleanParams.toString();
+      const cleanUrl = window.location.pathname + (nextSearch ? `?${nextSearch}` : '') + (window.location.hash || '');
+      window.history.replaceState(window.history.state, '', cleanUrl);
+    }
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('smm_boot_recovery_state');
+    }
+  } catch {}
 }

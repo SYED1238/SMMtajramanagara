@@ -4,4 +4,15 @@
     <color name="colorPrimaryDark">#210A13</color>
     <color name="navigationColor">#FAF6F1</color>
     <color name="backgroundColor">#341320</color>
+
+    <!-- Live Lock-Screen Order Notification Colors (Light) -->
+    <color name="smmtaj_notif_brand">#FF5A26</color>
+    <color name="smmtaj_notif_title">#111827</color>
+    <color name="smmtaj_notif_subtitle">#4B5563</color>
+    <color name="smmtaj_notif_endpoint_tint">#6B7280</color>
+    <color name="smmtaj_notif_progress_bg">#E5E7EB</color>
+    <color name="smmtaj_notif_progress_fill">#FF5A26</color>
+    <color name="smmtaj_notif_delivered">#10B981</color>
+    <color name="smmtaj_notif_cancelled">#DC2626</color>
+    <color name="smmtaj_notif_badge_bg">#FFF1EC</color>
 </resources>

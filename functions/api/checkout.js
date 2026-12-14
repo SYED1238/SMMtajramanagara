@@ -13,9 +13,16 @@ import {
   applyCornerPrepTimesMap,
   applyCornerDistanceConfigsMap,
   resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
+  getCachedRoadRoute,
   computeBagPrepTimeRange
 } from './_corners.js';
 import { checkCustomerCodBlockedRest } from './_codBlock.js';
+import {
+  normalizePortionVariants,
+  resolveDishPortion
+} from './_portions.js';
+import { isWebPushConfigured } from './_webPush.js';
 
 const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 
@@ -142,6 +149,15 @@ let authoritativeSettingsCachedAt = 0;
 export function invalidateCheckoutSettingsCache() {
   authoritativeSettingsCache = null;
   authoritativeSettingsCachedAt = 0;
+}
+
+export function invalidateCheckoutMenuCaches() {
+  authoritativeDishesCache = null;
+  authoritativeDishesCachedAt = 0;
+  authoritativeCornersCache = null;
+  authoritativeCornersCachedAt = 0;
+  authoritativeCornerPricingCache = null;
+  authoritativeCornerPricingCachedAt = 0;
 }
 
 async function fetchAuthoritativeSettings(env = null) {
@@ -470,21 +486,26 @@ export async function onRequest(context) {
     }
 
     const catalogMap = new Map();
+    const mergedAliasMap = new Map();
+    const registerCatalogDish = (d) => {
+      if (!d) return;
+      if (d.id) catalogMap.set(String(d.id), d);
+      if (d.name) catalogMap.set(String(d.name).toLowerCase(), d);
+      const variants = normalizePortionVariants(d.portion_variants ?? d.portionVariants);
+      const backupHalf = variants?.legacyPairBackup?.halfDish;
+      if (backupHalf?.id) mergedAliasMap.set(String(backupHalf.id), { dish: d, forcedPortion: 'half' });
+      if (backupHalf?.name) mergedAliasMap.set(String(backupHalf.name).toLowerCase(), { dish: d, forcedPortion: 'half' });
+    };
+
     const hasAuthoritativeCatalog = Array.isArray(catalogDishes) && catalogDishes.length > 0;
 
     if (hasAuthoritativeCatalog) {
       // Authoritative database catalogue: strictly only load server-side dishes.
       // Client-supplied body.catalogDishes MUST NEVER be merged into the authoritative catalogue.
-      catalogDishes.forEach(d => {
-        if (d && d.id) catalogMap.set(String(d.id), d);
-        if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
-      });
+      catalogDishes.forEach(registerCatalogDish);
     } else if (allowTestOverrides && Array.isArray(body?.catalogDishes)) {
       // In local automated test environments only, fallback to test fixture catalog if server catalog is offline
-      body.catalogDishes.forEach(d => {
-        if (d && d.id) catalogMap.set(String(d.id), d);
-        if (d && d.name) catalogMap.set(String(d.name).toLowerCase(), d);
-      });
+      body.catalogDishes.forEach(registerCatalogDish);
     } else if (!allowTestOverrides) {
       return jsonResponse({ error: 'Authoritative menu catalog is temporarily unavailable. Please retry in a moment.' }, 503, Object.fromEntries(corsHeaders.entries()));
     }
@@ -506,6 +527,9 @@ export async function onRequest(context) {
 
       let authoritativePrice = null;
       const itemId = item.id ? String(item.id) : null;
+      const aliasHit = (itemId && mergedAliasMap.get(itemId))
+        || (item.name && mergedAliasMap.get(String(item.name).toLowerCase()))
+        || null;
       let matchedDish = null;
 
       if (catalogMap.size > 0) {
@@ -513,6 +537,8 @@ export async function onRequest(context) {
           matchedDish = catalogMap.get(itemId);
         } else if (item.name && catalogMap.has(String(item.name).toLowerCase())) {
           matchedDish = catalogMap.get(String(item.name).toLowerCase());
+        } else if (aliasHit?.dish) {
+          matchedDish = aliasHit.dish;
         } else {
           return jsonResponse({ error: `Item "${item.name || 'dish'}" is not recognized in the active menu` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
@@ -533,6 +559,8 @@ export async function onRequest(context) {
         }, 400, Object.fromEntries(corsHeaders.entries()));
       }
 
+      const requestedPortionRaw = item.portion ?? item.portionKey ?? item.variant ?? item.portionId ?? item.portion_id ?? item.selectedPortion?.key ?? item.selectedPortion?.id ?? aliasHit?.forcedPortion ?? '';
+      let portionSel = null;
       let cornerPrice = null;
       let ownerMarkup = 0;
       if (matchedDish) {
@@ -542,7 +570,16 @@ export async function onRequest(context) {
         if (!isDishAvailableNow(matchedDish, new Date(), storeSettings)) {
           return jsonResponse({ error: `Item "${matchedDish.name}" is not currently being served (outside serving hours)` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
-        authoritativePrice = Number(matchedDish.price);
+        portionSel = resolveDishPortion(matchedDish, requestedPortionRaw, item.name || '');
+        if (portionSel?.invalid) {
+          return jsonResponse({ error: `Invalid portion "${requestedPortionRaw}" selected for "${matchedDish.name || item.name}"` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (portionSel?.portion && portionSel.portion.inStock === false) {
+          return jsonResponse({ error: `Item "${matchedDish.name} (${portionSel.portion.label})" is currently out of stock` }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        authoritativePrice = portionSel?.portion
+          ? Math.max(1, Number(portionSel.portion.price) || 0)
+          : Number(matchedDish.price);
       }
 
       if (authoritativePrice === null || isNaN(authoritativePrice)) {
@@ -558,11 +595,15 @@ export async function onRequest(context) {
 
       if (cornerMeta && cornerMeta.cornerType === 'outside') {
         const pricingRow = cornerPricingMap.get(String(matchedDish?.id || itemId || ''));
-        if (pricingRow) {
+        if (portionSel?.portion && portionSel.portion.cornerPrice !== undefined) {
+          cornerPrice = Math.max(0, Number(portionSel.portion.cornerPrice) || 0);
+          ownerMarkup = Math.max(0, Number(portionSel.portion.ownerMarkup ?? 0) || 0);
+          authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
+        } else if (pricingRow && !portionSel?.portion) {
           cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
           ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
           authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
-        } else if (matchedDish?.corner_price !== undefined || matchedDish?.cornerPrice !== undefined || (allowTestOverrides && item.cornerPrice !== undefined)) {
+        } else if (!portionSel?.portion && (matchedDish?.corner_price !== undefined || matchedDish?.cornerPrice !== undefined || (allowTestOverrides && item.cornerPrice !== undefined))) {
           cornerPrice = Math.max(0, Number(matchedDish?.corner_price ?? matchedDish?.cornerPrice ?? item.cornerPrice ?? authoritativePrice));
           ownerMarkup = Math.max(0, Number(matchedDish?.owner_markup ?? matchedDish?.ownerMarkup ?? item.ownerMarkup ?? 0));
           authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
@@ -572,7 +613,9 @@ export async function onRequest(context) {
         }
       }
 
-      const customPricing = matchedDish ? resolveDishCustomizationPricing(matchedDish, item) : { extraDelta: 0, portionMeta: null, customizedIngredients: [] };
+      const customPricing = matchedDish
+        ? resolveDishCustomizationPricing(matchedDish, portionSel?.portion ? { ...item, portionId: null, portion_id: null, selectedPortion: null } : item)
+        : { extraDelta: 0, portionMeta: null, customizedIngredients: [] };
       if (customPricing.error) {
         return jsonResponse({ error: customPricing.error }, 400, Object.fromEntries(corsHeaders.entries()));
       }
@@ -613,12 +656,16 @@ export async function onRequest(context) {
         .map(x => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 120))
         .filter(Boolean)
         .slice(0, 40);
+      const verifiedItemName = portionSel?.portion
+        ? portionSel.formattedName
+        : String(matchedDish?.name || item.name || 'Dish');
       verifiedItems.push({
         id: matchedDish?.id || item.id || null,
-        name: String(matchedDish?.name || item.name || 'Dish').slice(0, 100),
+        name: verifiedItemName.slice(0, 100),
         price: authoritativePrice,
         quantity,
         total: itemTotal,
+        ...(portionSel?.portion ? { portion: portionSel.portion.key, portionLabel: portionSel.portion.label } : {}),
         ...(cornerId ? { cornerId, cornerName: cornerMeta?.name || cornerId, cornerType: cornerMeta?.cornerType || 'outside' } : {}),
         ...(cornerMeta?.cornerType === 'outside' ? { cornerPrice, ownerMarkup } : {}),
         ...(customPricing.portionMeta ? { portionId: customPricing.portionMeta.id, portionLabel: customPricing.portionMeta.label, portionDelta: customPricing.portionMeta.delta } : {}),
@@ -713,13 +760,23 @@ export async function onRequest(context) {
       }
 
       customerCoords = { lat: rawLat, lng: rawLng };
-      const preDistEval = resolveOrderDistanceAndRules({
-        items: verifiedItems,
-        cornersMap,
-        storeSettings,
-        customerCoords,
-        anchorCoords
-      });
+      const useLiveRouting = Boolean(!isTestEnv || body?.__testLiveRoadRouting === true);
+      const preDistEval = useLiveRouting
+        ? await resolveOrderDistanceAndRulesAsync({
+            items: verifiedItems,
+            cornersMap,
+            storeSettings,
+            customerCoords,
+            anchorCoords,
+            forceNetwork: Boolean(body?.__testLiveRoadRouting === true)
+          })
+        : resolveOrderDistanceAndRules({
+            items: verifiedItems,
+            cornersMap,
+            storeSettings,
+            customerCoords,
+            anchorCoords
+          });
 
       if (preDistEval.orderScope === 'outside_only') {
         roadDist = preDistEval.distanceKm;
@@ -731,7 +788,7 @@ export async function onRequest(context) {
         }
       } else {
         const maxRadiusKm = Number(storeSettings?.deliveryRadiusKm || storeSettings?.deliveryRadius || 7);
-        roadDist = computeRoadDistanceKm(anchorCoords.lat, anchorCoords.lng, rawLat, rawLng);
+        roadDist = preDistEval.distanceKm ?? computeRoadDistanceKm(anchorCoords.lat, anchorCoords.lng, rawLat, rawLng);
         if (roadDist > maxRadiusKm) {
           return jsonResponse({
             error: `Address is outside our delivery area (${roadDist} km exceeds our ${maxRadiusKm} km limit)`
@@ -808,9 +865,14 @@ export async function onRequest(context) {
     const prepMinMins = bagPrep.minMins;
     const prepMaxMins = bagPrep.maxMins;
     const etaRoadDist = distEval.distanceKm ?? roadDist;
-    const estRideMin = (etaRoadDist !== null && Number.isFinite(etaRoadDist))
-      ? (etaRoadDist <= 1.2 ? 4 : Math.max(3, Math.round(etaRoadDist * 2.8)))
-      : 5;
+    const cachedRouteForEta = (distEval.orderScope !== 'outside_only' && customerCoords && (!isTestEnv || body?.__testLiveRoadRouting === true))
+      ? getCachedRoadRoute(anchorCoords.lat, anchorCoords.lng, customerCoords.lat, customerCoords.lng)
+      : null;
+    const estRideMin = (cachedRouteForEta && Number.isFinite(Number(cachedRouteForEta.durationMins)) && Number(cachedRouteForEta.durationMins) > 0)
+      ? Math.max(3, Math.round(Number(cachedRouteForEta.durationMins)))
+      : ((etaRoadDist !== null && Number.isFinite(etaRoadDist))
+          ? (etaRoadDist <= 1.2 ? 4 : Math.max(3, Math.round(etaRoadDist * 2.8)))
+          : 5);
     const estRideMax = (etaRoadDist !== null && Number.isFinite(etaRoadDist)) ? estRideMin : 8;
     const etaTotalMin = prepMinMins + estRideMin;
     const etaTotalMax = Math.max(etaTotalMin, prepMaxMins + estRideMax);
@@ -916,6 +978,7 @@ export async function onRequest(context) {
       codDisabledByDistance,
       codMaxDistanceKm,
       codDistanceReason,
+      pushEnabled: isWebPushConfigured(env),
       items: verifiedItems,
       signature: checkoutToken,
       checkoutToken

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { X, Trash2, AlertTriangle, CheckCircle2, ShieldAlert, Loader2 } from 'lucide-react';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 export function DeleteAccountModal({
   open,
@@ -19,19 +20,18 @@ export function DeleteAccountModal({
     submittingRef.current = submitting;
   }, [submitting]);
 
+  useModalScrollLock(open);
+
   useEffect(() => {
     if (!open) {
       setAcknowledged(false);
       setReason('');
       setErrorMessage('');
       setSubmitting(false);
-      return;
+      return undefined;
     }
 
     if (typeof document === 'undefined' || typeof window === 'undefined') return undefined;
-
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
 
     try {
       window.history.pushState({ tajModal: 'delete-account' }, '');
@@ -64,7 +64,6 @@ export function DeleteAccountModal({
     window.addEventListener('popstate', onPopState);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('popstate', onPopState);
 
@@ -109,7 +108,8 @@ export function DeleteAccountModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#180B10]/65 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      data-scroll-lock-overlay="open"
+      className="taj-modal-backdrop fixed inset-0 z-50 bg-[#180B10]/65 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
       onClick={handleRequestClose}
       role="dialog"
       aria-modal="true"

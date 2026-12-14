@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatAddressTagLabel, formatShortAddressDisplay } from '../services/dataService';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 export function CheckoutModal({
   open,
@@ -51,10 +52,10 @@ export function CheckoutModal({
   isCheckoutBlocked = false,
   onPlaceOrder,
 }) {
+  useModalScrollLock(open);
+
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return undefined;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (!open || typeof window === 'undefined') return undefined;
 
     const onKeyDown = (e) => {
       if (e.key === 'Escape' && !placingOrder) {
@@ -64,7 +65,6 @@ export function CheckoutModal({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [open, placingOrder, onClose]);
@@ -99,7 +99,8 @@ export function CheckoutModal({
 
   const modalNode = (
     <div
-      className="fixed inset-0 z-[70] bg-[#180B10]/60 backdrop-blur-[4px] flex items-end md:items-center justify-center md:p-5"
+      data-scroll-lock-overlay="open"
+      className="taj-modal-backdrop fixed inset-0 z-[70] bg-[#180B10]/60 backdrop-blur-[4px] flex items-end md:items-center justify-center md:p-5"
       onClick={() => {
         if (!placingOrder) onClose?.();
       }}

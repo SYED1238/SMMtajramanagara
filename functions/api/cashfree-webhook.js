@@ -9,6 +9,7 @@
  */
 import { verifyCashfreeWebhookSignature, recordVerifiedCashfreePayment, recordVerifiedCashfreeRefund, recordVerifiedCashfreePayoutWebhook } from './_cashfree.js';
 import { purgeKitchenPollEdgeCache } from './order-action.js';
+import { purgeRidersListEdgeCache } from './admin-store.js';
 import { hydrateEnv, jsonResponse } from './_adapter.js';
 
 export async function onRequest(context) {
@@ -44,20 +45,37 @@ export async function onRequest(context) {
     const eventType = payload.type || '';
     const eventData = payload.data || {};
 
-    // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, etc.)
+    // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, TRANSFER_REVERSED, etc.)
     if (eventType.startsWith('TRANSFER_')) {
-      const transferId = String(eventData.transfer_id || eventData.transferId || '');
-      const transferStatus = String(eventData.status || eventType.replace('TRANSFER_', '')).toUpperCase();
-      const utr = String(eventData.utr || '');
-      const amount = Number(eventData.transfer_amount || eventData.amount || 0);
+      const transferObj = eventData.transfer || eventData;
+      const transferId = String(transferObj.transfer_id || transferObj.transferId || eventData.transfer_id || eventData.transferId || '');
+      const transferStatus = String(transferObj.status || eventData.status || eventType.replace('TRANSFER_', '')).toUpperCase();
+      const utr = String(transferObj.transfer_utr || transferObj.utr || eventData.transfer_utr || eventData.utr || '');
+      const amount = Number(transferObj.transfer_amount || transferObj.amount || eventData.transfer_amount || eventData.amount || 0);
+
+      const isTestWebhook = Boolean(
+        (typeof process !== 'undefined' && (
+          process.env?.NODE_ENV === 'test' ||
+          process.env?.npm_lifecycle_event === 'test' ||
+          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+        )) ||
+        env?.NODE_ENV === 'test'
+      );
 
       try {
-        await recordVerifiedCashfreePayoutWebhook({
+        const payoutRec = await recordVerifiedCashfreePayoutWebhook({
           transferId,
           transferStatus,
           amount,
-          env
+          env,
+          sb: (isTestWebhook && context?.sb) ? context.sb : null
         });
+        if (payoutRec?.updated) {
+          try {
+            await purgeRidersListEdgeCache(request, context, payoutRec.riderPin);
+            await purgeKitchenPollEdgeCache(request, context, { preserveSyncOrders: true });
+          } catch {}
+        }
       } catch (payoutErr) {
         console.error('[Cashfree Webhook] Payout update failure:', payoutErr?.message);
         return jsonResponse({
@@ -95,12 +113,21 @@ export async function onRequest(context) {
       }
 
       const cleanOrderId = cfOrderId
-        .replace(/^(?:order_|taj_|qb_|doorstep_|cf_)+/, '')
+        .replace(/^(?:order_|taj_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
       if (!cleanOrderId) {
         return jsonResponse({ error: 'Invalid Order ID in webhook event' }, 400);
       }
+
+      const isTestWebhook = Boolean(
+        (typeof process !== 'undefined' && (
+          process.env?.NODE_ENV === 'test' ||
+          process.env?.npm_lifecycle_event === 'test' ||
+          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
+        )) ||
+        env?.NODE_ENV === 'test'
+      );
 
       // Safe update in Supabase with idempotency and amount validation
       try {
@@ -109,7 +136,9 @@ export async function onRequest(context) {
           cfPaymentId,
           paymentAmount,
           cleanOrderId,
-          env
+          env,
+          sb: (isTestWebhook && context?.sb) ? context.sb : null,
+          context
         });
 
         if (recorded?.idempotent) {
@@ -118,6 +147,19 @@ export async function onRequest(context) {
             orderId: cleanOrderId,
             idempotent: true,
             message: 'Duplicate webhook acknowledged. Payment already recorded.'
+          }, 200);
+        }
+
+        if (recorded?.conflictRefundInitiated) {
+          try {
+            await purgeKitchenPollEdgeCache(request, context);
+          } catch {}
+          return jsonResponse({
+            success: true,
+            orderId: cleanOrderId,
+            conflictRefundInitiated: true,
+            conflictReason: recorded.conflictReason,
+            message: recorded.conflictReason || 'Order already settled; automatic refund initiated.'
           }, 200);
         }
 
@@ -131,14 +173,8 @@ export async function onRequest(context) {
 
         if (!recorded?.updated && !recorded?.idempotent) {
           const isTestWithoutDb = Boolean(
-            (
-              (typeof process !== 'undefined' && (
-                process.env?.NODE_ENV === 'test' ||
-                process.env?.npm_lifecycle_event === 'test' ||
-                (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-              )) ||
-              env?.NODE_ENV === 'test'
-            ) &&
+            isTestWebhook &&
+            !context?.sb &&
             (!env?.SUPABASE_URL && !env?.VITE_SUPABASE_URL && !process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {
@@ -186,7 +222,7 @@ export async function onRequest(context) {
       const refundAmount = Number(refundObj.refund_amount || 0);
 
       const cleanOrderId = cfOrderId
-        .replace(/^(?:order_|taj_|qb_|doorstep_|cf_)+/, '')
+        .replace(/^(?:order_|taj_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
       let recordedRefund = null;

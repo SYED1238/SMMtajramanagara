@@ -309,8 +309,8 @@ test('PIPELINE HEALTH REGRESSION FIXES', async (t) => {
         return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
       };
 
-      const cfToken = createCfToken(env, 'admin');
-      const nodeToken = createNodeToken(undefined, 'admin');
+      const cfToken = createCfToken(12 * 60 * 60 * 1000, 'admin', env);
+      const nodeToken = createNodeToken(12 * 60 * 60 * 1000, 'admin');
 
       async function callCf() {
         const r = await cfOrderActionHandler({

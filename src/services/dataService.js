@@ -12,9 +12,37 @@ import {
   computeExtendedDistanceSurcharge,
   normalizeKitchenDistanceRules,
   resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
+  fetchLiveRoadRoute,
+  getCachedRoadRoute,
+  clearRoadRouteCache,
   normalizeCornerRecord,
-  applyCornerDistanceConfigsMap
+  applyCornerDistanceConfigsMap,
+  normalizeKitchenPrepRange,
+  resolveCornerPrepTimeRange,
+  applyCornerPrepTimesMap
 } from '../../functions/api/_corners.js';
+import {
+  normalizePortionVariants,
+  getDishPortions,
+  resolveDishPortion,
+  resolveDishDefaultPrice,
+  resolveEffectivePortionsInStock,
+  formatDishNameWithPortion,
+  stripHalfFullFromDishName,
+  detectHalfFullDishPairs,
+  buildMergedHalfFullDish,
+  restoreLegacyHalfFullPair
+} from '../../functions/api/_portions.js';
+import {
+  parseCaloriesNumber,
+  formatCaloriesValue,
+  classifyDishProfile,
+  estimateDishCalories,
+  getDefaultDetailPresetForDish,
+  normalizeDetailOptions,
+  resolveDishDetailPresentation
+} from '../../functions/api/_dishDetails.js';
 
 export {
   RESTAURANT_ANCHOR,
@@ -28,8 +56,32 @@ export {
   computeExtendedDistanceSurcharge,
   normalizeKitchenDistanceRules,
   resolveOrderDistanceAndRules,
+  resolveOrderDistanceAndRulesAsync,
+  fetchLiveRoadRoute,
+  getCachedRoadRoute,
+  clearRoadRouteCache,
   normalizeCornerRecord,
-  applyCornerDistanceConfigsMap
+  applyCornerDistanceConfigsMap,
+  normalizeKitchenPrepRange,
+  resolveCornerPrepTimeRange,
+  applyCornerPrepTimesMap,
+  normalizePortionVariants,
+  getDishPortions,
+  resolveDishPortion,
+  resolveDishDefaultPrice,
+  resolveEffectivePortionsInStock,
+  formatDishNameWithPortion,
+  stripHalfFullFromDishName,
+  detectHalfFullDishPairs,
+  buildMergedHalfFullDish,
+  restoreLegacyHalfFullPair,
+  parseCaloriesNumber,
+  formatCaloriesValue,
+  classifyDishProfile,
+  estimateDishCalories,
+  getDefaultDetailPresetForDish,
+  normalizeDetailOptions,
+  resolveDishDetailPresentation
 };
 
 const TRACKED_ORDERS_KEY = 'smm-taj-tracked-orders-v1';
@@ -116,6 +168,10 @@ export function normalizeDishFromDb(row) {
     image: resolveMediaUrl(row.image, ''),
     r2Key: row.r2_key || row.r2Key || null,
     portions: parseJsonArray(row.portions, []),
+    portionVariants: normalizePortionVariants(row.portion_variants ?? row.portionVariants),
+    portion_variants: normalizePortionVariants(row.portion_variants ?? row.portionVariants),
+    detailOptions: normalizeDetailOptions(row.detail_options ?? row.detailOptions),
+    detail_options: normalizeDetailOptions(row.detail_options ?? row.detailOptions),
     spiceLevels: parseJsonArray(row.spice_levels ?? row.spiceLevels, []),
     ingredients: parseJsonArray(row.ingredients, []),
     instructions: parseInstructionsList(row.instructions),
@@ -199,6 +255,24 @@ export function isCornerOwnedDish(dish, cornerCatKeys = null) {
   );
 }
 
+export function isTransparentCategoryCutoutUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return false;
+  if (/^data:image\/(png|webp|gif|svg\+xml)/i.test(raw)) return true;
+  if (/^data:image\/jpe?g/i.test(raw)) return false;
+  let target = raw;
+  if (raw.includes('key=')) {
+    try {
+      target = decodeURIComponent(raw.split('key=')[1].split('&')[0]);
+    } catch {
+      target = raw;
+    }
+  } else {
+    target = raw.split('?')[0].split('#')[0];
+  }
+  return /\.(png|webp|gif|svg)$/i.test(target.trim());
+}
+
 export function normalizeCategoryFromDb(row, categoryImages = {}) {
   if (!row || typeof row !== 'object') return null;
   const slug = String(row.slug || row.id || '').trim();
@@ -258,7 +332,8 @@ export function applyImageFallback(event, fallbackUrl = '/images/taj-logo.png') 
 
 export function computeDishAvailability(dish, settings = null, cornersMap = null, now = new Date()) {
   if (!dish) return { inStockNow: false, reason: 'Unavailable' };
-  if (!resolveEffectiveDishInStock(dish, settings, now.getTime())) {
+  const baseInStock = resolveEffectiveDishInStock(dish, settings, now.getTime());
+  if (!resolveEffectivePortionsInStock(dish, baseInStock)) {
     return { inStockNow: false, reason: 'Sold Out' };
   }
 
@@ -395,6 +470,9 @@ export function normalizeOrderFromDb(row) {
     isPaidOnline: Boolean(row.is_paid_online ?? row.isPaidOnline),
     doorstepUpi: Boolean(row.doorstep_upi ?? row.doorstepUpi),
     cashCollected: Number(row.cash_collected ?? row.cashCollected) || 0,
+    cfPaymentId: row.cf_payment_id || row.cfPaymentId || null,
+    cfPaymentStatus: row.cf_payment_status || row.cfPaymentStatus || null,
+    paidMidDelivery: Boolean(addrDetails.paidMidDelivery || row.paidMidDelivery || String(row.cf_order_id || row.cfOrderId || '').startsWith('midpay_')),
     deliveredAt: row.delivered_at ?? row.deliveredAt ?? null,
     cancellationReason: row.cancellation_reason || row.cancellationReason || null,
     refundStatus: addrDetails.refund_status || null,
@@ -516,6 +594,148 @@ export function resolveStoreStatusMode(settings = null) {
   return 'open';
 }
 
+function formatTime12hLabel(str, fallback = '11:00 AM') {
+  const raw = String(str || '').trim();
+  if (!raw) return fallback;
+  if (/am|pm/i.test(raw)) return raw;
+  const parts = raw.split(':');
+  if (parts.length < 2) return raw;
+  const h = parseInt(parts[0], 10);
+  const m = parseInt(parts[1], 10);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return raw;
+  const period = h >= 12 ? 'PM' : 'AM';
+  const hour12 = h % 12 || 12;
+  return `${hour12}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+/**
+ * Computes rich closed-state metadata for Hero showcase & Menu notice strip in IST.
+ */
+export function getStoreClosedDisplayInfo(settings = null, nowInput = null) {
+  const s = (settings && typeof settings === 'object') ? settings : {};
+  const now = nowInput instanceof Date ? nowInput : new Date();
+  const istDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const hoursNow = istDate.getHours();
+  const minsPartNow = istDate.getMinutes();
+  const secsNow = istDate.getSeconds();
+  const minsNow = hoursNow * 60 + minsPartNow;
+
+  const rawOpen = s.openTime ?? s.storeOpenTime ?? '11:00 AM';
+  const rawClose = s.closeTime ?? s.storeCloseTime ?? '11:30 PM';
+  const openMins = parseHourMinute(rawOpen, 11 * 60);
+  const closeMins = parseHourMinute(rawClose, 23 * 60 + 30);
+  const openTimeStr = formatTime12hLabel(rawOpen, '11:00 AM');
+  const closeTimeStr = formatTime12hLabel(rawClose, '11:30 PM');
+
+  let isClockClosed = false;
+  if (openMins < closeMins) {
+    isClockClosed = minsNow < openMins || minsNow >= closeMins;
+  } else if (openMins > closeMins) {
+    isClockClosed = minsNow < openMins && minsNow >= closeMins;
+  }
+
+  let remainingSeconds = 0;
+  if (isClockClosed) {
+    if (minsNow < openMins) {
+      remainingSeconds = Math.max(1, (openMins - minsNow) * 60 - secsNow);
+    } else {
+      remainingSeconds = Math.max(1, ((24 * 60 - minsNow) + openMins) * 60 - secsNow);
+    }
+  }
+
+  const hrs = Math.floor(remainingSeconds / 3600);
+  const remMins = Math.floor((remainingSeconds % 3600) / 60);
+  const remSecs = remainingSeconds % 60;
+  const humanStr = hrs > 0
+    ? `${hrs}h ${remMins}m`
+    : (remMins > 0 ? `${remMins}m ${String(remSecs).padStart(2, '0')}s` : `${remSecs}s`);
+  const humanShort = hrs > 0
+    ? `${hrs}h ${remMins}m`
+    : (remMins > 0 ? `${remMins}m` : `${remSecs}s`);
+
+  const hoursRangeText = `Open from ${openTimeStr} to ${closeTimeStr}`;
+  const rawClosedReason = String(s.storeClosedReason || '').trim();
+
+  let closedMode = 'closed_night';
+  let headline = 'Kitchen Closed';
+  let pillLead = 'Kitchen Closed';
+  let pillCountdown = `Opens ${openTimeStr}`;
+  let heroTitleLine1 = 'Kitchen is';
+  let heroTitleLine2 = 'Closed Now';
+  let heroHoursText = hoursRangeText;
+  let heroHintText = 'Browse dishes & save your basket';
+  let menuStripSub = `${hoursRangeText} • Save items to your basket`;
+  let menuBadgeText = `Opens ${openTimeStr}`;
+  let buttonText = `Opens ${openTimeStr}`;
+  let toastText = `🌙 The kitchen is currently closed (${hoursRangeText}). Your basket stays saved!`;
+  let hasTimer = false;
+
+  if (isClockClosed && minsNow < openMins && (openMins < closeMins || minsNow >= closeMins)) {
+    closedMode = 'opening_soon';
+    headline = 'Kitchen Opening Soon';
+    pillLead = 'Opening Soon';
+    pillCountdown = `Reopens in ${humanStr}`;
+    heroTitleLine1 = 'Kitchen Opens';
+    heroTitleLine2 = `at ${openTimeStr}`;
+    heroHintText = 'Browse dishes & save your basket for opening time';
+    menuBadgeText = `Opens in ${humanStr}`;
+    buttonText = `Opens in ${humanStr} (${openTimeStr})`;
+    toastText = `⏳ The kitchen opens today at ${openTimeStr} (in ${humanShort}). Your items will stay saved in your basket!`;
+    hasTimer = true;
+  } else if (isClockClosed) {
+    closedMode = 'closed_night';
+    headline = 'Kitchen Closed for the Night';
+    pillLead = 'Closed Tonight';
+    pillCountdown = `Opens ${openTimeStr} (${humanShort})`;
+    heroTitleLine1 = 'Closed for';
+    heroTitleLine2 = 'the Night';
+    heroHintText = `Reopens tomorrow at ${openTimeStr} • Save dishes to basket`;
+    menuBadgeText = `Opens ${openTimeStr}`;
+    buttonText = `Reopens Tomorrow at ${openTimeStr} (${humanShort})`;
+    toastText = `🌙 The kitchen reopens tomorrow at ${openTimeStr} (in ${humanShort}). You can customize your basket!`;
+    hasTimer = true;
+  } else if (s.storeOpen === false) {
+    closedMode = 'manual_paused';
+    headline = 'Kitchen Temporarily Closed';
+    pillLead = 'Kitchen Paused';
+    pillCountdown = 'Resuming Shortly';
+    heroTitleLine1 = 'Temporarily';
+    heroTitleLine2 = 'Closed Now';
+    heroHintText = 'Browse our menu • Ordering resumes shortly';
+    menuBadgeText = 'Resuming Shortly';
+    buttonText = 'Orders Temporarily Paused';
+    toastText = rawClosedReason || 'Orders are temporarily paused. Our kitchen will resume taking orders shortly!';
+    hasTimer = false;
+  }
+
+  if (rawClosedReason) {
+    heroHoursText = rawClosedReason;
+    heroHintText = hoursRangeText;
+    menuStripSub = rawClosedReason.includes(openTimeStr) && rawClosedReason.includes(closeTimeStr)
+      ? rawClosedReason
+      : `${rawClosedReason} • ${hoursRangeText}`;
+  }
+
+  return {
+    closedMode,
+    headline,
+    pillLead,
+    pillCountdown,
+    heroTitleLine1,
+    heroTitleLine2,
+    heroHoursText,
+    heroHintText,
+    menuStripSub,
+    menuBadgeText,
+    buttonText,
+    toastText,
+    openTimeStr,
+    closeTimeStr,
+    hasTimer,
+    remainingSeconds
+  };
+}
+
 async function apiRequest(url, { method = 'GET', body = undefined, role = null, headers = {}, cache = undefined } = {}) {
   const reqHeaders = role ? buildAuthHeaders(role, headers) : { ...headers };
   let fetchBody;
@@ -568,7 +788,8 @@ export async function fetchPublicMenu({ bypassCache = false } = {}) {
   );
   const mainImg = resolveMediaUrl(cornersRes?.mainCornerImage || '/images/taj-logo.png', '/images/taj-logo.png');
   const rawCorners = Array.isArray(cornersRes?.corners) ? cornersRes.corners : [];
-  const hydratedCorners = applyCornerDistanceConfigsMap(rawCorners, settingsRes?.cornerDistanceConfigs);
+  const withDistance = applyCornerDistanceConfigsMap(rawCorners, settingsRes?.cornerDistanceConfigs);
+  const hydratedCorners = applyCornerPrepTimesMap(withDistance, settingsRes?.cornerPrepTimes);
   const corners = hydratedCorners
     .map((c) => normalizeCornerRecord(c))
     .filter((c) => c && c.id)
@@ -660,11 +881,158 @@ export async function createCashfreeOrder(payload) {
   });
 }
 
+async function getCustomerAuthHeaders() {
+  try {
+    if (supabase && supabase.auth && typeof supabase.auth.getSession === 'function') {
+      const { data } = await supabase.auth.getSession();
+      const token = data?.session?.access_token;
+      if (token) return { Authorization: `Bearer ${token}` };
+    }
+  } catch {}
+  return {};
+}
+
 export async function verifyCashfreePayment(payload) {
+  const headers = await getCustomerAuthHeaders();
   return apiRequest('/api/cashfree-create-order', {
     method: 'POST',
+    headers,
     body: { action: 'verify_payment', ...payload }
   });
+}
+
+export async function createMidDeliveryCashfreeOrder(payload) {
+  const headers = await getCustomerAuthHeaders();
+  return apiRequest('/api/cashfree-create-order', {
+    method: 'POST',
+    headers,
+    body: { action: 'create_mid_delivery_pg', ...payload }
+  });
+}
+
+export function isOrderPaidOnline(order) {
+  if (!order) return false;
+  const method = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+  const status = String(order.paymentStatus || order.payment_status || '').toLowerCase();
+  const cfStatus = String(order.cfPaymentStatus || order.cf_payment_status || '').toLowerCase();
+  const addr = (order.address_details && typeof order.address_details === 'object')
+    ? order.address_details
+    : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+  const cashVal = Number(order.cash_collected ?? order.cashCollected ?? 0);
+  const isCodOrCashSettled = Boolean(
+    (method.includes('cod') || method.includes('cash')) &&
+    order.is_paid_online !== true &&
+    order.isPaidOnline !== true &&
+    cfStatus !== 'success' &&
+    !addr.paidMidDelivery
+  );
+  return Boolean(
+    order.is_paid_online ||
+    order.isPaidOnline ||
+    addr.paidMidDelivery ||
+    order.paidMidDelivery ||
+    (status === 'paid' && !isCodOrCashSettled && !(cashVal > 0)) ||
+    cfStatus === 'success' ||
+    cfStatus === 'refund_initiated' ||
+    cfStatus === 'refunded' ||
+    method.includes('online') ||
+    method.includes('upi') ||
+    method.includes('card') ||
+    method.includes('prepaid')
+  );
+}
+
+export function isOrderPaidMidDelivery(order) {
+  if (!order || !isOrderPaidOnline(order)) return false;
+  const addr = (order.address_details && typeof order.address_details === 'object')
+    ? order.address_details
+    : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+  const cfId = String(order.cfOrderId || order.cf_order_id || '');
+  return Boolean(order.paidMidDelivery || addr.paidMidDelivery || cfId.startsWith('midpay_') || cfId.includes('_midpay_'));
+}
+
+export function isTakeawayOrderRecord(order) {
+  if (!order) return false;
+  const addr = (order.address_details && typeof order.address_details === 'object')
+    ? order.address_details
+    : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+  const tag = String(addr.tag || addr.fulfillmentType || order.orderType || order.fulfillmentType || order.deliveryMode || '').toLowerCase();
+  const fullAddr = String(order.deliveryAddress || order.delivery_address || order.address || '').toLowerCase();
+  const payMethod = String(order.paymentMethod || order.payment_method || '').toLowerCase();
+  return Boolean(
+    tag.includes('takeaway') ||
+    tag.includes('pickup') ||
+    fullAddr.includes('takeaway') ||
+    fullAddr.includes('self pickup') ||
+    fullAddr.includes('self-pickup') ||
+    fullAddr.includes('counter pickup') ||
+    payMethod.includes('takeaway')
+  );
+}
+
+export function getOrderNumericTotal(order) {
+  if (!order) return 0;
+  const addr = (order.address_details && typeof order.address_details === 'object')
+    ? order.address_details
+    : ((order.addressDetails && typeof order.addressDetails === 'object') ? order.addressDetails : {});
+  if (typeof addr.numericTotal === 'number' && Number.isFinite(addr.numericTotal) && addr.numericTotal > 0) {
+    return Math.round(addr.numericTotal);
+  }
+  if (typeof order.numericTotal === 'number' && Number.isFinite(order.numericTotal) && order.numericTotal > 0) {
+    return Math.round(order.numericTotal);
+  }
+  if (typeof order.numeric_total === 'number' && Number.isFinite(order.numeric_total) && order.numeric_total > 0) {
+    return Math.round(order.numeric_total);
+  }
+  const parsed = parseFloat(String(order.total || order.rawTotal || '0').replace(/[^0-9.]/g, '')) || 0;
+  return Math.round(parsed);
+}
+
+export function canPayOrderMidDelivery(order) {
+  if (!order) return false;
+  const rawStatus = String(order.rawStatus || order.status || '').toLowerCase().replace(/\s+/g, '_');
+  const allowed = ['pending', 'accepted', 'cooking', 'preparing', 'ready_for_pickup', 'on_the_way'];
+  if (!allowed.includes(rawStatus)) return false;
+  if (isOrderPaidOnline(order)) return false;
+  return getOrderNumericTotal(order) > 0;
+}
+
+export function applyMidDeliveryPaymentToOrderList(prevOrders, serverOrder, fallbackOrderId = null) {
+  const list = Array.isArray(prevOrders) ? [...prevOrders] : [];
+  const rawId = serverOrder?.id || fallbackOrderId;
+  if (!rawId) return list;
+  const cleanTarget = String(rawId).trim().replace(/^#/, '');
+  const normalizedIncoming = serverOrder ? normalizeOrderFromDb(serverOrder) : null;
+  const idx = list.findIndex((o) => o && String(o.id || '').trim().replace(/^#/, '') === cleanTarget);
+  if (idx === -1) {
+    return normalizedIncoming ? [normalizedIncoming, ...list] : list;
+  }
+  const existing = list[idx];
+  const existingAddr = existing.addressDetails || existing.address_details;
+  const incomingAddr = normalizedIncoming?.addressDetails || serverOrder?.address_details;
+  const mergedAddr = {
+    ...(existingAddr && typeof existingAddr === 'object' ? existingAddr : null),
+    ...(incomingAddr && typeof incomingAddr === 'object' ? incomingAddr : null),
+    paidMidDelivery: true,
+    paidMidDeliveryAt: normalizedIncoming?.addressDetails?.paidMidDeliveryAt || Date.now()
+  };
+  list[idx] = {
+    ...existing,
+    ...(normalizedIncoming && typeof normalizedIncoming === 'object' ? normalizedIncoming : null),
+    id: existing.id || normalizedIncoming?.id || cleanTarget,
+    paymentMethod: normalizedIncoming?.paymentMethod || serverOrder?.payment_method || 'Online',
+    paymentStatus: normalizedIncoming?.paymentStatus || serverOrder?.payment_status || 'Paid',
+    isPaidOnline: true,
+    doorstepUpi: Boolean(normalizedIncoming?.doorstepUpi ?? serverOrder?.doorstep_upi ?? false),
+    cashCollected: 0,
+    cfOrderId: normalizedIncoming?.cfOrderId || serverOrder?.cf_order_id || existing.cfOrderId || null,
+    cfPaymentId: normalizedIncoming?.cfPaymentId || serverOrder?.cf_payment_id || existing.cfPaymentId || null,
+    cfPaymentStatus: 'SUCCESS',
+    paidMidDelivery: true,
+    addressDetails: mergedAddr,
+    address_details: mergedAddr
+  };
+  return list;
 }
 
 let cashfreeSdkPromise = null;
@@ -683,6 +1051,54 @@ function loadCashfreeSdk() {
   return cashfreeSdkPromise;
 }
 
+export const PENDING_ONLINE_ORDER_KEY = 'smm_pending_online_order';
+
+export function loadPendingOnlineOrderDraft() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw =
+      window.sessionStorage.getItem(PENDING_ONLINE_ORDER_KEY) ||
+      window.localStorage.getItem(PENDING_ONLINE_ORDER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.cfOrderId) return null;
+    const ageMs = parsed.createdAt ? (Date.now() - Number(parsed.createdAt)) : 0;
+    if (ageMs > 2 * 60 * 60 * 1000) {
+      clearPendingOnlineOrderDraft();
+      return null;
+    }
+    return { draft: parsed, ageMs };
+  } catch {
+    return null;
+  }
+}
+
+export function savePendingOnlineOrderDraft(draft) {
+  if (typeof window === 'undefined' || !draft) return;
+  try {
+    const serialized = JSON.stringify(draft);
+    window.sessionStorage.setItem(PENDING_ONLINE_ORDER_KEY, serialized);
+    window.localStorage.setItem(PENDING_ONLINE_ORDER_KEY, serialized);
+  } catch {}
+}
+
+export function clearPendingOnlineOrderDraft() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PENDING_ONLINE_ORDER_KEY);
+    window.localStorage.removeItem(PENDING_ONLINE_ORDER_KEY);
+  } catch {}
+}
+
+export function resetTurnstileChallenge() {
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.turnstile && typeof window.turnstile.reset === 'function') {
+      window.turnstile.reset();
+    }
+  } catch {}
+}
+
 export async function launchCashfreeCheckout({ paymentSessionId, env = 'TEST', paymentUrl = null }) {
   if (!paymentSessionId && !paymentUrl) {
     throw new Error('Missing Cashfree payment session.');
@@ -691,14 +1107,30 @@ export async function launchCashfreeCheckout({ paymentSessionId, env = 'TEST', p
   if (typeof CashfreeFn === 'function' && paymentSessionId) {
     const mode = String(env || '').toUpperCase() === 'PRODUCTION' ? 'production' : 'sandbox';
     const cf = CashfreeFn({ mode });
-    await cf.checkout({ paymentSessionId, redirectTarget: '_self' });
-    return;
+    return await cf.checkout({ paymentSessionId, redirectTarget: '_self' });
   }
   if (paymentUrl) {
     window.location.href = paymentUrl;
-    return;
+    return { redirect: true };
   }
   throw new Error('Unable to load Cashfree payment SDK. Please check your connection or use COD.');
+}
+
+export async function launchCashfreeMidDeliveryCheckout({ paymentSessionId, cashfreeMode = 'production', env = 'PRODUCTION' }) {
+  if (!paymentSessionId) {
+    throw new Error('Missing Cashfree payment session.');
+  }
+  const CashfreeFn = await loadCashfreeSdk();
+  if (typeof CashfreeFn !== 'function') {
+    throw new Error('Payment gateway is still loading. Please try again in a moment.');
+  }
+  const mode = cashfreeMode || (String(env || '').toUpperCase() === 'PRODUCTION' ? 'production' : 'sandbox');
+  const cashfree = CashfreeFn({ mode });
+  return await cashfree.checkout({
+    paymentSessionId,
+    redirectTarget: '_modal',
+    mode
+  });
 }
 
 export async function placeCustomerOrder({ order, checkoutToken, turnstileToken = null }, role = null) {
@@ -731,28 +1163,31 @@ export async function trackGuestOrders(lookups = []) {
   return (Array.isArray(res?.orders) ? res.orders : []).map(normalizeOrderFromDb).filter(Boolean);
 }
 
-export async function fetchAuthenticatedCustomerOrders(user) {
-  if (!supabase || (!user?.id && !user?.email)) return [];
-  const filters = [];
-  if (user.id) {
-    const safeId = String(user.id).replace(/[^a-zA-Z0-9_-]/g, '');
-    if (safeId) filters.push(`user_id.eq.${safeId}`);
-  }
-  if (user.email) {
-    const safeEmail = String(user.email).trim().toLowerCase().replace(/[^\w@.+%-]/g, '');
-    if (safeEmail) filters.push(`customer_email.eq.${safeEmail}`);
-  }
-  if (filters.length === 0) return [];
+async function getAuthenticatedCustomerSession() {
+  if (!supabase?.auth || typeof supabase.auth.getSession !== 'function') return null;
   try {
-    const { data, error } = await supabase
-      .from('orders')
-      .select('*')
-      .neq('status', 'pending_payment')
-      .or(filters.join(','))
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (error || !Array.isArray(data)) return [];
-    return data.map(normalizeOrderFromDb).filter(Boolean);
+    const res = await supabase.auth.getSession();
+    const session = res?.data?.session || null;
+    if (session?.access_token && session?.user?.id) {
+      return session;
+    }
+  } catch {}
+  return null;
+}
+
+export async function fetchAuthenticatedCustomerOrders(user) {
+  if (!user?.id && !user?.email) return [];
+  const session = await getAuthenticatedCustomerSession();
+  if (!session?.access_token) return [];
+  try {
+    const res = await apiRequest('/api/order-action', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${session.access_token}`
+      },
+      body: { action: 'track_orders', orderIds: [] }
+    });
+    return (Array.isArray(res?.orders) ? res.orders : []).map(normalizeOrderFromDb).filter(Boolean);
   } catch {
     return [];
   }
@@ -1297,18 +1732,16 @@ function normalizeDbAddressRow(row) {
 
 export async function loadCustomerAddresses({ user = null, phone = 'guest' } = {}) {
   const local = loadSavedAddresses(phone, user);
-  if (!supabase || (!user?.id && !user?.email)) return local;
+  const session = await getAuthenticatedCustomerSession();
+  if (!supabase || !session?.user?.id) return local;
+  const authUserId = String(session.user.id).replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!authUserId) return local;
 
-  const filters = [];
-  if (user.id) {
-    const safeId = String(user.id).replace(/[^a-zA-Z0-9_-]/g, '');
-    if (safeId) filters.push(`user_id.eq.${safeId}`);
+  const filters = [`user_id.eq.${authUserId}`];
+  const sessionEmail = session.user.email ? String(session.user.email).trim().toLowerCase().replace(/[^\w@.+%-]/g, '') : '';
+  if (sessionEmail) {
+    filters.push(`user_email.eq.${sessionEmail}`);
   }
-  if (user.email) {
-    const safeEmail = String(user.email).trim().toLowerCase().replace(/[^\w@.+%-]/g, '');
-    if (safeEmail) filters.push(`user_email.eq.${safeEmail}`);
-  }
-  if (filters.length === 0) return local;
 
   try {
     const { data, error } = await supabase
@@ -1356,22 +1789,20 @@ export async function saveCustomerAddressRecord({ user = null, phone = 'guest', 
   };
   const updatedLocal = saveCustomerAddress(phone, normalizedObj, user);
 
-  if (supabase && (user?.id || user?.email)) {
+  const session = await getAuthenticatedCustomerSession();
+  if (supabase && session?.user?.id) {
     try {
+      const authUserId = String(session.user.id);
+      const authEmail = session.user.email ? String(session.user.email).trim().toLowerCase() : null;
       const savedItem = updatedLocal.find((a) => a.id === id) || normalizedObj;
       if (savedItem.isDefault) {
-        const filters = [];
-        if (user.id) filters.push(`user_id.eq.${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`);
-        if (user.email) filters.push(`user_email.eq.${String(user.email).trim().toLowerCase()}`);
-        if (filters.length > 0) {
-          await supabase.from('user_addresses').update({ is_default: false }).or(filters.join(','));
-        }
+        await supabase.from('user_addresses').update({ is_default: false }).eq('user_id', authUserId);
       }
       const row = {
         id: savedItem.id,
-        user_id: user.id ? String(user.id) : null,
-        user_email: user.email ? String(user.email).trim().toLowerCase() : null,
-        name: savedItem.name || user.user_metadata?.full_name || 'Customer',
+        user_id: authUserId,
+        user_email: authEmail,
+        name: savedItem.name || session.user.user_metadata?.full_name || 'Customer',
         phone: savedItem.phone || String(phone || '').replace(/\D/g, '').slice(-10) || '',
         tag: savedItem.label || savedItem.tag || 'Home',
         flat_no: (savedItem.houseNo || 'Pinned Doorstep').slice(0, 100),
@@ -1400,11 +1831,13 @@ export async function deleteCustomerAddressRecord({ user = null, phone = 'guest'
     window.localStorage.setItem(`${SAVED_ADDRESSES_PREFIX}${key}`, JSON.stringify(next));
   } catch {}
 
-  if (supabase && (user?.id || user?.email)) {
+  const session = await getAuthenticatedCustomerSession();
+  if (supabase && session?.user?.id) {
     try {
-      await supabase.from('user_addresses').delete().eq('id', addressId);
+      const authUserId = String(session.user.id);
+      await supabase.from('user_addresses').delete().eq('id', addressId).eq('user_id', authUserId);
       if (next[0]?.isDefault) {
-        await supabase.from('user_addresses').update({ is_default: true }).eq('id', next[0].id);
+        await supabase.from('user_addresses').update({ is_default: true }).eq('id', next[0].id).eq('user_id', authUserId);
       }
     } catch {}
   }
@@ -1419,18 +1852,66 @@ export async function setDefaultCustomerAddressRecord({ user = null, phone = 'gu
     window.localStorage.setItem(`${SAVED_ADDRESSES_PREFIX}${key}`, JSON.stringify(next));
   } catch {}
 
-  if (supabase && (user?.id || user?.email)) {
+  const session = await getAuthenticatedCustomerSession();
+  if (supabase && session?.user?.id) {
     try {
-      const filters = [];
-      if (user.id) filters.push(`user_id.eq.${String(user.id).replace(/[^a-zA-Z0-9_-]/g, '')}`);
-      if (user.email) filters.push(`user_email.eq.${String(user.email).trim().toLowerCase()}`);
-      if (filters.length > 0) {
-        await supabase.from('user_addresses').update({ is_default: false }).or(filters.join(','));
-      }
-      await supabase.from('user_addresses').update({ is_default: true }).eq('id', addressId);
+      const authUserId = String(session.user.id);
+      await supabase.from('user_addresses').update({ is_default: false }).eq('user_id', authUserId);
+      await supabase.from('user_addresses').update({ is_default: true }).eq('id', addressId).eq('user_id', authUserId);
     } catch {}
   }
   return next;
+}
+
+export async function healCustomerAddressesRoadDistances({
+  user = null,
+  phone = 'guest',
+  addresses = [],
+  anchorLat = RESTAURANT_ANCHOR.lat,
+  anchorLng = RESTAURANT_ANCHOR.lng,
+} = {}) {
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    return { updated: false, addresses: Array.isArray(addresses) ? addresses : [] };
+  }
+  let changed = false;
+  const session = await getAuthenticatedCustomerSession();
+  const authUserId = session?.user?.id ? String(session.user.id) : '';
+  const nextList = await Promise.all(
+    addresses.map(async (addr) => {
+      const lat = Number(addr?.lat);
+      const lng = Number(addr?.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        return addr;
+      }
+      const route = await fetchLiveRoadRoute(anchorLat, anchorLng, lat, lng).catch(() => null);
+      if (!route || route.source !== 'osrm_live_road') return addr;
+      const liveKm = Math.round(Number(route.distanceKm) * 100) / 100;
+      const prevKm = Number(addr.distanceKm);
+      if (Number.isFinite(prevKm) && Math.abs(prevKm - liveKm) < 0.05) {
+        return addr;
+      }
+      changed = true;
+      const healed = { ...addr, distanceKm: liveKm };
+      if (supabase && authUserId && healed.id) {
+        supabase
+          .from('user_addresses')
+          .update({ distance_km: liveKm })
+          .eq('id', healed.id)
+          .eq('user_id', authUserId)
+          .then(() => {})
+          .catch(() => {});
+      }
+      return healed;
+    })
+  );
+
+  if (changed && typeof window !== 'undefined') {
+    try {
+      const key = getAddressBucketKey(user, phone);
+      window.localStorage.setItem(`${SAVED_ADDRESSES_PREFIX}${key}`, JSON.stringify(nextList));
+    } catch {}
+  }
+  return { updated: changed, addresses: nextList };
 }
 
 let turnstileScriptPromise = null;
@@ -1580,4 +2061,54 @@ export async function deleteCustomerAccount({ accessToken, reason = '', confirm 
   }
 
   return data;
+}
+
+/**
+ * Formats a corner or kitchen prep time range into a crisp chip label for the storefront explorer.
+ */
+export function formatCornerPrepChipText(cornerPrep) {
+  if (!cornerPrep || cornerPrep.minMins === null || cornerPrep.minMins === undefined) {
+    return '⏱ Prep ~15-20 mins';
+  }
+  const min = Math.max(0, Math.round(Number(cornerPrep.minMins) || 0));
+  const max = Math.max(min, Math.round(Number(cornerPrep.maxMins ?? min) || min));
+  if (min === 0 && max === 0) return '⚡ Instant / Pre-cooked';
+  const label = min === max ? `${min} mins` : `${min}-${max} mins`;
+  if (cornerPrep.source === 'corner') return `⏱ Prep ${label}`;
+  return `⏱ Est. ${label}`;
+}
+
+/**
+ * Formats an outlet corner's distance/location label relative to SMM Taj Main Kitchen.
+ */
+export function formatCornerDistanceLabel(corner, anchor = RESTAURANT_ANCHOR) {
+  if (!corner) return 'Inside SMM Taj Main';
+  const rawType = String(corner.cornerType || corner.corner_type || 'outside').trim().toLowerCase();
+  if (rawType === 'personal') {
+    return corner.locationLabel || 'Inside SMM Taj Main';
+  }
+  const lat = Number(corner.lat ?? corner.latitude);
+  const lng = Number(corner.lng ?? corner.longitude);
+  const anchorLat = Number(anchor?.lat ?? RESTAURANT_ANCHOR.lat);
+  const anchorLng = Number(anchor?.lng ?? RESTAURANT_ANCHOR.lng);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && Number.isFinite(anchorLat) && Number.isFinite(anchorLng)) {
+    const km = computeRoadDistanceKm(anchorLat, anchorLng, lat, lng);
+    if (Number.isFinite(km) && km > 0) {
+      return `${km.toFixed(1)} km from SMM Taj`;
+    }
+  }
+  return corner.addressLabel || corner.locationLabel || 'Outside Partner Outlet';
+}
+
+/**
+ * Summarizes corner-only delivery mode into a concise chip label when configured.
+ */
+export function getCornerDeliveryBadgeText(corner) {
+  if (!corner || typeof corner !== 'object') return '';
+  const mode = String(corner.cornerOnlyDeliveryMode || corner.corner_only_delivery_mode || 'free').trim().toLowerCase();
+  const fee = Math.max(0, Number(corner.cornerOnlyDeliveryFee ?? corner.corner_only_delivery_fee ?? 0) || 0);
+  if (mode === 'free') return 'Free Corner Delivery';
+  if (mode === 'fixed' && fee > 0) return `₹${Math.round(fee)} Delivery`;
+  if (mode === 'rider_distance') return 'Rider Distance Fee';
+  return '';
 }

@@ -10,10 +10,12 @@
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
 
   <!-- FontAwesome -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer"></noscript>
 
   <!-- PWA & Mobile Web App Meta -->
   <link rel="manifest" href="/manifest-owner.json">
@@ -50,6 +52,249 @@
         window.__deferredPwaPrompt = null;
         document.documentElement.classList.add('pwa-owner-installed');
       });
+    })();
+  </script>
+  <style>
+    .smm-boot-fallback-banner {
+      display: none;
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 1000001;
+      background: #1C1917;
+      color: #FAF9F6;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    html.smm-boot-fallback:not(.smm-booted) .smm-boot-fallback-banner {
+      display: flex !important;
+    }
+    .smm-boot-fallback-btn {
+      flex-shrink: 0;
+      border: none;
+      border-radius: 10px;
+      background: #F59E0B;
+      color: #1C1410;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 8px 14px;
+      cursor: pointer;
+    }
+  </style>
+  <script>
+    (function () {
+      if (typeof window === 'undefined') return;
+      try {
+        if (typeof globalThis === 'undefined') { window.globalThis = window; }
+        if (typeof Object.fromEntries !== 'function') {
+          Object.fromEntries = function (entries) {
+            var out = {};
+            if (!entries) return out;
+            if (typeof Symbol === 'function' && Symbol.iterator && typeof entries[Symbol.iterator] === 'function') {
+              var it = entries[Symbol.iterator](), step;
+              while (!(step = it.next()).done) {
+                var pair = step.value;
+                if (pair) out[pair[0]] = pair[1];
+              }
+              return out;
+            }
+            for (var i = 0; i < entries.length; i++) {
+              if (entries[i]) out[entries[i][0]] = entries[i][1];
+            }
+            return out;
+          };
+        }
+        if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+          Promise.allSettled = function (list) {
+            var items = [];
+            if (list) {
+              if (typeof Symbol === 'function' && Symbol.iterator && typeof list[Symbol.iterator] === 'function' && typeof Array.from === 'function') {
+                items = Array.from(list);
+              } else {
+                items = Array.prototype.slice.call(list);
+              }
+            }
+            return Promise.all(items.map(function (item) {
+              return Promise.resolve(item).then(
+                function (value) { return { status: 'fulfilled', value: value }; },
+                function (reason) { return { status: 'rejected', reason: reason }; }
+              );
+            }));
+          };
+        }
+        var asyncLinks = document.querySelectorAll('link[media="print"][rel="stylesheet"]');
+        for (var li = 0; li < asyncLinks.length; li++) {
+          if (asyncLinks[li].sheet) asyncLinks[li].media = 'all';
+        }
+      } catch (e) {}
+      var RECOVERY_KEY = 'smm_boot_recovery_state';
+      var recoveryTriggered = false;
+
+      function readState() {
+        try {
+          var raw = sessionStorage.getItem(RECOVERY_KEY);
+          return raw ? JSON.parse(raw) : { count: 0, ts: 0 };
+        } catch (e) {
+          return { count: 0, ts: 0 };
+        }
+      }
+
+      function writeState(state) {
+        try {
+          sessionStorage.setItem(RECOVERY_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+
+      function purgeCachesAndReload(forceResetCount) {
+        if (forceResetCount) {
+          try { sessionStorage.removeItem(RECOVERY_KEY); } catch (e) {}
+        }
+        var jobs = [];
+        try {
+          if ('caches' in window && typeof caches.keys === 'function') {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) {
+                  return k !== 'smmtaj-map-tiles-v1' ? caches.delete(k).catch(function () {}) : Promise.resolve();
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        try {
+          if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (reg) {
+                  return reg.unregister().catch(function () {});
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        function finishReload() {
+          try {
+            var baseSearch = String(window.location.search || '')
+              .replace(/([?&])_fresh=\d+&?/g, '$1')
+              .replace(/[?&]$/, '');
+            var sep = baseSearch ? '&' : '?';
+            var nextUrl = window.location.pathname + baseSearch + sep + '_fresh=' + Date.now() + (window.location.hash || '');
+            window.location.replace(nextUrl);
+          } catch (e) {
+            window.location.reload();
+          }
+        }
+        Promise.all(jobs).then(finishReload, finishReload);
+      }
+
+      function showFallbackBanner(isOffline) {
+        document.documentElement.classList.add('smm-boot-fallback');
+        var mount = function () {
+          if (window.__smmAppBooted === true) return;
+          if (!document.body || document.getElementById('smm-boot-fallback-banner')) return;
+          var banner = document.createElement('div');
+          banner.id = 'smm-boot-fallback-banner';
+          banner.className = 'smm-boot-fallback-banner';
+          banner.setAttribute('role', 'alert');
+          var msg = document.createElement('span');
+          msg.textContent = isOffline
+            ? 'Offline — check internet connection and tap Retry.'
+            : 'Portal failed to finish loading. Tap Retry to refresh.';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'smm-boot-fallback-btn';
+          btn.textContent = 'Retry';
+          btn.onclick = function () {
+            btn.disabled = true;
+            btn.textContent = 'Reloading...';
+            purgeCachesAndReload(true);
+          };
+          banner.appendChild(msg);
+          banner.appendChild(btn);
+          document.body.appendChild(banner);
+        };
+        if (document.body) {
+          mount();
+        } else if (document.addEventListener) {
+          document.addEventListener('DOMContentLoaded', mount);
+        }
+      }
+
+      function clearStaleCachesAndReload(reason) {
+        if (window.__smmAppBooted === true || recoveryTriggered) return;
+        var host = window.location && window.location.hostname;
+        if (host === 'localhost' || host === '127.0.0.1') return;
+
+        var now = Date.now();
+        var prev = readState();
+        var count = (prev && Number(prev.ts) > 0 && (now - Number(prev.ts) < 90000)) ? (Number(prev.count) || 0) : 0;
+        var maxRetries = reason === 'boot-timeout' ? 1 : 2;
+        if (count >= maxRetries) {
+          showFallbackBanner(false);
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+          return;
+        }
+
+        recoveryTriggered = true;
+        writeState({ count: count + 1, ts: now, reason: reason });
+        purgeCachesAndReload(false);
+      }
+
+      window.addEventListener('error', function (evt) {
+        if (window.__smmAppBooted === true) return;
+        var target = evt && evt.target;
+        var msg = String((evt && evt.message) || '');
+        if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+          var url = String(target.src || target.href || '');
+          if (url.indexOf('/assets/') !== -1 || url.indexOf('/admin.js') !== -1 || url.indexOf('/delivery.js') !== -1 || url.indexOf('/owner.js') !== -1 || url.indexOf('/corner.js') !== -1) {
+            clearStaleCachesAndReload('asset-load-error');
+            return;
+          }
+        }
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('SyntaxError') !== -1 ||
+            msg.indexOf('globalThis') !== -1) {
+          clearStaleCachesAndReload('module-mime-error');
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (evt) {
+        if (window.__smmAppBooted === true) return;
+        var reason = evt && evt.reason;
+        var msg = String((reason && reason.message) || reason || '');
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1) {
+          clearStaleCachesAndReload('module-rejection');
+        }
+      });
+
+      setTimeout(function () {
+        if (window.__smmAppBooted !== true && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+        }
+      }, 6500);
+
+      setTimeout(function () {
+        if (window.__smmAppBooted !== true) {
+          clearStaleCachesAndReload('boot-timeout');
+        }
+      }, 22000);
     })();
   </script>
 </head>
@@ -1109,6 +1354,54 @@
                   </span>
                 </div>
 
+                <!-- UPI Payout Method & Cashfree API Minimum Threshold -->
+                <div class="payout-controls-group" id="controls-cashfree-min-payout">
+                  <div class="unreachable-policy-label-row">
+                    <label for="cfg-upi-payout-mode" class="unreachable-policy-label">
+                      <i class="fa-solid fa-qrcode" style="color: #0D9488;"></i> Digital UPI Payout Mode
+                    </label>
+                    <span class="unreachable-badge">Direct UPI = ₹0 Fee</span>
+                  </div>
+                  <div class="unreachable-controls-row" style="margin-bottom: 12px;">
+                    <select id="cfg-upi-payout-mode" class="unreachable-select">
+                      <option value="direct_upi">Direct UPI QR / App (₹0 Fee, No Minimum — Recommended)</option>
+                      <option value="cashfree_api">Cashfree Payouts V2 API (Automated, Business PAN Required)</option>
+                    </select>
+                  </div>
+                  <div id="wrap-cashfree-min-threshold">
+                    <div class="unreachable-policy-label-row">
+                      <label for="cfg-min-cashfree-upi-payout" class="unreachable-policy-label">
+                        <i class="fa-solid fa-bolt" style="color: #0D9488;"></i> Minimum Cashfree API UPI Payout
+                      </label>
+                      <span class="unreachable-badge">Cashfree API Mode Only</span>
+                    </div>
+                    <div class="stepper-grid" style="margin-bottom: 8px;">
+                      <div class="stepper-item">
+                        <div class="stepper-control">
+                          <button type="button" class="btn-step" data-action="dec" data-target="cfg-min-cashfree-upi-payout" data-step="100">− ₹100</button>
+                          <div class="stepper-input-wrap">
+                            <span class="step-unit-prefix">₹</span>
+                            <input type="number" id="cfg-min-cashfree-upi-payout" min="0" max="25000" step="50" value="500" />
+                            <span class="step-unit-suffix">min</span>
+                          </div>
+                          <button type="button" class="btn-step" data-action="inc" data-target="cfg-min-cashfree-upi-payout" data-step="100">+ ₹100</button>
+                        </div>
+                      </div>
+                      <div class="stepper-item presets-container">
+                        <div class="fl-presets-chips">
+                          <button type="button" class="btn-min-payout-preset" data-min="0">₹0 (Any)</button>
+                          <button type="button" class="btn-min-payout-preset active" data-min="500">₹500 (Starter)</button>
+                          <button type="button" class="btn-min-payout-preset" data-min="900">₹900 (Low Fee)</button>
+                          <button type="button" class="btn-min-payout-preset" data-min="1000">₹1,000</button>
+                        </div>
+                      </div>
+                    </div>
+                    <span class="stepper-hint" id="cashfree-min-payout-hint">
+                      Direct UPI QR / App works for any ₹ amount with ₹0 fee (no minimum lock). Cashfree Payouts V2 API threshold applies only when automated Cashfree mode is active.
+                    </span>
+                  </div>
+                </div>
+
                 <!-- LIVE INTERACTIVE TRIP CALCULATOR PREVIEW -->
                 <div class="live-calc-card">
                   <div class="calc-row">
@@ -1804,7 +2097,7 @@
         </div>
 
         <div class="owner-form-group">
-          <label for="owner-rider-upi" class="owner-form-label"><i class="fa-solid fa-bolt" style="color: #2563EB;"></i> Rider UPI ID (VPA) <span style="font-size:0.75rem; color:#64748B; font-weight:normal;">(For Cashfree Instant Payouts)</span></label>
+          <label for="owner-rider-upi" class="owner-form-label"><i class="fa-solid fa-bolt" style="color: #2563EB;"></i> Rider UPI ID (VPA) <span style="font-size:0.75rem; color:#64748B; font-weight:normal;">(For UPI QR / Instant Payouts)</span></label>
           <input type="text" id="owner-rider-upi" class="owner-form-input" placeholder="e.g. smmtajimperia@upi, zaid@okhdfcbank" maxlength="60" />
           <span class="owner-field-hint">Personal PhonePe, Google Pay, BHIM or Paytm UPI ID for instant shift payouts.</span>
         </div>
@@ -1930,6 +2223,73 @@
         <button type="button" class="btn-modal-close" id="btn-cancel-owner-cod-block">Cancel</button>
         <button type="button" class="btn-owner-cod-block" id="btn-confirm-owner-cod-block" style="padding: 9px 16px; font-size: 0.85rem; background: #DC2626; color: #FFFFFF; border-color: #DC2626;">
           <i class="fa-solid fa-ban"></i> Confirm Block COD
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- DIRECT OWNER UPI QR / APP PAYOUT MODAL (₹0 FEE)                -->
+  <!-- ============================================================== -->
+  <div class="owner-modal-backdrop" id="owner-direct-upi-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="owner-upi-modal-title">
+    <div class="owner-modal-card" style="max-width: 440px;">
+      <div class="owner-modal-header">
+        <div class="modal-header-brand">
+          <i class="fa-solid fa-qrcode" style="color: #0D9488;"></i>
+          <div>
+            <h3 class="modal-order-id" id="owner-upi-modal-title" style="font-family: inherit; font-size: 1.08rem;">Direct UPI Payout (₹0 Fee)</h3>
+            <span class="modal-order-time" id="owner-upi-rider-name">Scan QR or pay via PhonePe / GPay / Paytm</span>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-upi-payout-modal" aria-label="Close">&times;</button>
+      </div>
+      <div class="owner-modal-body" style="padding: 16px 20px; gap: 12px;">
+        <div class="owner-upi-summary-banner">
+          <div>
+            <span class="owner-upi-summary-lbl">PAYABLE AMOUNT</span>
+            <div class="owner-upi-amount-val" id="owner-upi-amount-display">₹0</div>
+          </div>
+          <div style="text-align: right;">
+            <span class="owner-upi-summary-lbl">RIDER UPI ID (VPA)</span>
+            <div class="owner-upi-vpa-val" id="owner-upi-vpa-display">--</div>
+          </div>
+        </div>
+
+        <div class="owner-upi-qr-card" id="owner-upi-qr-wrap">
+          <img id="owner-upi-qr-img" src="" alt="Scan Rider UPI QR Code" class="owner-upi-qr-img" />
+          <div class="owner-upi-qr-caption">
+            <i class="fa-solid fa-shield-check" style="color: #059669;"></i> ₹0 Transfer Fee • Pays Bank-to-Bank (Does not deduct Counter Cash)
+          </div>
+        </div>
+
+        <a id="btn-open-upi-app" href="#" class="btn-owner-upi-app">
+          <i class="fa-solid fa-mobile-screen-button"></i> Open UPI App (PhonePe / GPay / Paytm)
+        </a>
+
+        <div class="owner-upi-copy-row">
+          <button type="button" class="btn-owner-upi-copy" id="btn-copy-upi-vpa">
+            <i class="fa-regular fa-copy"></i> Copy UPI ID
+          </button>
+          <button type="button" class="btn-owner-upi-copy" id="btn-copy-upi-amount">
+            <i class="fa-solid fa-indian-rupee-sign"></i> Copy Amount
+          </button>
+        </div>
+
+        <p class="owner-upi-fallback-note">
+          If PhonePe/GPay blocks browser app-links to personal UPI IDs, scan the QR above or tap <strong>Copy UPI ID</strong> &amp; <strong>Copy Amount</strong> in your UPI app.
+        </p>
+
+        <div class="owner-form-group" style="margin-bottom: 0;">
+          <label for="owner-upi-utr-input" class="owner-form-label" style="font-size: 0.8rem;">
+            <i class="fa-solid fa-hashtag" style="color: #64748B;"></i> UPI Ref / UTR Number <span style="font-weight: 400; color: #64748B;">(Optional — leave blank for 1-tap confirm)</span>
+          </label>
+          <input type="text" id="owner-upi-utr-input" class="owner-form-input" maxlength="40" placeholder="e.g. 434210099881 (optional)" />
+        </div>
+      </div>
+      <div class="owner-modal-footer">
+        <button type="button" class="btn-modal-close" id="btn-cancel-upi-payout">Cancel</button>
+        <button type="button" class="btn-confirm-upi-payout" id="btn-confirm-upi-payout">
+          <i class="fa-solid fa-circle-check"></i> Confirm UPI Paid
         </button>
       </div>
     </div>

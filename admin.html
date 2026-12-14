@@ -4,14 +4,17 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>SMM Taj Imperia Admin Portal — Restaurant Control Hub</title>
+  <meta name="robots" content="noindex, nofollow">
   
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"></noscript>
   
   <!-- FontAwesome (with crossorigin and referrerpolicy) -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer"></noscript>
   
   <!-- Stylesheets -->
   <link rel="stylesheet" href="/style.css">
@@ -61,6 +64,249 @@
         document.documentElement.classList.add('pwa-admin-installed');
         if (document.body) document.body.classList.add('pwa-admin-installed');
       });
+    })();
+  </script>
+  <style>
+    .smm-boot-fallback-banner {
+      display: none;
+      position: fixed;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 1000001;
+      background: #1C1917;
+      color: #FAF9F6;
+      border: 1px solid rgba(245, 158, 11, 0.55);
+      border-radius: 14px;
+      padding: 12px 14px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    html.smm-boot-fallback:not(.smm-booted) .smm-boot-fallback-banner {
+      display: flex !important;
+    }
+    .smm-boot-fallback-btn {
+      flex-shrink: 0;
+      border: none;
+      border-radius: 10px;
+      background: #F59E0B;
+      color: #1C1410;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 8px 14px;
+      cursor: pointer;
+    }
+  </style>
+  <script>
+    (function () {
+      if (typeof window === 'undefined') return;
+      try {
+        if (typeof globalThis === 'undefined') { window.globalThis = window; }
+        if (typeof Object.fromEntries !== 'function') {
+          Object.fromEntries = function (entries) {
+            var out = {};
+            if (!entries) return out;
+            if (typeof Symbol === 'function' && Symbol.iterator && typeof entries[Symbol.iterator] === 'function') {
+              var it = entries[Symbol.iterator](), step;
+              while (!(step = it.next()).done) {
+                var pair = step.value;
+                if (pair) out[pair[0]] = pair[1];
+              }
+              return out;
+            }
+            for (var i = 0; i < entries.length; i++) {
+              if (entries[i]) out[entries[i][0]] = entries[i][1];
+            }
+            return out;
+          };
+        }
+        if (typeof Promise !== 'undefined' && typeof Promise.allSettled !== 'function') {
+          Promise.allSettled = function (list) {
+            var items = [];
+            if (list) {
+              if (typeof Symbol === 'function' && Symbol.iterator && typeof list[Symbol.iterator] === 'function' && typeof Array.from === 'function') {
+                items = Array.from(list);
+              } else {
+                items = Array.prototype.slice.call(list);
+              }
+            }
+            return Promise.all(items.map(function (item) {
+              return Promise.resolve(item).then(
+                function (value) { return { status: 'fulfilled', value: value }; },
+                function (reason) { return { status: 'rejected', reason: reason }; }
+              );
+            }));
+          };
+        }
+        var asyncLinks = document.querySelectorAll('link[media="print"][rel="stylesheet"]');
+        for (var li = 0; li < asyncLinks.length; li++) {
+          if (asyncLinks[li].sheet) asyncLinks[li].media = 'all';
+        }
+      } catch (e) {}
+      var RECOVERY_KEY = 'smm_boot_recovery_state';
+      var recoveryTriggered = false;
+
+      function readState() {
+        try {
+          var raw = sessionStorage.getItem(RECOVERY_KEY);
+          return raw ? JSON.parse(raw) : { count: 0, ts: 0 };
+        } catch (e) {
+          return { count: 0, ts: 0 };
+        }
+      }
+
+      function writeState(state) {
+        try {
+          sessionStorage.setItem(RECOVERY_KEY, JSON.stringify(state));
+        } catch (e) {}
+      }
+
+      function purgeCachesAndReload(forceResetCount) {
+        if (forceResetCount) {
+          try { sessionStorage.removeItem(RECOVERY_KEY); } catch (e) {}
+        }
+        var jobs = [];
+        try {
+          if ('caches' in window && typeof caches.keys === 'function') {
+            jobs.push(
+              caches.keys().then(function (keys) {
+                return Promise.all(keys.map(function (k) {
+                  return k !== 'smmtaj-map-tiles-v1' ? caches.delete(k).catch(function () {}) : Promise.resolve();
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        try {
+          if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+            jobs.push(
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                return Promise.all(regs.map(function (reg) {
+                  return reg.unregister().catch(function () {});
+                }));
+              }).catch(function () {})
+            );
+          }
+        } catch (e) {}
+
+        function finishReload() {
+          try {
+            var baseSearch = String(window.location.search || '')
+              .replace(/([?&])_fresh=\d+&?/g, '$1')
+              .replace(/[?&]$/, '');
+            var sep = baseSearch ? '&' : '?';
+            var nextUrl = window.location.pathname + baseSearch + sep + '_fresh=' + Date.now() + (window.location.hash || '');
+            window.location.replace(nextUrl);
+          } catch (e) {
+            window.location.reload();
+          }
+        }
+        Promise.all(jobs).then(finishReload, finishReload);
+      }
+
+      function showFallbackBanner(isOffline) {
+        document.documentElement.classList.add('smm-boot-fallback');
+        var mount = function () {
+          if (window.__smmAppBooted === true) return;
+          if (!document.body || document.getElementById('smm-boot-fallback-banner')) return;
+          var banner = document.createElement('div');
+          banner.id = 'smm-boot-fallback-banner';
+          banner.className = 'smm-boot-fallback-banner';
+          banner.setAttribute('role', 'alert');
+          var msg = document.createElement('span');
+          msg.textContent = isOffline
+            ? 'Offline — check internet connection and tap Retry.'
+            : 'Portal failed to finish loading. Tap Retry to refresh.';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'smm-boot-fallback-btn';
+          btn.textContent = 'Retry';
+          btn.onclick = function () {
+            btn.disabled = true;
+            btn.textContent = 'Reloading...';
+            purgeCachesAndReload(true);
+          };
+          banner.appendChild(msg);
+          banner.appendChild(btn);
+          document.body.appendChild(banner);
+        };
+        if (document.body) {
+          mount();
+        } else if (document.addEventListener) {
+          document.addEventListener('DOMContentLoaded', mount);
+        }
+      }
+
+      function clearStaleCachesAndReload(reason) {
+        if (window.__smmAppBooted === true || recoveryTriggered) return;
+        var host = window.location && window.location.hostname;
+        if (host === 'localhost' || host === '127.0.0.1') return;
+
+        var now = Date.now();
+        var prev = readState();
+        var count = (prev && Number(prev.ts) > 0 && (now - Number(prev.ts) < 90000)) ? (Number(prev.count) || 0) : 0;
+        var maxRetries = reason === 'boot-timeout' ? 1 : 2;
+        if (count >= maxRetries) {
+          showFallbackBanner(false);
+          return;
+        }
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+          return;
+        }
+
+        recoveryTriggered = true;
+        writeState({ count: count + 1, ts: now, reason: reason });
+        purgeCachesAndReload(false);
+      }
+
+      window.addEventListener('error', function (evt) {
+        if (window.__smmAppBooted === true) return;
+        var target = evt && evt.target;
+        var msg = String((evt && evt.message) || '');
+        if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+          var url = String(target.src || target.href || '');
+          if (url.indexOf('/assets/') !== -1 || url.indexOf('/admin.js') !== -1 || url.indexOf('/delivery.js') !== -1 || url.indexOf('/owner.js') !== -1 || url.indexOf('/corner.js') !== -1) {
+            clearStaleCachesAndReload('asset-load-error');
+            return;
+          }
+        }
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('SyntaxError') !== -1 ||
+            msg.indexOf('globalThis') !== -1) {
+          clearStaleCachesAndReload('module-mime-error');
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (evt) {
+        if (window.__smmAppBooted === true) return;
+        var reason = evt && evt.reason;
+        var msg = String((reason && reason.message) || reason || '');
+        if (msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1) {
+          clearStaleCachesAndReload('module-rejection');
+        }
+      });
+
+      setTimeout(function () {
+        if (window.__smmAppBooted !== true && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          showFallbackBanner(true);
+        }
+      }, 6500);
+
+      setTimeout(function () {
+        if (window.__smmAppBooted !== true) {
+          clearStaleCachesAndReload('boot-timeout');
+        }
+      }, 22000);
     })();
   </script>
 </head>
@@ -385,6 +631,10 @@
           <p class="admin-view-sub">Manage your restaurant categories, dishes, prices, descriptions, and food images.</p>
         </div>
         <div class="header-cta-group" style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-secondary btn-merge-portions-trigger" id="btn-merge-half-full-pairs" title="Combine matching Half &amp; Full dishes into unified Half/Full cards">
+            <i class="fa-solid fa-code-merge"></i> <span>Merge Half/Full Pairs</span>
+            <span class="merge-pairs-count-badge" id="merge-pairs-count-badge" style="display: none;">0</span>
+          </button>
           <button type="button" class="btn btn-brand-primary btn-add-combo-trigger" id="btn-open-add-combo">
             <i class="fa-solid fa-layer-group"></i> + Add Combo
           </button>
@@ -2107,19 +2357,25 @@
           </div>
         </div>
 
-        <div class="form-group cat-image-group">
-          <label for="cat-image-input">Category Food Image (Circular Icon on Storefront)</label>
+        <div class="form-group cat-image-group" id="cat-image-group">
+          <div class="image-section-header-row">
+            <label for="cat-image-input">Category Food Image (Circular Icon on Storefront)</label>
+            <span class="paste-shortcut-badge"><i class="fa-regular fa-clipboard"></i> Ctrl+V to paste photo</span>
+          </div>
           <div class="cat-image-preview-and-controls" style="display: flex; gap: 14px; align-items: center; margin-top: 6px;">
-            <div class="cat-img-preview-circle" style="width: 72px; height: 72px; min-width: 72px; border-radius: 50%; overflow: hidden; border: 2.5px solid #EA580C; background: #F3F4F6; display: flex; align-items: center; justify-content: center; position: relative; box-shadow: 0 4px 10px rgba(0,0,0,0.1);">
+            <div class="cat-img-preview-circle" id="cat-preview-dropzone" title="Paste (Ctrl+V) or drop a category photo here" style="width: 72px; height: 72px; min-width: 72px; border-radius: 50%; overflow: hidden; border: 2.5px solid #EA580C; background: #F3F4F6; display: flex; align-items: center; justify-content: center; position: relative; box-shadow: 0 4px 10px rgba(0,0,0,0.1);">
               <img id="cat-image-preview" src="" alt="Preview" style="width: 100%; height: 100%; object-fit: cover; display: none;">
               <span id="cat-image-fallback-emoji" style="font-size: 2rem;">🍗</span>
             </div>
             <div style="flex: 1; min-width: 0;">
-              <div style="display: flex; gap: 8px;">
-                <input type="text" id="cat-image-input" placeholder="Image URL, path, or upload a file" style="flex: 1; padding: 8px 12px; border: 1px solid #D1D5DB; border-radius: 8px; font-size: 0.9rem;">
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="cat-image-input" placeholder="Image URL, path, or upload a file" style="flex: 1; min-width: 150px; padding: 8px 12px; border: 1px solid #D1D5DB; border-radius: 8px; font-size: 0.9rem;">
                 <label for="cat-file-upload" class="btn btn-secondary" style="margin: 0; padding: 8px 14px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; white-space: nowrap; border-radius: 8px;">
                   <i class="fa-solid fa-cloud-arrow-up"></i> Upload
                 </label>
+                <button type="button" class="btn-paste-image btn-paste-image-compact" id="btn-paste-cat-image" title="Paste copied image from clipboard (or press Ctrl+V anywhere here)">
+                  <i class="fa-regular fa-paste"></i> Paste
+                </button>
                 <input type="file" id="cat-file-upload" accept="image/*" style="display: none;">
               </div>
               <div id="cat-upload-status" style="display: none; font-size: 0.75rem; color: #EA580C; margin-top: 4px; align-items: center; gap: 6px;">
@@ -2201,6 +2457,95 @@
           </select>
         </div>
 
+        <!-- Half & Full Portion Variants Toggle -->
+        <div class="modal-portion-feature-row" id="modal-portion-feature-row">
+          <div class="portion-feature-info">
+            <span class="portion-feature-title">🍽️ Half &amp; Full Portions</span>
+            <span class="portion-feature-sub">Let customers switch between Half &amp; Full on this single menu card.</span>
+          </div>
+          <label class="admin-switch">
+            <input type="checkbox" id="input-dish-has-portions">
+            <span class="admin-slider"></span>
+          </label>
+        </div>
+
+        <div id="dish-portions-editor" class="dish-portions-editor" style="display: none;">
+          <div class="dish-portions-top-bar">
+            <span class="dish-portions-heading"><i class="fa-solid fa-sliders"></i> Configure Half &amp; Full Pricing</span>
+            <label class="dish-default-portion-wrap" for="dish-default-portion-select">
+              <span>Default Selected:</span>
+              <select id="dish-default-portion-select">
+                <option value="full">Full (Default)</option>
+                <option value="half">Half (Default)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="dish-portion-cards-grid">
+            <!-- Half Portion Box -->
+            <div class="dish-portion-box" id="dish-portion-box-half">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge half-badge">Half Plate</span>
+                <label class="dish-portion-stock-toggle" title="Toggle Half portion stock">
+                  <input type="checkbox" id="dish-half-instock" checked>
+                  <span id="dish-half-instock-label">In Stock</span>
+                </label>
+              </div>
+              <div class="form-row-2 dish-portion-corner-row" id="dish-half-corner-row" style="display:none; margin-bottom:8px;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-corner-price-input">Main (₹) *</label>
+                  <input type="number" id="dish-half-corner-price-input" step="1" min="1" placeholder="140">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-owner-markup-input">Comm (₹)</label>
+                  <input type="number" id="dish-half-owner-markup-input" step="1" min="0" placeholder="20">
+                </div>
+              </div>
+              <div class="form-row-2" style="margin-bottom:0;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-price-input">Half Price (₹) *</label>
+                  <input type="number" id="dish-half-price-input" step="1" min="1" placeholder="179">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-half-original-price-input">Regular (₹)</label>
+                  <input type="number" id="dish-half-original-price-input" step="1" min="0" placeholder="210">
+                </div>
+              </div>
+            </div>
+
+            <!-- Full Portion Box -->
+            <div class="dish-portion-box" id="dish-portion-box-full">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge full-badge">Full Plate</span>
+                <label class="dish-portion-stock-toggle" title="Toggle Full portion stock">
+                  <input type="checkbox" id="dish-full-instock" checked>
+                  <span id="dish-full-instock-label">In Stock</span>
+                </label>
+              </div>
+              <div class="form-row-2 dish-portion-corner-row" id="dish-full-corner-row" style="display:none; margin-bottom:8px;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-corner-price-input">Main (₹) *</label>
+                  <input type="number" id="dish-full-corner-price-input" step="1" min="1" placeholder="220">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-owner-markup-input">Comm (₹)</label>
+                  <input type="number" id="dish-full-owner-markup-input" step="1" min="0" placeholder="39">
+                </div>
+              </div>
+              <div class="form-row-2" style="margin-bottom:0;">
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-price-input">Full Price (₹) *</label>
+                  <input type="number" id="dish-full-price-input" step="1" min="1" placeholder="259">
+                </div>
+                <div class="form-group" style="margin:0;">
+                  <label for="dish-full-original-price-input">Regular (₹)</label>
+                  <input type="number" id="dish-full-original-price-input" step="1" min="0" placeholder="310">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div id="dish-two-price-row" style="display:none; background:rgba(245, 158, 11, 0.08); border:1.5px solid rgba(245, 158, 11, 0.35); padding:12px; border-radius:12px; margin-bottom:12px;">
           <div class="form-row-2" style="margin-bottom:8px;">
             <div class="form-group" style="margin:0;">
@@ -2219,7 +2564,7 @@
           </div>
         </div>
 
-        <div class="form-row-2">
+        <div class="form-row-2" id="dish-single-price-row">
           <div class="form-group">
             <label for="dish-price-input"><span id="dish-price-label-text">Price (₹) *</span> <small id="dish-price-hint" style="font-weight:500; color:#6B7280;"></small></label>
             <input type="number" id="dish-price-input" step="any" min="1" placeholder="240" required>
@@ -2277,8 +2622,19 @@
 
         <div class="form-row-2">
           <div class="form-group">
-            <label for="dish-calories-input">Calories</label>
-            <input type="text" id="dish-calories-input" placeholder="e.g. 580 kcal" value="560 kcal">
+            <label for="dish-calories-input">Calories (kcal)</label>
+            <div class="kcal-input-row">
+              <input type="text" id="dish-calories-input" placeholder="Auto-guessed by dish">
+              <button type="button" class="btn-kcal-chip btn-kcal-auto" id="btn-dish-kcal-auto" title="Auto-guess calories from dish name &amp; category">✨ Auto</button>
+            </div>
+            <div class="kcal-quick-bar" aria-label="Adjust or add calories">
+              <button type="button" class="btn-kcal-chip" data-kcal-delta="-50">−50</button>
+              <button type="button" class="btn-kcal-chip is-add" id="btn-dish-kcal-add-50" data-kcal-delta="50">+50 kcal</button>
+              <button type="button" class="btn-kcal-chip is-add" id="btn-dish-kcal-add-100" data-kcal-delta="100">+100 kcal</button>
+              <button type="button" class="btn-kcal-chip" data-kcal-preset="150">150</button>
+              <button type="button" class="btn-kcal-chip" data-kcal-preset="250">250</button>
+              <button type="button" class="btn-kcal-chip" data-kcal-preset="450">450</button>
+            </div>
           </div>
 
           <div class="form-group">
@@ -2317,6 +2673,71 @@
           <div class="combo-legacy-convert-bar" id="combo-legacy-convert-bar" style="display: none;">
             <span>Found <code>+</code> items in old description.</span>
             <button type="button" class="btn-split-combo-desc" id="btn-split-combo-desc">Convert into boxes</button>
+          </div>
+        </div>
+
+        <!-- FOOD DETAIL OPTION BUTTONS & INGREDIENTS CONTROL -->
+        <div class="form-group dish-detail-options-box" id="dish-detail-options-box">
+          <div class="schedule-box-header">
+            <div class="schedule-box-title">
+              <i class="fa-solid fa-sliders" style="color: #FF5A26;"></i>
+              <span>Food Detail Buttons &amp; Ingredients</span>
+            </div>
+            <div class="detail-options-header-actions">
+              <span class="schedule-summary-badge" id="admin-dish-options-summary">Smart Auto</span>
+              <button type="button" class="btn-day-quick" id="btn-dish-options-reset" title="Reset all options to Smart Auto">Auto Reset</button>
+            </div>
+          </div>
+          <p class="detail-options-hint">Auto mode hides Spice &amp; Sauce buttons on juices, milkshakes, desserts, ice creams &amp; rotis. Override any dish below or customize button pills (comma-separated).</p>
+
+          <!-- 1. Spice / First Option Group -->
+          <div class="detail-opt-row">
+            <div class="detail-opt-head">
+              <span class="detail-opt-title">🌶️ Spice / Option 1 Buttons</span>
+              <div class="detail-mode-pills" role="group" aria-label="Spice level buttons mode">
+                <button type="button" class="detail-mode-pill active" data-detail-target="spice" data-detail-mode="auto">Auto</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="spice" data-detail-mode="show">Show</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="spice" data-detail-mode="hide">Hide</button>
+              </div>
+              <input type="hidden" id="dish-spice-mode" value="auto">
+            </div>
+            <div class="detail-opt-inputs" id="dish-spice-inputs-wrap">
+              <input type="text" id="dish-spice-label-input" placeholder="Section label (default: Spice Level)" maxlength="50">
+              <input type="text" id="dish-spice-options-input" placeholder="Options (comma-separated, e.g. Mild Classic, Medium, Hot Fire)">
+            </div>
+          </div>
+
+          <!-- 2. Sauce / Dip / Second Option Group -->
+          <div class="detail-opt-row">
+            <div class="detail-opt-head">
+              <span class="detail-opt-title">🥣 Sauce / Dip / Option 2 Buttons</span>
+              <div class="detail-mode-pills" role="group" aria-label="Sauce dip buttons mode">
+                <button type="button" class="detail-mode-pill active" data-detail-target="sauce" data-detail-mode="auto">Auto</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="sauce" data-detail-mode="show">Show</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="sauce" data-detail-mode="hide">Hide</button>
+              </div>
+              <input type="hidden" id="dish-sauce-mode" value="auto">
+            </div>
+            <div class="detail-opt-inputs" id="dish-sauce-inputs-wrap">
+              <input type="text" id="dish-sauce-label-input" placeholder="Section label (default: Complimentary Sauce / Dip)" maxlength="50">
+              <input type="text" id="dish-sauce-options-input" placeholder="Options (comma-separated, e.g. Mint Chutney, Garlic Mayo)">
+            </div>
+          </div>
+
+          <!-- 3. Ingredients Tags -->
+          <div class="detail-opt-row">
+            <div class="detail-opt-head">
+              <span class="detail-opt-title">🌿 Fresh Kitchen Ingredients Tags</span>
+              <div class="detail-mode-pills" role="group" aria-label="Ingredients tags mode">
+                <button type="button" class="detail-mode-pill active" data-detail-target="ingredients" data-detail-mode="auto">Auto</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="ingredients" data-detail-mode="show">Show</button>
+                <button type="button" class="detail-mode-pill" data-detail-target="ingredients" data-detail-mode="hide">Hide</button>
+              </div>
+              <input type="hidden" id="dish-ingredients-mode" value="auto">
+            </div>
+            <div class="detail-opt-inputs is-single" id="dish-ingredients-inputs-wrap">
+              <input type="text" id="dish-ingredients-input" placeholder="Comma-separated tags (leave empty for smart auto ingredients)">
+            </div>
           </div>
         </div>
 
@@ -2452,6 +2873,16 @@
           </div>
         </div>
 
+        <div class="dish-split-pair-bar" id="dish-split-pair-bar" style="display: none;">
+          <div class="dish-split-pair-copy">
+            <strong><i class="fa-solid fa-code-branch"></i> Reversible Legacy Pair Backup</strong>
+            <span id="dish-split-pair-summary">This dish was merged from separate Half &amp; Full cards and can be split back anytime.</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-split-dish-pair" id="btn-split-dish-pair">
+            Split Back to 2 Items
+          </button>
+        </div>
+
         <div class="modal-card-actions">
           <button type="button" class="btn btn-modal-delete-dish" id="btn-modal-delete-dish" style="display: none;">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px; vertical-align:middle;">
@@ -2466,6 +2897,43 @@
           <button type="submit" class="btn btn-brand-primary" id="btn-save-dish">Save Food Dish</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: MERGE EXISTING HALF / FULL PAIRS (REVERSIBLE)           -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-merge-portions-backdrop">
+    <div class="admin-modal-card merge-portions-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="modal-merge-portions-close">✕</button>
+
+      <div class="modal-card-header">
+        <div class="modal-header-icon">⚖️</div>
+        <div>
+          <h3 class="modal-card-title">Merge Existing Half / Full Pairs</h3>
+          <p class="modal-card-sub">Combine duplicate Half &amp; Full cards into clean single dishes. Reversible anytime via Edit Dish.</p>
+        </div>
+      </div>
+
+      <div class="merge-pairs-status-note" id="merge-pairs-status-note" style="display: none;"></div>
+
+      <div class="merge-pairs-list" id="merge-pairs-list">
+        <!-- Dynamically populated pairs -->
+      </div>
+
+      <div class="merge-pairs-empty" id="merge-pairs-empty" style="display: none;">
+        <div style="font-size: 2rem; margin-bottom: 6px;">✅</div>
+        <strong>No duplicate Half/Full pairs detected!</strong>
+        <p style="margin: 4px 0 0; font-size: 0.84rem; color: var(--admin-text-muted);">All matching Half &amp; Full dishes are already unified (or edit any dish to enable Half &amp; Full Portions).</p>
+      </div>
+
+      <div class="modal-card-actions" style="margin-top: 14px;">
+        <button type="button" class="btn btn-modal-cancel" id="btn-cancel-merge-portions">Cancel</button>
+        <button type="button" class="btn btn-brand-primary" id="btn-confirm-merge-portions">
+          <i class="fa-solid fa-code-merge"></i> Merge Selected Pairs
+        </button>
+      </div>
     </div>
   </div>
 
@@ -2619,7 +3087,7 @@
         <div class="modal-header-icon" style="background: #FEE2E2; color: #DC2626;">❌</div>
         <div>
           <h3 class="modal-card-title">Cancel Order <span id="cancel-order-id-label">#TAJ-0000</span></h3>
-          <p class="modal-card-sub">Choose a reason. The customer will be alerted immediately.</p>
+          <p class="modal-card-sub" id="cancel-modal-subtitle">Choose a reason. The customer will be alerted immediately.</p>
         </div>
       </div>
 

@@ -3,10 +3,16 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <queries>
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 
@@ -75,7 +81,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="smmtaj-ramanagara.foodbliz.in" />
+                    android:host="smmtaj-ramanagara.foodbliz.in"
+                    android:path="/" />
+                <data
+                    android:scheme="https"
+                    android:host="smmtaj-ramanagara.foodbliz.in"
+                    android:path="/index.html" />
             </intent-filter>
         </activity>
 
@@ -94,7 +105,7 @@
         </provider>
 
         <service
-            android:name="com.google.androidbrowserhelper.trusted.DelegationService"
+            android:name="com.foodbliz.smmtaj.SmmLiveNotificationService"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.support.customtabs.trusted.TRUSTED_WEB_ACTIVITY_SERVICE" />

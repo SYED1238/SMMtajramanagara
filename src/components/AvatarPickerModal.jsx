@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Check, Sparkles } from 'lucide-react';
 import { AVATAR_PRESETS } from '../data/tajData';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 export function AvatarPickerModal({
   open,
@@ -11,6 +12,7 @@ export function AvatarPickerModal({
 }) {
   const [genderTab, setGenderTab] = useState(currentGender || 'male');
   const [draftAvatar, setDraftAvatar] = useState(currentAvatar);
+  useModalScrollLock(open);
 
   if (!open) return null;
 
@@ -18,7 +20,10 @@ export function AvatarPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      data-scroll-lock-overlay="open"
+      role="dialog"
+      aria-modal="true"
+      className="taj-modal-backdrop fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
       onClick={onClose}
     >
       <div

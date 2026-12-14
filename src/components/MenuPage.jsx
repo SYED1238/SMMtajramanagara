@@ -1,8 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Search, Plus, RotateCcw, Sparkles, RefreshCw, AlertCircle } from 'lucide-react';
+import { Search, Store, Plus, RotateCcw, Sparkles, RefreshCw, AlertCircle, Sunrise, MoonStar, PauseCircle, Zap } from 'lucide-react';
 import { CategoryStrip } from './CategoryStrip';
 import { DishCard } from './DishCard';
 import { DishImage } from './DishImage';
+import {
+  normalizePortionVariants,
+  resolveDishPortion,
+  resolveDishDefaultPrice,
+  stripHalfFullFromDishName,
+  getStoreClosedDisplayInfo,
+} from '../services/dataService';
+
+function renderStripIcon(mode) {
+  if (mode === 'rush_paused') return <Zap className="w-4 h-4" />;
+  if (mode === 'closed_night') return <MoonStar className="w-4 h-4" />;
+  if (mode === 'manual_paused') return <PauseCircle className="w-4 h-4" />;
+  return <Sunrise className="w-4 h-4" />;
+}
 
 export function MenuPage({
   items = [],
@@ -10,6 +24,7 @@ export function MenuPage({
   outletCorners = [],
   activeOutlet = 'main',
   onSelectOutlet,
+  onOpenCornersExplorer,
   orders = [],
   loading = false,
   error = '',
@@ -29,6 +44,10 @@ export function MenuPage({
   userName,
   isLoggedIn,
   activeAvatar,
+  statusMode = 'open',
+  rushRemainingSeconds = 0,
+  storeSettings = {},
+  closedInfo: closedInfoProp = null,
   isEmbedded = false,
 }) {
   const [dietFilter, setDietFilter] = useState('All'); // 'All' | 'Veg' | 'Non-Veg'
@@ -99,15 +118,31 @@ export function MenuPage({
   const highlightItems = useMemo(() => {
     const byId = new Map(items.map((d) => [d.id, d]));
     const byName = new Map(items.map((d) => [String(d.name || '').toLowerCase(), d]));
+    const byStripped = new Map();
+    const legacyHalfMap = new Map();
+    for (const d of items) {
+      if (!d) continue;
+      if (d.name) {
+        const st = stripHalfFullFromDishName(d.name);
+        if (st.normalizedKey) byStripped.set(st.normalizedKey, d);
+      }
+      const backupHalfId = d.portionVariants?.legacyPairBackup?.halfDish?.id;
+      if (backupHalfId) legacyHalfMap.set(String(backupHalfId), d);
+    }
     const seen = new Set();
     const reorders = [];
 
     for (const ord of orders) {
       for (const raw of ord.rawItems || []) {
-        const match = (raw?.id && byId.get(raw.id)) || (raw?.name && byName.get(String(raw.name).toLowerCase()));
+        const strippedKey = raw?.name ? stripHalfFullFromDishName(raw.name).normalizedKey : '';
+        const match =
+          (raw?.id && (byId.get(raw.id) || legacyHalfMap.get(String(raw.id)))) ||
+          (raw?.name && byName.get(String(raw.name).toLowerCase())) ||
+          (strippedKey && byStripped.get(strippedKey));
         if (match && match.inStockNow !== false && !seen.has(match.id)) {
           seen.add(match.id);
-          reorders.push(match);
+          const orderedPortion = raw?.portion || stripHalfFullFromDishName(raw?.name || '').role || null;
+          reorders.push(orderedPortion ? { ...match, lastOrderedPortion: orderedPortion } : match);
         }
       }
       if (reorders.length >= 6) break;
@@ -117,6 +152,32 @@ export function MenuPage({
   }, [items, orders]);
 
   const firstName = isLoggedIn ? userName.split(' ')[0] : (userName && userName !== 'Guest' ? userName.split(' ')[0] : 'Guest');
+
+  const isStoreClosed = statusMode === 'closed';
+  const isRush = statusMode === 'rush';
+  const closedInfo = useMemo(
+    () => (isStoreClosed ? (closedInfoProp || getStoreClosedDisplayInfo(storeSettings)) : null),
+    [isStoreClosed, closedInfoProp, storeSettings]
+  );
+  const rushMins = Math.floor(Math.max(0, rushRemainingSeconds) / 60);
+  const rushSecs = Math.max(0, rushRemainingSeconds) % 60;
+  const noticeStrip = isStoreClosed && closedInfo
+    ? {
+        mode: closedInfo.closedMode,
+        isNight: closedInfo.closedMode === 'closed_night',
+        title: closedInfo.headline,
+        sub: closedInfo.menuStripSub,
+        badge: closedInfo.menuBadgeText,
+      }
+    : isRush
+    ? {
+        mode: 'rush_paused',
+        isNight: false,
+        title: 'High Kitchen Rush in Progress',
+        sub: storeSettings?.pauseReason || 'Orders are temporarily paused so our chefs maintain peak quality.',
+        badge: `Resumes in ${rushMins}m ${String(rushSecs).padStart(2, '0')}s`,
+      }
+    : null;
 
   return (
     <div
@@ -154,6 +215,33 @@ export function MenuPage({
           </span>
         </div>
       </div>
+
+      {/* Menu Closed / Pause Notice Strip */}
+      {noticeStrip && (
+        <div
+          id="menu-closed-strip"
+          role="status"
+          aria-live="polite"
+          className={`menu-closed-strip ${noticeStrip.isNight ? 'is-closed-night' : ''}`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <span className="menu-closed-strip-icon" id="menu-closed-strip-icon" aria-hidden="true">
+              {renderStripIcon(noticeStrip.mode)}
+            </span>
+            <div className="min-w-0">
+              <div className="menu-closed-strip-title" id="menu-closed-strip-title">
+                {noticeStrip.title}
+              </div>
+              <div className="menu-closed-strip-sub" id="menu-closed-strip-sub">
+                {noticeStrip.sub}
+              </div>
+            </div>
+          </div>
+          <div className="menu-closed-strip-badge" id="menu-closed-strip-badge">
+            {noticeStrip.badge}
+          </div>
+        </div>
+      )}
 
       {/* 2. Pill Search Bar + Dietary Chips */}
       <div className="flex flex-col sm:flex-row gap-2.5 sm:items-center">
@@ -201,6 +289,17 @@ export function MenuPage({
       {/* Optional Outlet Switcher Strip (Visible only when active Food Corners exist) */}
       {outletCorners.length > 0 && typeof onSelectOutlet === 'function' && (
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+          {typeof onOpenCornersExplorer === 'function' && (
+            <button
+              type="button"
+              id="menu-explore-corners-btn"
+              onClick={onOpenCornersExplorer}
+              className="shrink-0 px-3.5 py-1.5 rounded-full text-[11.5px] font-extrabold transition cursor-pointer border inline-flex items-center gap-1.5 bg-[#161412] text-[#FFF9F0] border-[#FDBA74]/35 hover:border-[#FF5A26] shadow-sm"
+            >
+              <Store className="w-3.5 h-3.5 text-[#FDBA74]" />
+              <span>Explore Corners ({outletCorners.length})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onSelectOutlet('main')}
@@ -271,7 +370,12 @@ export function MenuPage({
           <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1">
             {highlightItems.map((dish) => {
               const qty = getCartQtyForDish(dish.id);
-              const hasVariants = Array.isArray(dish.portions) && dish.portions.length > 1;
+              const pv = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+              const hasHalfFull = Boolean(pv && pv.enabled);
+              const hasVariants = hasHalfFull || (Array.isArray(dish.portions) && dish.portions.length > 1);
+              const displayPrice = hasHalfFull
+                ? (resolveDishPortion(dish, dish.lastOrderedPortion || '', '', { preferInStock: true })?.portion?.price ?? resolveDishDefaultPrice(dish))
+                : dish.price;
               return (
                 <div
                   key={dish.id}
@@ -293,13 +397,16 @@ export function MenuPage({
                     </p>
                     <div className="flex items-center justify-between mt-1">
                       <span className="text-[11.5px] font-extrabold text-[var(--taj-ink)] tabular-nums">
-                        ₹{dish.price.toFixed(0)}{hasVariants ? '+' : ''}
+                        ₹{Number(displayPrice || 0).toFixed(0)}{hasVariants ? '+' : ''}
                       </span>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (hasVariants) {
+                          if (hasHalfFull) {
+                            const targetPortion = resolveDishPortion(dish, dish.lastOrderedPortion || '', '', { preferInStock: true })?.portion;
+                            onSelectDish(dish, targetPortion ? { ...targetPortion, id: targetPortion.key, isUnifiedPortion: true } : null);
+                          } else if (hasVariants) {
                             onSelectDish(dish, dish.portions[0]);
                           } else {
                             onQuickAdd(dish);

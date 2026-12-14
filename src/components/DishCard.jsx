@@ -1,6 +1,11 @@
 import React from 'react';
 import { Heart, Plus, Minus, Clock } from 'lucide-react';
 import { DishImage } from './DishImage';
+import {
+  normalizePortionVariants,
+  resolveDishPortion,
+  resolveDishDefaultPrice,
+} from '../services/dataService';
 
 export function DishCard({
   dish,
@@ -13,16 +18,35 @@ export function DishCard({
   onToggleFavorite,
 }) {
   const unavailable = dish.inStockNow === false;
-  const portionsList = Array.isArray(dish.portions) ? dish.portions : [];
-  const hasVariants = portionsList.length > 1;
-  const variantPrices = portionsList.map((p) => dish.price + (Number(p?.delta) || 0));
+  const pv = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+  const hasHalfFull = Boolean(pv && pv.enabled && Array.isArray(pv.portions) && pv.portions.length === 2);
+  const legacyPortionsList = Array.isArray(dish.portions) ? dish.portions : [];
+  const portionsList = hasHalfFull
+    ? pv.portions.map((p) => ({
+        ...p,
+        id: p.key,
+        isUnifiedPortion: true,
+      }))
+    : legacyPortionsList;
+  const hasVariants = hasHalfFull || portionsList.length > 1;
+  const variantPrices = hasHalfFull
+    ? portionsList.map((p) => Number(p.price) || dish.price)
+    : portionsList.map((p) => dish.price + (Number(p?.delta) || 0));
   const minVariantPrice = hasVariants ? Math.min(...variantPrices) : dish.price;
   const maxVariantPrice = hasVariants ? Math.max(...variantPrices) : dish.price;
+  const preferredHalfFull = hasHalfFull
+    ? resolveDishPortion(dish, '', '', { preferInStock: true })?.portion || pv.portions[1]
+    : null;
+  const displayStrikePrice = hasHalfFull
+    ? (preferredHalfFull?.originalPrice && preferredHalfFull.originalPrice > (preferredHalfFull?.price || 0)
+        ? preferredHalfFull.originalPrice
+        : null)
+    : (dish.originalPrice > dish.price ? dish.originalPrice : null);
 
   return (
     <article
       onClick={() => onSelectDish(dish)}
-      className="taj-surface rounded-[22px] p-2.5 flex flex-col justify-between group cursor-pointer hover:-translate-y-0.5 transition duration-200"
+      className="taj-dish-card taj-surface rounded-[22px] p-2.5 flex flex-col justify-between group cursor-pointer hover:-translate-y-0.5 transition duration-200"
     >
       <div>
         <div
@@ -40,7 +64,7 @@ export function DishCard({
             placeholderClassName={unavailable ? 'opacity-65' : ''}
           />
 
-          <span className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/90 backdrop-blur-xs text-[#112A25] text-[9.5px] font-extrabold shadow-xs">
+          <span className="taj-card-pill-blur taj-card-pill-prep absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/90 backdrop-blur-xs text-[#112A25] text-[9.5px] font-extrabold shadow-xs">
             <Clock className="w-2.5 h-2.5" />
             {dish.prepTime}
           </span>
@@ -63,7 +87,7 @@ export function DishCard({
 
           <span
             title={dish.dietary}
-            className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-white text-[9px] font-bold flex items-center gap-1"
+            className="taj-card-pill-blur taj-card-pill-diet absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-white text-[9px] font-bold flex items-center gap-1"
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
@@ -108,7 +132,8 @@ export function DishCard({
           {hasVariants && (
             <div className="flex flex-wrap gap-1 mt-1.5">
               {portionsList.map((p) => {
-                const vPrice = dish.price + (Number(p?.delta) || 0);
+                const vPrice = hasHalfFull ? Number(p.price) : dish.price + (Number(p?.delta) || 0);
+                const portionOut = hasHalfFull && p.inStock === false;
                 return (
                   <button
                     key={p.id}
@@ -117,7 +142,11 @@ export function DishCard({
                       e.stopPropagation();
                       onSelectDish(dish, p);
                     }}
-                    className="px-2 py-0.5 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] hover:border-[var(--taj-pine)] text-[9.5px] font-bold text-[var(--taj-ink)] tabular-nums cursor-pointer transition"
+                    className={`px-2 py-0.5 rounded-full border text-[9.5px] font-bold tabular-nums cursor-pointer transition ${
+                      portionOut
+                        ? 'bg-[var(--taj-surface-soft)] border-[var(--taj-border)] text-[var(--taj-ink-muted)] line-through opacity-75'
+                        : 'bg-[var(--taj-bg)] border-[var(--taj-border)] hover:border-[var(--taj-pine)] text-[var(--taj-ink)]'
+                    }`}
                   >
                     {p.label} ₹{vPrice.toFixed(0)}
                   </button>
@@ -134,11 +163,11 @@ export function DishCard({
             <span className="text-[14px] md:text-[15px] font-black text-[var(--taj-ink)] tabular-nums">
               {hasVariants && maxVariantPrice > minVariantPrice
                 ? `₹${minVariantPrice.toFixed(0)}–₹${maxVariantPrice.toFixed(0)}`
-                : `₹${dish.price.toFixed(0)}`}
+                : `₹${(hasHalfFull ? resolveDishDefaultPrice(dish) : dish.price).toFixed(0)}`}
             </span>
-            {dish.originalPrice > dish.price && (
+            {displayStrikePrice && (
               <span className="text-[10.5px] text-[var(--taj-ink-muted)] line-through tabular-nums">
-                ₹{dish.originalPrice.toFixed(0)}
+                ₹{Number(displayStrikePrice).toFixed(0)}
               </span>
             )}
           </div>
@@ -183,7 +212,10 @@ export function DishCard({
             onClick={(e) => {
               e.stopPropagation();
               if (hasVariants) {
-                onSelectDish(dish, portionsList[0]);
+                const defaultTarget = hasHalfFull
+                  ? (portionsList.find((p) => p.key === preferredHalfFull?.key && p.inStock !== false) || portionsList.find((p) => p.inStock !== false) || portionsList[0])
+                  : portionsList[0];
+                onSelectDish(dish, defaultTarget);
               } else {
                 onQuickAdd(dish);
               }

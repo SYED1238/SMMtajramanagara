@@ -441,7 +441,14 @@ function isPortalLocalDevHost() {
 function isPortalUnsafeToAutoReload() {
   if (typeof document === 'undefined' || typeof window === 'undefined') return true;
   if (document.body?.classList?.contains('is-grid-reordering')) return true;
+  if (document.body?.classList?.contains('kitchen-alarm-ringing')) return true;
   if ((window.location?.search || '').includes('payment_return=1')) return true;
+  const isAlarmBannerShown = (id) => {
+    const disp = document.getElementById(id)?.style?.display;
+    return Boolean(disp && disp !== 'none');
+  };
+  if (isAlarmBannerShown('kitchen-alarm-banner') || isAlarmBannerShown('corner-alarm-banner')) return true;
+  if (typeof window.speechSynthesis !== 'undefined' && window.speechSynthesis?.speaking === true) return true;
   if (document.querySelector('.admin-modal-backdrop.open, .modal-backdrop.open, .drawer.open, #cart-drawer.open, .checkout-overlay.open, [aria-busy="true"]')) {
     return true;
   }
@@ -449,6 +456,8 @@ function isPortalUnsafeToAutoReload() {
   if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return true;
   return false;
 }
+
+export { isPortalUnsafeToAutoReload };
 
 async function executePortalUpdateReload(newBuildId) {
   if (portalUpdateReloading || typeof window === 'undefined') return;
@@ -1247,6 +1256,7 @@ export const DEFAULT_KITCHEN_ALARM_URL = '/api/r2-audio';
 
 let activeKitchenAudio = null;
 let currentSoundMode = null;
+let wasKitchenAlarmStoppedExplicitly = false;
 
 export function getKitchenAlarmSoundMode() {
   if (currentSoundMode !== null) return currentSoundMode;
@@ -1298,6 +1308,14 @@ export function getKitchenAlarmAudio() {
       if (activeKitchenAudio && activeKitchenAudio.src && !activeKitchenAudio.src.includes(DEFAULT_KITCHEN_ALARM_URL)) {
         activeKitchenAudio.src = DEFAULT_KITCHEN_ALARM_URL;
         activeKitchenAudio.load();
+        if (!wasKitchenAlarmStoppedExplicitly) {
+          try {
+            const fallbackPlay = activeKitchenAudio.play();
+            if (fallbackPlay && typeof fallbackPlay.catch === 'function') {
+              fallbackPlay.catch(() => {});
+            }
+          } catch {}
+        }
       }
     };
   }
@@ -1305,6 +1323,7 @@ export function getKitchenAlarmAudio() {
 }
 
 export async function startKitchenAlarmAudio({ onFallback = null } = {}) {
+  wasKitchenAlarmStoppedExplicitly = false;
   const mode = getKitchenAlarmSoundMode();
   if (mode === KITCHEN_ALARM_MODES.CLASSIC_CHIME) {
     if (typeof onFallback === 'function') onFallback();
@@ -1341,6 +1360,7 @@ export async function startKitchenAlarmAudio({ onFallback = null } = {}) {
 }
 
 export function stopKitchenAlarmAudio() {
+  wasKitchenAlarmStoppedExplicitly = true;
   try {
     if (activeKitchenAudio) {
       activeKitchenAudio.pause();
@@ -1388,12 +1408,19 @@ export function buildKitchenOrderSpeechText(order, { resolveComboParts = null } 
       const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
       const itemName = cleanSpeechText(it.name || '');
       if (!itemName) return;
+      const spiceMod = cleanSpeechText(it.spice || '');
+      const sauceMod = cleanSpeechText(it.sauce || '');
+      const modsText = [
+        spiceMod ? `spice ${spiceMod}` : '',
+        sauceMod ? `sauce ${sauceMod}` : ''
+      ].filter(Boolean).join(', ');
       const comboParts = (getCombo(it) || []).map(cleanSpeechText).filter(Boolean);
+      const itemPrefix = modsText ? `${qty} ${itemName}, ${modsText}` : `${qty} ${itemName}`;
       if (comboParts.length > 0) {
         const prefix = qty > 1 ? 'each combo includes' : 'combo items';
-        parts.push(`${qty} ${itemName}, ${prefix}: ${comboParts.join(', ')}`);
+        parts.push(`${itemPrefix}, ${prefix}: ${comboParts.join(', ')}`);
       } else {
-        parts.push(`${qty} ${itemName}`);
+        parts.push(itemPrefix);
       }
     });
   }
@@ -1479,6 +1506,13 @@ export function speakOrderSpeechText(text, { onStart = null, onEnd = null, onErr
     if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.speakText === 'function') {
       if (typeof onStart === 'function') onStart();
       window.AndroidNative.speakText(clean);
+      // Native WebView TTS has no JS completion callback; reset speech UI state cleanly after estimated readout
+      const wordCount = clean.split(/\s+/).filter(Boolean).length;
+      const estimatedMs = Math.max(2500, Math.min(18000, wordCount * 480 + 1200));
+      pendingSpeakTimer = setTimeout(() => {
+        pendingSpeakTimer = null;
+        if (typeof onEnd === 'function') onEnd();
+      }, estimatedMs);
       return true;
     }
   } catch {}
@@ -1535,5 +1569,213 @@ export function speakOrderSpeechText(text, { onStart = null, onEnd = null, onErr
   } catch (err) {
     if (typeof onError === 'function') onError(err);
     return false;
+  }
+}
+
+/**
+ * Converts a base64url VAPID public key into a Uint8Array for PushManager.subscribe.
+ */
+export function urlBase64ToUint8Array(base64String) {
+  const clean = String(base64String || '').trim();
+  const padding = '='.repeat((4 - (clean.length % 4)) % 4);
+  const base64 = (clean + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+/**
+ * Detects iPhone/iPad Safari browsers not currently running as a Home Screen PWA.
+ */
+export function isIphoneSafariNonStandalone(nav = typeof navigator !== 'undefined' ? navigator : null, win = typeof window !== 'undefined' ? window : null) {
+  if (!nav || !win) return false;
+  const ua = String(nav.userAgent || '');
+  const isIphone = /iPhone/i.test(ua);
+  if (!isIphone) return false;
+  const isStandalone =
+    nav.standalone === true ||
+    Boolean(win.matchMedia && win.matchMedia('(display-mode: standalone)').matches);
+  return !isStandalone;
+}
+
+let cachedVapidPublicKeyPromise = null;
+
+export async function fetchWebPushPublicKey(fetchFn = null) {
+  const doFetch = fetchFn || (typeof fetch === 'function' ? fetch : null);
+  if (!doFetch) return { enabled: false, publicKey: null };
+  try {
+    if (!cachedVapidPublicKeyPromise) {
+      cachedVapidPublicKeyPromise = doFetch('/api/push-subscribe', {
+        method: 'GET',
+        cache: 'no-store'
+      })
+        .then((res) => (res && res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && data.enabled && data.publicKey) {
+            return { enabled: true, publicKey: String(data.publicKey).trim() };
+          }
+          cachedVapidPublicKeyPromise = null;
+          return { enabled: false, publicKey: null };
+        })
+        .catch(() => {
+          cachedVapidPublicKeyPromise = null;
+          return { enabled: false, publicKey: null };
+        });
+    }
+    return await cachedVapidPublicKeyPromise;
+  } catch {
+    cachedVapidPublicKeyPromise = null;
+    return { enabled: false, publicKey: null };
+  }
+}
+
+function resolveLocalTrackingToken(orderId = '') {
+  const cleanId = String(orderId || '').replace(/^#+/, '').trim();
+  if (!cleanId || typeof localStorage === 'undefined') return '';
+  try {
+    const smmRaw = localStorage.getItem('smm-taj-tracked-orders-v1');
+    if (smmRaw) {
+      const list = JSON.parse(smmRaw);
+      if (Array.isArray(list)) {
+        const hit = list.find(
+          (x) => x && String(x.orderId || '').replace(/^#+/, '') === cleanId && x.trackingToken
+        );
+        if (hit?.trackingToken) return String(hit.trackingToken).trim();
+      }
+    }
+  } catch {}
+  try {
+    const raw = localStorage.getItem('quickbite_tracking_tokens');
+    if (!raw) return '';
+    const tokens = JSON.parse(raw);
+    if (!tokens || typeof tokens !== 'object') return '';
+    return String(tokens[cleanId] || tokens[`#${cleanId}`] || tokens[orderId] || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Registers or re-links the device's Web Push subscription for live lock-screen order tracking.
+ */
+export async function subscribeOrderWebPush({
+  orderId = '',
+  customerPhone = '',
+  trackingToken = '',
+  accessToken = '',
+  requestPermission = false
+} = {}) {
+  try {
+    if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+      return { ok: false, unsupported: true };
+    }
+
+    if (requestPermission && getSystemNotificationPermission() === 'default') {
+      const perm = await requestSystemNotificationPermission();
+      if (perm !== 'granted') {
+        return { ok: false, permission: perm };
+      }
+    }
+
+    if (getSystemNotificationPermission() !== 'granted') {
+      return { ok: false, permission: getSystemNotificationPermission() };
+    }
+
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      return { ok: false, unsupported: true };
+    }
+
+    const vapid = await fetchWebPushPublicKey();
+    if (!vapid.enabled || !vapid.publicKey) {
+      return { ok: false, disabled: true };
+    }
+
+    const reg = await navigator.serviceWorker.ready;
+    if (!reg || !reg.pushManager) {
+      return { ok: false, unsupported: true };
+    }
+
+    const appServerKey = urlBase64ToUint8Array(vapid.publicKey);
+    let subscription = await reg.pushManager.getSubscription();
+    if (!subscription) {
+      try {
+        subscription = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey
+        });
+      } catch (subErr) {
+        if (subErr && subErr.name === 'InvalidStateError') {
+          const stale = await reg.pushManager.getSubscription();
+          if (stale) await stale.unsubscribe().catch(() => {});
+          subscription = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appServerKey
+          });
+        } else {
+          throw subErr;
+        }
+      }
+    }
+
+    if (!subscription) {
+      return { ok: false, error: 'Push subscription unavailable' };
+    }
+
+    const subJson = typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription;
+    const cleanOrderId = String(orderId || '').replace(/^#+/, '').trim();
+    const resolvedTrackingToken = String(trackingToken || '').trim() || resolveLocalTrackingToken(cleanOrderId);
+    const headers = { 'Content-Type': 'application/json' };
+    const cleanAccessToken = String(accessToken || '').trim();
+    if (cleanAccessToken) {
+      headers['Authorization'] = `Bearer ${cleanAccessToken}`;
+    }
+    const res = await fetch('/api/push-subscribe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        subscription: subJson,
+        orderId: cleanOrderId || undefined,
+        customerPhone: customerPhone ? String(customerPhone).trim() : undefined,
+        trackingToken: resolvedTrackingToken || undefined
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: Boolean(res.ok && data?.ok !== false),
+      subscribed: Boolean(res.ok),
+      orderId: cleanOrderId || null
+    };
+  } catch (err) {
+    console.warn('[WebPush] Subscribe skipped/failed:', err?.message || err);
+    return { ok: false, error: err?.message || 'Push subscription failed' };
+  }
+}
+
+/**
+ * Silently binds an already-granted browser/PWA push subscription to a newly placed orderId.
+ */
+export async function syncActivePushSubscriptionForOrder({
+  orderId = '',
+  customerPhone = '',
+  trackingToken = '',
+  accessToken = ''
+} = {}) {
+  try {
+    if (getSystemNotificationPermission() !== 'granted') {
+      return { ok: false, skipped: true };
+    }
+    return await subscribeOrderWebPush({
+      orderId,
+      customerPhone,
+      trackingToken,
+      accessToken,
+      requestPermission: false
+    });
+  } catch {
+    return { ok: false };
   }
 }

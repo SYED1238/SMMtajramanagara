@@ -640,7 +640,7 @@ test('DEEP AUDIT REGRESSION SUITE: CORNERS MULTI-COUNTER & DUAL-API FIXES', asyn
         assert.ok(src.includes('decodedPayload.cornerAccounting') && src.includes('settled_corners: {}'));
       }
       for (const src of [nodeAdminStore, cfAdminStore]) {
-        assert.ok(src.includes('resolveEffectiveDishInStock(d, null)'));
+        assert.ok(src.includes('resolveEffectiveDishInStock(d, rawSettings || null)'));
         assert.ok(src.includes('.replace(/[^a-zA-Z0-9_-]/g'));
       }
     });

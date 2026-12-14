@@ -61,16 +61,22 @@ export async function onRequest(context) {
     let targetCustomerName = customerName || 'Doorstep Customer';
     let targetOrderId = cleanId;
 
+    let existingAddrDetails = {};
+    let sbClient = null;
     const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
     const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
-    if (supabaseUrl && serviceKey) {
+    if ((isTestEnv && context?.sb) || (supabaseUrl && serviceKey)) {
       try {
-        const { createClient } = await import('@supabase/supabase-js');
-        const sb = createClient(supabaseUrl, serviceKey);
+        if (isTestEnv && context?.sb) {
+          sbClient = context.sb;
+        } else {
+          const { createClient } = await import('@supabase/supabase-js');
+          sbClient = createClient(supabaseUrl, serviceKey);
+        }
 
-        const { data: existingOrder, error: orderLookupErr } = await sb
+        const { data: existingOrder, error: orderLookupErr } = await sbClient
           .from('orders')
-          .select('id, total, customer_name, payment_status, cf_order_id, doorstep_upi, address_details')
+          .select('id, total, customer_name, payment_status, cf_order_id, doorstep_upi, address_details, status, is_paid_online, cf_payment_status, assigned_rider_pin')
           .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
           .maybeSingle();
 
@@ -84,9 +90,35 @@ export async function onRequest(context) {
         }
 
         if (existingOrder) {
+          if (auth.payload?.role === 'rider') {
+            const callerPin = String(auth.payload?.riderPin || '').trim();
+            const assignedPin = String(existingOrder.assigned_rider_pin || '').trim();
+            if (!callerPin || !assignedPin || callerPin !== assignedPin) {
+              return jsonResponse({
+                error: 'Forbidden',
+                message: 'Order is not assigned to this rider'
+              }, 403, Object.fromEntries(corsHeaders.entries()));
+            }
+          }
           targetOrderId = existingOrder.id;
-          if (existingOrder.payment_status === 'Paid') {
-            return jsonResponse({ error: 'Bad Request', message: 'Order is already marked as paid' }, 400, Object.fromEntries(corsHeaders.entries()));
+          const resolvedStatus = String(existingOrder.status || '').toLowerCase();
+          if (['delivered', 'undelivered', 'cancelled'].includes(resolvedStatus)) {
+            return jsonResponse({ error: 'Order Completed', message: `Order is already ${resolvedStatus}` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          const isAlreadyPaid = Boolean(
+            existingOrder.payment_status === 'Paid' ||
+            existingOrder.is_paid_online === true ||
+            String(existingOrder.cf_payment_status || '').toUpperCase() === 'SUCCESS'
+          );
+          if (isAlreadyPaid) {
+            return jsonResponse({
+              error: 'Already Paid',
+              alreadyPaid: true,
+              message: 'Customer already paid online! Collect ₹0.'
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (existingOrder.address_details && typeof existingOrder.address_details === 'object') {
+            existingAddrDetails = { ...existingOrder.address_details };
           }
           const rawNumericTotal = typeof existingOrder.address_details?.numericTotal === 'number'
             ? existingOrder.address_details.numericTotal
@@ -122,16 +154,18 @@ export async function onRequest(context) {
       }, qrResult.unconfigured ? 503 : 500, Object.fromEntries(corsHeaders.entries()));
     }
 
-    // Persist cf_order_id on orders table so webhook & polling match (do not set doorstep_upi prematurely)
-    if (supabaseUrl && serviceKey && qrResult.cfOrderId) {
+    // Persist cf_order_id on orders table so webhook & polling match (preserve any midpayCfOrderId)
+    if (sbClient && qrResult.cfOrderId) {
       try {
-        const { createClient } = await import('@supabase/supabase-js');
-        const sb = createClient(supabaseUrl, serviceKey);
-        await sb
+        await sbClient
           .from('orders')
           .update({
             cf_order_id: qrResult.cfOrderId,
-            payment_gateway: 'cashfree'
+            payment_gateway: 'cashfree',
+            address_details: {
+              ...existingAddrDetails,
+              doorstepCfOrderId: qrResult.cfOrderId
+            }
           })
           .or(`id.eq.${cleanId},id.eq.#${cleanId}`);
       } catch (persistErr) {

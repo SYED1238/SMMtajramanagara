@@ -1,10 +1,13 @@
 import React from 'react';
-import { Home, UtensilsCrossed, LayoutGrid, Bike, ShoppingBag, User, ArrowRight } from 'lucide-react';
+import { Home, Store, UtensilsCrossed, LayoutGrid, Bike, ShoppingBag, User, ArrowRight } from 'lucide-react';
 
 export function BottomNav({
   activeTab,
   onChangeTab,
   onOpenCategories,
+  onOpenCorners,
+  hasCorners = false,
+  cornersOpen = false,
   onOpenTrack,
   cartCount,
   cartTotal,
@@ -13,8 +16,12 @@ export function BottomNav({
   activeAvatar,
   isLoggedIn,
 }) {
+  const showCornersPill = hasCorners && typeof onOpenCorners === 'function';
   const capsuleItems = [
     { id: 'home', label: 'Home', Icon: Home, action: () => onChangeTab('home') },
+    ...(showCornersPill
+      ? [{ id: 'corners', label: 'Corners', Icon: Store, action: onOpenCorners }]
+      : []),
     { id: 'menu', label: 'Menu', Icon: UtensilsCrossed, action: () => onChangeTab('menu') },
     { id: 'category', label: 'Category', Icon: LayoutGrid, action: onOpenCategories },
     { id: 'track', label: 'Track', Icon: Bike, action: onOpenTrack, isTrack: true },
@@ -89,9 +96,9 @@ export function BottomNav({
         aria-label="Bottom Navigation"
         className="px-3 pb-3 pt-1 flex items-center justify-center gap-2.5"
       >
-        <div className="flex-1 max-w-[324px] h-[54px] rounded-[32px] taj-nav-capsule px-1.5 flex items-center justify-around">
+        <div className={`flex-1 ${showCornersPill ? 'max-w-[356px]' : 'max-w-[324px]'} h-[54px] rounded-[32px] taj-nav-capsule px-1.5 flex items-center justify-around`}>
           {capsuleItems.map(({ id, label, Icon, action, isCart, isTrack }) => {
-            const isActive = activeTab === id;
+            const isActive = cornersOpen ? id === 'corners' : activeTab === id;
 
             return (
               <button

@@ -6,7 +6,8 @@ import {
   clearStaffSession,
   ensureAdminToken,
   escapeHtml,
-  sanitizeUrl
+  sanitizeUrl,
+  markPortalAppBooted
 } from './securityUtils.js';
 import {
   startKitchenAlarmAudio,
@@ -49,8 +50,127 @@ let pollTimer = null;
 let lastPollSignature = '';
 let isPortalBooted = false;
 let isTogglingOpen = false;
+let isCornerAlarmRinging = false;
+let cornerFallbackAlarmInterval = null;
+let pendingCornerAudioUnlock = false;
 const acknowledgedOrderIds = new Set();
 const knownOrderIds = new Set();
+const selectedPrepMinsByOrder = new Map();
+const openRejectBoxOrderIds = new Set();
+
+function normOrderKey(orderId) {
+  return String(orderId || '').trim().replace(/^#+/, '');
+}
+
+function isOrderAcked(orderId) {
+  const key = normOrderKey(orderId);
+  if (!key) return false;
+  if (acknowledgedOrderIds.has(key) || acknowledgedOrderIds.has(orderId) || acknowledgedOrderIds.has(`#${key}`)) {
+    return true;
+  }
+  try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isOrderAlarmAcknowledged === 'function') {
+      if (window.AndroidNative.isOrderAlarmAcknowledged(key) || window.AndroidNative.isOrderAlarmAcknowledged(`#${key}`)) {
+        acknowledgedOrderIds.add(key);
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
+function acknowledgeOrderAlarmLocallyAndNative(orderIds = [], { stopNative = true } = {}) {
+  const list = Array.isArray(orderIds) ? orderIds : [orderIds];
+  for (const id of list) {
+    const key = normOrderKey(id);
+    if (!key) continue;
+    acknowledgedOrderIds.add(key);
+    acknowledgedOrderIds.add(`#${key}`);
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.acknowledgeOrderAlarm === 'function') {
+        window.AndroidNative.acknowledgeOrderAlarm(key);
+      }
+    } catch {}
+  }
+  if (stopNative) {
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+        window.AndroidNative.stopAlarm();
+      }
+    } catch {}
+  }
+}
+
+function stopFallbackAlarmInterval() {
+  if (cornerFallbackAlarmInterval) {
+    clearInterval(cornerFallbackAlarmInterval);
+    cornerFallbackAlarmInterval = null;
+  }
+}
+
+function stopAllCornerAlarms({ stopNative = false } = {}) {
+  isCornerAlarmRinging = false;
+  pendingCornerAudioUnlock = false;
+  stopFallbackAlarmInterval();
+  stopKitchenAlarmAudio();
+  if (stopNative) {
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.stopAlarm === 'function') {
+        window.AndroidNative.stopAlarm();
+      }
+    } catch {}
+  }
+}
+
+function startFallbackLoopIfStillRinging() {
+  if (cornerFallbackAlarmInterval || !soundEnabled || !isCornerAlarmRinging) return;
+  try {
+    playNotificationSound('new_order');
+  } catch {}
+  cornerFallbackAlarmInterval = setInterval(() => {
+    if (!soundEnabled || !isCornerAlarmRinging) {
+      stopFallbackAlarmInterval();
+      return;
+    }
+    try {
+      playNotificationSound('new_order');
+    } catch {}
+  }, 3400);
+}
+
+function registerNativeAlarmCallbacks() {
+  if (typeof window === 'undefined') return;
+  window.__syncNativeAcknowledgedAlarms = (ackList) => {
+    try {
+      const list = Array.isArray(ackList) ? ackList : [];
+      list.forEach(id => {
+        const key = normOrderKey(id);
+        if (key) {
+          acknowledgedOrderIds.add(key);
+          acknowledgedOrderIds.add(`#${key}`);
+        }
+      });
+      if (isPortalBooted) renderCornerOrders();
+    } catch {}
+  };
+  window.__stopKitchenAlarmFromNative = (ackList) => {
+    try {
+      const list = Array.isArray(ackList) ? ackList : [];
+      list.forEach(id => {
+        const key = normOrderKey(id);
+        if (key) {
+          acknowledgedOrderIds.add(key);
+          acknowledgedOrderIds.add(`#${key}`);
+        }
+      });
+      stopAllCornerAlarms({ stopNative: false });
+      const banner = document.getElementById('corner-alarm-banner');
+      if (banner) banner.style.display = 'none';
+      if (isPortalBooted) renderCornerOrders();
+    } catch {}
+  };
+}
+registerNativeAlarmCallbacks();
 
 function showToast(message, durationMs = 3200) {
   const container = document.getElementById('corner-toast-container');
@@ -128,6 +248,12 @@ function persistCornerIdentity(cornerId, cornerObj = null) {
 
 async function syncAndroidToken() {
   try {
+    if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.setRestaurantBaseUrl === 'function') {
+      const origin = window.location?.origin;
+      if (origin && origin.startsWith('https://')) {
+        window.AndroidNative.setRestaurantBaseUrl(origin);
+      }
+    }
     const token = (await ensureAdminToken('corner')) || readStoredCornerToken();
     if (token && window.AndroidNative && typeof window.AndroidNative.setStaffAuthToken === 'function') {
       window.AndroidNative.setStaffAuthToken(token);
@@ -287,32 +413,68 @@ function getCornerOrderFinancials(order) {
 function isOrderTerminalForCorner(order) {
   if (!order) return true;
   if (['delivered', 'cancelled', 'picked_up', 'rejected', 'undelivered'].includes(order.status)) return true;
+  const cStatus = getOrderCornerStatus(order);
+  if (cStatus === 'rejected') return true;
   return false;
 }
 
-function checkCornerAlarm(orders) {
-  const pendingOrders = orders.filter(o => {
-    if (isOrderTerminalForCorner(o)) return false;
-    const cStatus = getOrderCornerStatus(o);
-    return cStatus === 'pending' && !acknowledgedOrderIds.has(o.id);
+function triggerCornerAlarmPlayback() {
+  if (!soundEnabled || !isCornerAlarmRinging) return;
+  startKitchenAlarmAudio({
+    onFallback: () => startFallbackLoopIfStillRinging()
+  }).then((res) => {
+    if (res && res.needsGestureUnlock) {
+      pendingCornerAudioUnlock = true;
+    } else if (res && res.started) {
+      pendingCornerAudioUnlock = false;
+    }
+  }).catch(() => {
+    pendingCornerAudioUnlock = true;
+    startFallbackLoopIfStillRinging();
   });
+}
+
+function checkCornerAlarm(orders) {
+  const activeOrders = [];
+  const clearedOrders = [];
+  for (const o of (orders || [])) {
+    if (!o) continue;
+    const cStatus = getOrderCornerStatus(o);
+    if (isOrderTerminalForCorner(o) || cStatus !== 'pending') {
+      clearedOrders.push(o);
+      continue;
+    }
+    if (!isOrderAcked(o.id)) {
+      activeOrders.push(o);
+    }
+  }
+
+  // Acknowledge any orders that transitioned out of pending (e.g. accepted elsewhere or cancelled by Kitchen)
+  const newlyClearedIds = clearedOrders
+    .map(o => o.id)
+    .filter(id => knownOrderIds.has(normOrderKey(id)) && !isOrderAcked(id));
+  if (newlyClearedIds.length > 0) {
+    acknowledgeOrderAlarmLocallyAndNative(newlyClearedIds, { stopNative: activeOrders.length === 0 });
+  }
 
   const banner = document.getElementById('corner-alarm-banner');
   const summaryEl = document.getElementById('corner-alarm-summary');
 
-  if (pendingOrders.length > 0) {
+  if (activeOrders.length > 0) {
     if (banner) banner.style.display = 'flex';
     if (summaryEl) {
-      summaryEl.textContent = `${pendingOrders.length} new order${pendingOrders.length > 1 ? 's' : ''} waiting for your acceptance!`;
+      summaryEl.textContent = `${activeOrders.length} new order${activeOrders.length > 1 ? 's' : ''} waiting for your acceptance!`;
     }
-    if (soundEnabled) {
-      startKitchenAlarmAudio({
-        onFallback: () => playNotificationSound('new_order', true)
-      }).catch(() => playNotificationSound('new_order', true));
+    if (soundEnabled && !isCornerAlarmRinging) {
+      isCornerAlarmRinging = true;
+      triggerCornerAlarmPlayback();
+    } else if (!soundEnabled && isCornerAlarmRinging) {
+      stopAllCornerAlarms({ stopNative: false });
     }
-    pendingOrders.forEach(o => {
-      if (!knownOrderIds.has(o.id)) {
-        knownOrderIds.add(o.id);
+    activeOrders.forEach(o => {
+      const key = normOrderKey(o.id);
+      if (key && !knownOrderIds.has(key)) {
+        knownOrderIds.add(key);
         sendSystemNotification({
           title: 'New FoodBliz Corner Order',
           body: `Order ${o.id} received. Tap to accept & prepare.`,
@@ -323,7 +485,7 @@ function checkCornerAlarm(orders) {
     });
   } else {
     if (banner) banner.style.display = 'none';
-    stopKitchenAlarmAudio();
+    stopAllCornerAlarms({ stopNative: true });
   }
 }
 
@@ -407,22 +569,93 @@ function renderCornerOrders() {
       : '';
 
     const isBringToSavera = isOrderBringToSavera(order);
+    const orderKey = normOrderKey(order.id);
+    const mySlot = getOrderCornerEntry(order, currentCornerId);
+    const myPrepMins = selectedPrepMinsByOrder.get(orderKey) ?? (mySlot?.prepMins ?? '');
+    const isRejectOpen = openRejectBoxOrderIds.has(orderKey);
     let actionHtml = '';
     if (!isOrderTerminalForCorner(order)) {
+      const rejectBoxHtml = isRejectOpen ? `
+        <div class="corner-reject-box" data-reject-box="${escapeHtml(order.id)}">
+          <div style="font-size:0.78rem; font-weight:800; color:#991B1B;">Reject / Out of Stock — Reason for SMM Taj Kitchen</div>
+          <select class="corner-reject-select" data-reject-reason-for="${escapeHtml(order.id)}">
+            <option value="Item(s) Sold Out Today">Item(s) Sold Out Today</option>
+            <option value="Raw Ingredient Unavailable">Raw Ingredient Unavailable</option>
+            <option value="Shop Closing / Equipment Issue">Shop Closing / Equipment Issue</option>
+          </select>
+          <div class="corner-secondary-actions">
+            <button type="button" class="corner-secondary-btn is-reject corner-confirm-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              <i class="fa-solid fa-ban"></i> Confirm Reject
+            </button>
+            <button type="button" class="corner-secondary-btn corner-cancel-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              Keep Order
+            </button>
+          </div>
+        </div>` : '';
+
       if (cStatus === 'pending') {
         actionHtml = `
-          <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
-            <i class="fa-solid fa-fire-burner"></i> Accept &amp; Start Preparing
-          </button>`;
-      } else if (cStatus === 'accepted' || cStatus === 'cooking') {
+          <div class="corner-actions-stack">
+            <div class="corner-prep-row">
+              <span><i class="fa-regular fa-clock"></i> Prep Time</span>
+              <select class="corner-prep-select" data-prep-order-id="${escapeHtml(order.id)}">
+                <option value="" ${myPrepMins === '' ? 'selected' : ''}>Standard (${escapeHtml(currentCorner?.prepMaxMins || 15)}m)</option>
+                <option value="10" ${String(myPrepMins) === '10' ? 'selected' : ''}>10 mins</option>
+                <option value="15" ${String(myPrepMins) === '15' ? 'selected' : ''}>15 mins</option>
+                <option value="20" ${String(myPrepMins) === '20' ? 'selected' : ''}>20 mins</option>
+                <option value="30" ${String(myPrepMins) === '30' ? 'selected' : ''}>30 mins</option>
+              </select>
+            </div>
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
+              <i class="fa-solid fa-fire-burner"></i> Accept &amp; Start Preparing
+            </button>
+            <div class="corner-secondary-actions">
+              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="accepted">
+                <i class="fa-solid fa-check"></i> Accept Only
+              </button>
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+                <i class="fa-solid fa-circle-xmark"></i> Reject / OOS
+              </button>
+            </div>
+            ${rejectBoxHtml}
+          </div>`;
+      } else if (cStatus === 'accepted') {
+        const targetStatus = isBringToSavera ? 'handed_over' : 'ready';
+        const doneLabel = isBringToSavera
+          ? '<i class="fa-solid fa-people-carry-box"></i> Hand Over to SMM Taj Main'
+          : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
+        actionHtml = `
+          <div class="corner-actions-stack">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
+              <i class="fa-solid fa-fire-burner"></i> Start Preparing${myPrepMins ? ` (${escapeHtml(String(myPrepMins))}m)` : ''}
+            </button>
+            <div class="corner-secondary-actions">
+              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
+                ${doneLabel}
+              </button>
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+                <i class="fa-solid fa-circle-xmark"></i> Reject / OOS
+              </button>
+            </div>
+            ${rejectBoxHtml}
+          </div>`;
+      } else if (cStatus === 'cooking') {
         const targetStatus = isBringToSavera ? 'handed_over' : 'ready';
         const btnLabel = isBringToSavera
           ? '<i class="fa-solid fa-people-carry-box"></i> Hand Over to SMM Taj Main'
           : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
         actionHtml = `
-          <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
-            ${btnLabel}
-          </button>`;
+          <div class="corner-actions-stack">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
+              ${btnLabel}
+            </button>
+            ${!isRejectOpen ? `
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+                <i class="fa-solid fa-circle-xmark"></i> Report Out of Stock
+              </button>
+            ` : ''}
+            ${rejectBoxHtml}
+          </div>`;
       } else {
         actionHtml = `
           <div class="corner-done-pill">
@@ -430,13 +663,25 @@ function renderCornerOrders() {
           </div>`;
       }
     } else {
+      const rejectReason = mySlot?.rejectionReason || order.cancellationReason || order.cancellation_reason || '';
+      const isRejected = cStatus === 'rejected';
       actionHtml = `
-        <div class="corner-terminal-pill">
-          Order ${escapeHtml(String(order.status || 'completed').replace(/_/g, ' '))}
+        <div class="corner-terminal-pill ${isRejected ? 'is-rejected' : ''}">
+          ${isRejected ? 'Rejected (Out of Stock)' : `Order ${escapeHtml(String(order.status || 'completed').replace(/_/g, ' '))}`}
+          ${rejectReason ? `<div style="font-size:0.72rem; font-weight:600; margin-top:3px; opacity:0.85;">${escapeHtml(String(rejectReason))}</div>` : ''}
         </div>`;
     }
 
-    const note = order.notes || order.customerNotes || '';
+    const note = (
+      order.kitchenNotes ||
+      order.kitchen_notes ||
+      order.notes ||
+      order.customerNotes ||
+      order.customer_notes ||
+      order.addressDetails?.instructions ||
+      order.address_details?.instructions ||
+      ''
+    ).trim();
     const noteHtml = note
       ? `<div style="font-size: 0.78rem; background: #FFFBEB; border: 1px solid #FDE68A; padding: 7px 10px; border-radius: 10px; color: #92400E;">
            <strong>Note:</strong> ${escapeHtml(note)}
@@ -459,10 +704,38 @@ function renderCornerOrders() {
           ${items.map(it => {
             const qty = Math.max(1, Number(it.quantity) || 1);
             const lineRate = (Number(it.cornerPrice ?? it.price) || 0) * qty;
+            const spice = typeof it.spice === 'string' ? it.spice.trim() : '';
+            const sauce = typeof it.sauce === 'string' ? it.sauce.trim() : '';
+            const modsHtml = (spice || sauce) ? `
+              <div class="corner-item-mods">
+                ${spice ? `<span class="corner-item-mod-chip is-spice">🌶️ ${escapeHtml(spice)}</span>` : ''}
+                ${sauce ? `<span class="corner-item-mod-chip is-sauce">🥣 ${escapeHtml(sauce)}</span>` : ''}
+              </div>
+            ` : '';
+            const rawCombo = it.comboItems ?? it.combo_items;
+            let comboParts = [];
+            if (Array.isArray(rawCombo)) {
+              comboParts = rawCombo.map(v => String(v || '').trim()).filter(Boolean);
+            } else if (typeof rawCombo === 'string' && rawCombo.trim()) {
+              try {
+                const parsed = JSON.parse(rawCombo);
+                if (Array.isArray(parsed)) comboParts = parsed.map(v => String(v || '').trim()).filter(Boolean);
+              } catch {}
+            }
+            const comboHtml = comboParts.length > 0 ? `
+              <div class="corner-item-combo">
+                <span class="corner-item-combo-label">🍱 Combo (${comboParts.length})${qty > 1 ? ` ×${qty}` : ''}:</span>
+                ${comboParts.map(p => `<span class="corner-item-combo-chip">${escapeHtml(p)}</span>`).join('')}
+              </div>
+            ` : '';
             return `
-              <div class="corner-item-row">
-                <span>${qty} &times; ${escapeHtml(it.name || 'Item')}</span>
-                <span>${formatINR(lineRate)}</span>
+              <div class="corner-item-block">
+                <div class="corner-item-row">
+                  <span>${qty} &times; ${escapeHtml(it.name || 'Item')}</span>
+                  <span>${formatINR(lineRate)}</span>
+                </div>
+                ${modsHtml}
+                ${comboHtml}
               </div>`;
           }).join('')}
         </div>
@@ -495,24 +768,100 @@ function renderCornerOrders() {
       </article>`;
   }).join('');
 
+  grid.querySelectorAll('.corner-prep-select[data-prep-order-id]').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const key = normOrderKey(sel.getAttribute('data-prep-order-id'));
+      if (key) {
+        if (sel.value) selectedPrepMinsByOrder.set(key, Number(sel.value));
+        else selectedPrepMinsByOrder.delete(key);
+      }
+    });
+  });
+
+  grid.querySelectorAll('.corner-open-reject-btn[data-order-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = normOrderKey(btn.getAttribute('data-order-id'));
+      if (key) {
+        openRejectBoxOrderIds.add(key);
+        renderCornerOrders();
+      }
+    });
+  });
+
+  grid.querySelectorAll('.corner-cancel-reject-btn[data-order-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = normOrderKey(btn.getAttribute('data-order-id'));
+      if (key) {
+        openRejectBoxOrderIds.delete(key);
+        renderCornerOrders();
+      }
+    });
+  });
+
+  grid.querySelectorAll('.corner-confirm-reject-btn[data-order-id]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const orderId = btn.getAttribute('data-order-id');
+      const key = normOrderKey(orderId);
+      if (!orderId) return;
+      btn.disabled = true;
+      const reasonSel = grid.querySelector(`.corner-reject-select[data-reject-reason-for="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
+      const reason = reasonSel ? reasonSel.value : 'Item(s) out of stock at corner';
+      try {
+        await dataService.cornerOrderAction({
+          cornerId: currentCornerId,
+          orderId,
+          cornerStatus: 'rejected',
+          reason
+        });
+        openRejectBoxOrderIds.delete(key);
+        const hasOtherUnacked = getScopedOrders().some(
+          o => o && normOrderKey(o.id) !== key && !isOrderTerminalForCorner(o) && getOrderCornerStatus(o) === 'pending' && !isOrderAcked(o.id)
+        );
+        acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: !hasOtherUnacked });
+        if (!hasOtherUnacked) {
+          stopAllCornerAlarms({ stopNative: true });
+        }
+        showToast(`Order ${orderId} rejected & SMM Taj Kitchen alerted`);
+        await refreshPortalState(true);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err?.message || 'Could not reject order');
+        checkCornerAlarm(getScopedOrders());
+      }
+    });
+  });
+
   grid.querySelectorAll('.corner-action-btn[data-order-id]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-order-id');
       const nextStatus = btn.getAttribute('data-next-status');
       if (!orderId || !nextStatus) return;
       btn.disabled = true;
-      acknowledgedOrderIds.add(orderId);
+      const key = normOrderKey(orderId);
+      const prepSel = grid.querySelector(`.corner-prep-select[data-prep-order-id="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
+      const prepVal = prepSel?.value ? Number(prepSel.value) : (selectedPrepMinsByOrder.get(key) || null);
+      if (prepVal) selectedPrepMinsByOrder.set(key, prepVal);
       try {
         await dataService.cornerOrderAction({
           cornerId: currentCornerId,
           orderId,
-          cornerStatus: nextStatus
+          cornerStatus: nextStatus,
+          ...(prepVal ? { prepMins: prepVal } : {})
         });
+        openRejectBoxOrderIds.delete(key);
+        const hasOtherUnacked = getScopedOrders().some(
+          o => o && normOrderKey(o.id) !== key && !isOrderTerminalForCorner(o) && getOrderCornerStatus(o) === 'pending' && !isOrderAcked(o.id)
+        );
+        acknowledgeOrderAlarmLocallyAndNative([orderId], { stopNative: !hasOtherUnacked });
+        if (!hasOtherUnacked) {
+          stopAllCornerAlarms({ stopNative: true });
+        }
         showToast(`Order ${orderId} updated to ${nextStatus.replace(/_/g, ' ')}`);
         await refreshPortalState(true);
       } catch (err) {
         btn.disabled = false;
         showToast(err?.message || 'Could not update order status');
+        checkCornerAlarm(getScopedOrders());
       }
     });
   });
@@ -575,11 +924,20 @@ function renderCornerMenu() {
   });
 
   grid.innerHTML = filteredDishes.map(dish => {
-    const isAvailable = (dish.inStock ?? dish.in_stock ?? dish.available) !== false;
+    const portions = (dish.portionVariants && dish.portionVariants.enabled && Array.isArray(dish.portionVariants.portions) && dish.portionVariants.portions.length > 0)
+      ? dish.portionVariants.portions
+      : null;
+    const rawDishStock = (dish.inStock ?? dish.in_stock ?? dish.available) !== false;
+    const isAvailable = portions
+      ? (rawDishStock && portions.some(p => p && p.inStock !== false))
+      : rawDishStock;
     const stockMode = String(dish.stockOutMode || dish.stock_out_mode || (isAvailable ? 'in_stock' : 'manual'));
     const safeImg = sanitizeUrl(dish.image || '');
     const imgUrl = (safeImg && safeImg !== '#') ? safeImg : '/biryani-plate-1.png';
     const catName = catMap.get(dish.category) || 'Specials';
+    const rateLabelHtml = portions
+      ? `Corner Rate: ${portions.map(p => `${escapeHtml(p.label || (p.key === 'half' ? 'Half' : 'Full'))} ${formatINR(p.cornerPrice ?? p.price)}`).join(' &bull; ')}`
+      : `Corner Rate: ${formatINR(dish.price)}`;
 
     let stockBadge = `<span style="background: #ECFDF5; border: 1px solid #A7F3D0; color: #065F46; padding: 3px 8px; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;">In Stock</span>`;
     if (!isAvailable) {
@@ -587,6 +945,23 @@ function renderCornerMenu() {
         ? `<span style="background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; padding: 3px 8px; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;">Out Today (Auto-On 1 AM)</span>`
         : `<span style="background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; padding: 3px 8px; border-radius: 9999px; font-size: 0.7rem; font-weight: 800;">Out Until Pressed On</span>`;
     }
+
+    const portionTogglesHtml = portions ? `
+      <div class="corner-portion-toggles">
+        ${portions.map(p => {
+          const pOn = Boolean(rawDishStock && p.inStock !== false);
+          const pLabel = escapeHtml(p.label || (p.key === 'half' ? 'Half' : 'Full'));
+          return `
+            <button type="button" class="corner-portion-toggle-btn ${pOn ? 'is-on' : 'is-out'}"
+              data-dish-id="${escapeHtml(dish.id)}"
+              data-portion-key="${escapeHtml(p.key)}"
+              data-portion-on="${pOn ? '1' : '0'}"
+              title="Tap to mark ${pLabel} ${pOn ? 'Out of Stock' : 'In Stock'}">
+              <i class="fa-solid ${pOn ? 'fa-circle-check' : 'fa-circle-xmark'}"></i>
+              <span>${pLabel}: ${pOn ? 'In Stock' : 'Out'}</span>
+            </button>`;
+        }).join('')}
+      </div>` : '';
 
     return `
       <article class="corner-dish-card ${isAvailable ? '' : 'is-out'}" data-dish-id="${escapeHtml(dish.id)}">
@@ -596,12 +971,12 @@ function renderCornerMenu() {
             <div style="font-weight: 800; font-size: 0.94rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(dish.name || '')}</div>
             <div style="font-size: 0.74rem; color: var(--fb-ink-muted); font-weight: 600;">${escapeHtml(catName)}</div>
             <div style="display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap;">
-              <span style="font-weight: 800; color: var(--fb-charcoal); font-size: 0.86rem;">Corner Rate: ${formatINR(dish.price)}</span>
+              <span style="font-weight: 800; color: var(--fb-charcoal); font-size: 0.86rem;">${rateLabelHtml}</span>
               ${stockBadge}
             </div>
           </div>
         </div>
-
+        ${portionTogglesHtml}
         <div class="corner-stock-actions">
           ${!isAvailable ? `
             <button type="button" class="corner-stock-btn btn-stock-on" data-dish-id="${escapeHtml(dish.id)}" data-stock-mode="on">
@@ -617,6 +992,25 @@ function renderCornerMenu() {
         </div>
       </article>`;
   }).join('');
+
+  grid.querySelectorAll('.corner-portion-toggle-btn[data-dish-id][data-portion-key]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const dishId = btn.getAttribute('data-dish-id');
+      const portionKey = btn.getAttribute('data-portion-key');
+      const isOnNow = btn.getAttribute('data-portion-on') === '1';
+      if (!dishId || !portionKey) return;
+      btn.disabled = true;
+      const nextMode = isOnNow ? 'today' : 'on';
+      try {
+        await dataService.toggleCornerDishStock(currentCornerId, dishId, nextMode, portionKey);
+        showToast(`${portionKey === 'half' ? 'Half' : 'Full'} marked ${isOnNow ? 'Out of Stock' : 'In Stock'}!`);
+        await refreshPortalState(false);
+      } catch (err) {
+        btn.disabled = false;
+        showToast(err?.message || 'Failed to update portion stock');
+      }
+    });
+  });
 
   grid.querySelectorAll('.corner-stock-btn[data-dish-id]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -1139,12 +1533,25 @@ async function runLightweightCornerPoll() {
   if (!cid) return;
 
   try {
-    const token = await ensureAdminToken('corner');
+    let token = await ensureAdminToken('corner');
     if (!token) return;
-    const res = await fetch(`/api/order-action?action=corner_poll&corner_id=${encodeURIComponent(cid)}`, {
+    let res = await fetch(`/api/order-action?action=corner_poll&corner_id=${encodeURIComponent(cid)}`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: 'no-store'
     });
+    if (res.status === 401) {
+      token = await ensureAdminToken('corner', true);
+      if (token) {
+        res = await fetch(`/api/order-action?action=corner_poll&corner_id=${encodeURIComponent(cid)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store'
+        });
+      }
+    }
+    if (res.status === 401) {
+      resetCornerPortalState();
+      return;
+    }
     if (res.status === 403) {
       let errData = {};
       try { errData = await res.json(); } catch {}
@@ -1159,6 +1566,7 @@ async function runLightweightCornerPoll() {
       return;
     }
     if (!res.ok) return;
+    const stateVer = (typeof res.headers?.get === 'function' ? res.headers.get('X-Corner-State-Version') : '') || '';
     const data = await res.json();
     if (!Array.isArray(data) && (data?.lockedByKitchen === true || data?.isEnabledByKitchen === false)) {
       if (currentCorner) {
@@ -1172,8 +1580,12 @@ async function runLightweightCornerPoll() {
 
     const pollOrders = Array.isArray(data) ? data : (Array.isArray(data?.orders) ? data.orders : []);
     const sig = Array.isArray(data)
-      ? JSON.stringify(pollOrders.map(o => `${o.id}:${o.my_corner_status || o.status || ''}`))
+      ? JSON.stringify({
+          v: stateVer,
+          o: pollOrders.map(o => `${o.id}:${o.my_corner_status || o.status || ''}`)
+        })
       : JSON.stringify({
+          v: stateVer,
           count: data?.count ?? pollOrders.length,
           latest: data?.latestUpdatedAt ?? data?.latestCreatedAt ?? '',
           open: data?.isOpen,
@@ -1264,12 +1676,11 @@ function wirePortalControls() {
 
   document.getElementById('btn-corner-stop-alarm')?.addEventListener('click', () => {
     const orders = getScopedOrders();
-    orders.forEach(o => {
-      if (getOrderCornerStatus(o) === 'pending') {
-        acknowledgedOrderIds.add(o.id);
-      }
-    });
-    stopKitchenAlarmAudio();
+    const pendingIds = orders
+      .filter(o => !isOrderTerminalForCorner(o) && getOrderCornerStatus(o) === 'pending')
+      .map(o => o.id);
+    acknowledgeOrderAlarmLocallyAndNative(pendingIds, { stopNative: true });
+    stopAllCornerAlarms({ stopNative: true });
     const banner = document.getElementById('corner-alarm-banner');
     if (banner) banner.style.display = 'none';
     showToast('Alarm silenced. Please accept or start preparing orders.');
@@ -1318,7 +1729,11 @@ function wirePortalControls() {
         ? '<i class="fa-solid fa-volume-high"></i>'
         : '<i class="fa-solid fa-volume-xmark" style="color: #DC2626;"></i>';
     }
-    if (!soundEnabled) stopKitchenAlarmAudio();
+    if (!soundEnabled) {
+      stopAllCornerAlarms({ stopNative: true });
+    } else {
+      checkCornerAlarm(getScopedOrders());
+    }
     showToast(soundEnabled ? 'Order siren sound ON' : 'Order siren sound MUTED');
   });
 
@@ -1330,24 +1745,78 @@ function wirePortalControls() {
     refreshPortalState(true).then(() => showToast('Synced latest payouts & rules'));
   });
 
-  document.getElementById('btn-corner-logout')?.addEventListener('click', () => {
-    if (pollTimer) clearInterval(pollTimer);
-    stopKitchenAlarmAudio();
-    releaseWakeLock();
-    clearStaffSession('corner');
-    try {
-      sessionStorage.removeItem(CORNER_ID_KEY);
-      localStorage.removeItem(CORNER_ID_KEY);
-    } catch {}
-    currentCornerId = '';
-    currentCorner = null;
-    currentCornerLedger = null;
-    isPortalBooted = false;
-    const overlay = document.getElementById('corner-lock-overlay');
-    if (overlay) {
-      overlay.classList.remove('unlocked');
-      overlay.style.display = 'flex';
+function resetCornerPortalState() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  stopAllCornerAlarms({ stopNative: true });
+  releaseWakeLock();
+  clearStaffSession('corner');
+  try {
+    sessionStorage.removeItem(CORNER_ID_KEY);
+    localStorage.removeItem(CORNER_ID_KEY);
+    sessionStorage.removeItem('quickbite_corner_profile');
+    localStorage.removeItem('quickbite_corner_profile');
+    sessionStorage.removeItem('quickbite_corner_id');
+    localStorage.removeItem('quickbite_corner_id');
+  } catch {}
+  try {
+    if (typeof window !== 'undefined' && window.AndroidNative) {
+      if (typeof window.AndroidNative.setCornerId === 'function') window.AndroidNative.setCornerId('');
+      if (typeof window.AndroidNative.setStaffAuthToken === 'function') window.AndroidNative.setStaffAuthToken('');
     }
+  } catch {}
+
+  currentCornerId = '';
+  currentCorner = null;
+  cornerDishes = [];
+  cornerCategories = [];
+  currentStoreRules = sanitizeStoreRulesForCorner({});
+  currentCornerLedger = null;
+  lastPollSignature = '';
+  menuSearchQuery = '';
+  currentOrderFilter = 'active';
+  currentMenuStockFilter = 'all';
+  currentLedgerTab = 'orders';
+  isPortalBooted = false;
+  acknowledgedOrderIds.clear();
+  knownOrderIds.clear();
+  selectedPrepMinsByOrder.clear();
+  openRejectBoxOrderIds.clear();
+
+  const searchInput = document.getElementById('corner-menu-search');
+  if (searchInput) searchInput.value = '';
+  const clearIds = [
+    'corner-orders-grid',
+    'corner-menu-grid',
+    'corner-rules-grid',
+    'corner-ledger-orders-panel',
+    'corner-ledger-payouts-panel'
+  ];
+  clearIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.innerHTML = '';
+  });
+  const portalNameEl = document.getElementById('corner-portal-name');
+  if (portalNameEl) portalNameEl.textContent = 'Corner Partner';
+  const emojiEl = document.getElementById('corner-brand-emoji');
+  if (emojiEl) emojiEl.textContent = '🧁';
+  ['corner-locked-banner', 'corner-alarm-banner', 'corner-active-count', 'corner-oos-count'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = 'none';
+  });
+  switchTab('orders', false);
+
+  const overlay = document.getElementById('corner-lock-overlay');
+  if (overlay) {
+    overlay.classList.remove('unlocked');
+    overlay.style.display = 'flex';
+  }
+}
+
+  document.getElementById('btn-corner-logout')?.addEventListener('click', () => {
+    resetCornerPortalState();
   });
 
   backNav.registerFallbackChecker({
@@ -1356,10 +1825,25 @@ function wirePortalControls() {
   });
 
   if (typeof document !== 'undefined') {
+    const handleGestureAudioRecovery = () => {
+      if (!isStaffSessionActive('corner') || !isPortalBooted) return;
+      unlockAudioContext();
+      if (pendingCornerAudioUnlock && soundEnabled && isCornerAlarmRinging) {
+        pendingCornerAudioUnlock = false;
+        triggerCornerAlarmPlayback();
+      }
+    };
+    document.addEventListener('pointerdown', handleGestureAudioRecovery, { passive: true });
+    document.addEventListener('touchstart', handleGestureAudioRecovery, { passive: true });
+    document.addEventListener('keydown', handleGestureAudioRecovery, { passive: true });
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && isStaffSessionActive('corner')) {
         requestWakeLock();
+        unlockAudioContext();
         runLightweightCornerPoll();
+        if (pendingCornerAudioUnlock && soundEnabled && isCornerAlarmRinging) {
+          triggerCornerAlarmPlayback();
+        }
       }
     });
   }
@@ -1368,6 +1852,7 @@ function wirePortalControls() {
 async function bootCornerPortal() {
   if (isPortalBooted) return;
   isPortalBooted = true;
+  unlockAudioContext();
   syncAndroidToken();
   requestWakeLock();
   await dataService.init();
@@ -1417,6 +1902,7 @@ async function init() {
       await bootCornerPortal();
     }
   });
+  markPortalAppBooted();
 
   if (isStaffSessionActive('corner')) {
     const validToken = await ensureAdminToken('corner');

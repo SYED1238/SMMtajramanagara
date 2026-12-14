@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Heart,
@@ -12,6 +12,12 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { DishImage } from './DishImage';
+import {
+  normalizePortionVariants,
+  resolveDishDetailPresentation,
+  resolveDishPortion,
+} from '../services/dataService';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 export function DishDetailModal({
   dish,
@@ -23,29 +29,80 @@ export function DishDetailModal({
   onAddToCart,
 }) {
   const unavailable = dish.inStockNow === false;
+  const scrollBodyRef = useRef(null);
   const instructionsList = Array.isArray(dish.instructions) ? dish.instructions : [];
-  const ingredientsList = Array.isArray(dish.ingredients) ? dish.ingredients : [];
-  const portionsList = Array.isArray(dish.portions) ? dish.portions : [];
-  const spiceList = Array.isArray(dish.spiceLevels) ? dish.spiceLevels : [];
+  const rawObjectIngredients = useMemo(
+    () => (Array.isArray(dish.ingredients) ? dish.ingredients.filter((ing) => ing && typeof ing === 'object') : []),
+    [dish.ingredients]
+  );
+
+  const presentation = useMemo(() => resolveDishDetailPresentation(dish), [dish]);
+
+  const customSpiceOpts = dish.detailOptions?.spiceOptions ?? dish.detail_options?.spiceOptions;
+  const dbSpiceLevels = Array.isArray(dish.spiceLevels) ? dish.spiceLevels : [];
+  const effectiveSpiceList = presentation.showSpice
+    ? (Array.isArray(customSpiceOpts) && customSpiceOpts.length > 0
+        ? customSpiceOpts
+        : (dbSpiceLevels.length > 0 ? dbSpiceLevels : presentation.spices))
+    : [];
+
+  const effectiveSauceList = presentation.showSauce ? presentation.sauces : [];
+
+  const pv = normalizePortionVariants(dish.portionVariants ?? dish.portion_variants);
+  const hasHalfFull = Boolean(pv && pv.enabled && Array.isArray(pv.portions) && pv.portions.length === 2);
+  const portionsList = hasHalfFull
+    ? pv.portions.map((p) => ({
+        ...p,
+        id: p.key,
+        isUnifiedPortion: true,
+      }))
+    : (Array.isArray(dish.portions) ? dish.portions : []);
 
   const [activeSegment, setActiveSegment] = useState('ingredients');
   const [expandedDesc, setExpandedDesc] = useState(false);
-  const [selectedPortion, setSelectedPortion] = useState(
-    () => (initialPortion && portionsList.find((p) => p.id === initialPortion.id)) || portionsList[0] || null
-  );
-  const [selectedSpice, setSelectedSpice] = useState(() => {
-    const matched = spiceList.find((s) => s === defaultSpice);
-    return matched || spiceList[0] || '';
+  const [selectedPortion, setSelectedPortion] = useState(() => {
+    const reqKey = initialPortion?.key || initialPortion?.id;
+    const explicit = reqKey
+      ? portionsList.find((p) => (p.id === reqKey || p.key === reqKey) && (!p.isUnifiedPortion || p.inStock !== false))
+      : null;
+    if (explicit) return explicit;
+    if (hasHalfFull) {
+      const preferred = resolveDishPortion(dish, '', '', { preferInStock: true })?.portion;
+      if (preferred) {
+        return portionsList.find((p) => p.key === preferred.key) || portionsList[0];
+      }
+    }
+    return portionsList[0] || null;
   });
+
+  const [selectedSpice, setSelectedSpice] = useState(() => {
+    if (!presentation.showSpice || effectiveSpiceList.length === 0) return '';
+    const matched = effectiveSpiceList.find((s) => s === defaultSpice);
+    return matched || effectiveSpiceList[0] || '';
+  });
+
+  const [selectedSauce, setSelectedSauce] = useState(() => {
+    if (!presentation.showSauce || effectiveSauceList.length === 0) return '';
+    return effectiveSauceList[0] || '';
+  });
+
   const [quantity, setQuantity] = useState(1);
 
   const [ingredientQtys, setIngredientQtys] = useState(() => {
     const map = {};
-    ingredientsList.forEach((ing) => {
+    rawObjectIngredients.forEach((ing) => {
       map[ing.id] = ing.defaultQty ?? 1;
     });
     return map;
   });
+
+  useModalScrollLock(Boolean(dish));
+
+  useEffect(() => {
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
+  }, [dish?.id]);
 
   const adjustIngredient = (ing, delta) => {
     const maxQ = Number.isFinite(Number(ing.maxQty)) ? Number(ing.maxQty) : 5;
@@ -58,7 +115,7 @@ export function DishDetailModal({
   const handleAddAllExtras = () => {
     setIngredientQtys((prev) => {
       const updated = { ...prev };
-      ingredientsList.forEach((ing) => {
+      rawObjectIngredients.forEach((ing) => {
         updated[ing.id] = Math.max(1, (ing.defaultQty ?? 1) + (ing.extraPrice > 0 ? 1 : 0));
       });
       return updated;
@@ -66,47 +123,67 @@ export function DishDetailModal({
   };
 
   const extraIngredientsCost = useMemo(() => {
-    return ingredientsList.reduce((sum, ing) => {
+    if (!presentation.showIngredients || rawObjectIngredients.length === 0) return 0;
+    return rawObjectIngredients.reduce((sum, ing) => {
       const current = ingredientQtys[ing.id] ?? ing.defaultQty ?? 1;
       const base = ing.defaultQty ?? 1;
       const addedCount = Math.max(0, current - base);
       return sum + addedCount * (ing.extraPrice || 0);
     }, 0);
-  }, [ingredientsList, ingredientQtys]);
+  }, [presentation.showIngredients, rawObjectIngredients, ingredientQtys]);
 
   const unitPrice = useMemo(() => {
+    if (selectedPortion?.isUnifiedPortion) {
+      return Number(selectedPortion.price || dish.price) + extraIngredientsCost;
+    }
     const portionDelta = selectedPortion ? Number(selectedPortion.delta || 0) : 0;
     return dish.price + portionDelta + extraIngredientsCost;
   }, [dish.price, selectedPortion, extraIngredientsCost]);
+
+  const portionUnavailable = Boolean(selectedPortion?.isUnifiedPortion && selectedPortion?.inStock === false);
+  const effectiveUnavailable = unavailable || portionUnavailable;
 
   const totalPrice = unitPrice * quantity;
 
   const macroItems = [
     { key: 'carbs', icon: Wheat, text: dish.carbs },
     { key: 'protein', icon: Sparkles, text: dish.protein },
-    { key: 'calories', icon: Flame, text: dish.calories },
+    { key: 'calories', icon: Flame, text: presentation.calories },
     { key: 'fats', icon: Droplets, text: dish.fats },
   ].filter((m) => Boolean(m.text));
 
   const descText = String(dish.description || dish.shortDesc || '').trim();
   const isLongDesc = descText.length > 108;
 
+  const isCustomObjectIngredients =
+    presentation.showIngredients &&
+    rawObjectIngredients.length > 0 &&
+    !(dish.detailOptions?.ingredients?.length > 0 || dish.detail_options?.ingredients?.length > 0);
+  const stringIngredientTags = presentation.showIngredients && !isCustomObjectIngredients
+    ? (Array.isArray(presentation.ingredients)
+        ? presentation.ingredients.map((item) => (typeof item === 'string' ? item : String(item?.name || ''))).filter(Boolean)
+        : [])
+    : [];
+
   const handleConfirm = () => {
-    if (unavailable) return;
-    const customizedAddOns = ingredientsList
-      .filter((ing) => (ingredientQtys[ing.id] ?? ing.defaultQty ?? 1) > (ing.defaultQty ?? 1))
-      .map((ing) => ({
-        id: ing.id,
-        name: `${ing.name} ×${ingredientQtys[ing.id] - (ing.defaultQty ?? 1)}`,
-        price: (ingredientQtys[ing.id] - (ing.defaultQty ?? 1)) * (ing.extraPrice || 0),
-      }));
+    if (effectiveUnavailable) return;
+    const customizedAddOns = isCustomObjectIngredients
+      ? rawObjectIngredients
+          .filter((ing) => (ingredientQtys[ing.id] ?? ing.defaultQty ?? 1) > (ing.defaultQty ?? 1))
+          .map((ing) => ({
+            id: ing.id,
+            name: `${ing.name} ×${ingredientQtys[ing.id] - (ing.defaultQty ?? 1)}`,
+            price: (ingredientQtys[ing.id] - (ing.defaultQty ?? 1)) * (ing.extraPrice || 0),
+          }))
+      : [];
 
     onAddToCart({
       dish,
       portion: selectedPortion,
-      spiceLevel: selectedSpice || 'Classic',
+      spiceLevel: presentation.showSpice && effectiveSpiceList.length > 0 ? selectedSpice : '',
+      sauce: presentation.showSauce && effectiveSauceList.length > 0 ? selectedSauce : '',
       addOns: customizedAddOns,
-      ingredientQuantities: ingredientsList.length > 0 ? ingredientQtys : undefined,
+      ingredientQuantities: isCustomObjectIngredients ? ingredientQtys : undefined,
       quantity,
       unitPrice,
     });
@@ -115,61 +192,77 @@ export function DishDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      data-scroll-lock-overlay="open"
+      role="dialog"
+      aria-modal="true"
+      className="taj-modal-backdrop fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
       onClick={onClose}
     >
       <div
         className="w-full md:max-w-[500px] max-h-[90dvh] bg-[var(--taj-surface)] rounded-t-[30px] md:rounded-[30px] overflow-hidden flex flex-col shadow-2xl animate-sheet-up"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Dish Image / Placeholder */}
-        <div
-          className={`relative shrink-0 ${
-            dish.image ? 'h-[220px] sm:h-[240px]' : 'h-[156px] sm:h-[172px]'
-          }`}
-          style={{ backgroundColor: dish.tint || 'var(--taj-surface-soft)' }}
-        >
-          <DishImage
-            src={dish.image}
-            alt={dish.name}
-            tint={dish.tint}
-            showLabel
-            labelText="Photo will be uploaded soon"
-            className={`w-full h-full object-cover ${unavailable ? 'opacity-65 grayscale-[35%]' : ''}`}
-            placeholderClassName={unavailable ? 'opacity-65' : ''}
-            iconClassName="w-8 h-8 text-[var(--taj-ink-muted)]/55"
-          />
-          {dish.image && (
-            <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/25 pointer-events-none" />
-          )}
-
+        {/* Non-overlapping Fixed Sheet Header (Close, Drag Pill & Favorite) */}
+        <div className="food-modal-sheet-header shrink-0 relative z-20 flex items-center justify-between gap-3 px-4 py-2.5 bg-[var(--taj-surface)] border-b border-[var(--taj-border)]/70">
           <button
             type="button"
+            id="food-modal-close"
             onClick={onClose}
             aria-label="Close dish details"
-            className="absolute top-4 left-4 w-9 h-9 rounded-full bg-black/45 backdrop-blur-md border border-white/25 text-white flex items-center justify-center hover:bg-black/65 cursor-pointer transition"
+            className="w-9 h-9 rounded-full bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[var(--taj-ink)] flex items-center justify-center hover:bg-[var(--taj-surface-soft)] cursor-pointer transition"
           >
             <X className="w-4 h-4 stroke-[2.4]" />
           </button>
 
-          {onToggleFavorite && (
+          <span className="w-10 h-1 rounded-full bg-[var(--taj-border)] md:hidden" aria-hidden="true" />
+
+          {onToggleFavorite ? (
             <button
               type="button"
+              id="food-modal-fav-btn"
               onClick={() => onToggleFavorite(dish.id)}
               aria-label="Save dish"
-              className={`absolute top-4 right-4 w-9 h-9 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer transition ${
+              className={`w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer transition ${
                 isFavorite
                   ? 'bg-[var(--taj-coral)] border-[var(--taj-coral)] text-[var(--taj-plum-deep)]'
-                  : 'bg-black/45 border-white/25 text-white hover:bg-black/65'
+                  : 'bg-[var(--taj-bg)] border-[var(--taj-border)] text-[var(--taj-ink)] hover:bg-[var(--taj-surface-soft)]'
               }`}
             >
               <Heart className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
             </button>
+          ) : (
+            <span className="w-9 h-9 shrink-0" aria-hidden="true" />
           )}
         </div>
 
-        {/* Overlapping Rounded Content Sheet */}
-        <div className="flex-1 overflow-y-auto no-scrollbar -mt-6 relative z-10 bg-[var(--taj-surface)] rounded-t-[28px] px-5 pt-5 pb-4 space-y-4">
+        {/* Scrollable Content Area */}
+        <div
+          ref={scrollBodyRef}
+          id="food-detail-body"
+          className="flex-1 overflow-y-auto no-scrollbar overscroll-contain px-5 pt-4 pb-4 space-y-4"
+        >
+          {/* Dish Image / Placeholder inside scroll body */}
+          <div
+            className={`relative rounded-[22px] overflow-hidden border border-[var(--taj-border)]/60 ${
+              dish.image ? 'h-[195px] sm:h-[215px]' : 'h-[118px] sm:h-[132px]'
+            }`}
+            style={{ backgroundColor: dish.tint || 'var(--taj-surface-soft)' }}
+          >
+            <DishImage
+              src={dish.image}
+              alt={dish.name}
+              tint={dish.tint}
+              showLabel
+              labelText="Photo will be uploaded soon"
+              className={`w-full h-full object-cover ${unavailable ? 'opacity-65 grayscale-[35%]' : ''}`}
+              placeholderClassName={unavailable ? 'opacity-65' : ''}
+              iconClassName="w-8 h-8 text-[var(--taj-ink-muted)]/55"
+            />
+            {dish.image && (
+              <div className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-black/25 pointer-events-none" />
+            )}
+          </div>
+
           <div>
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -277,24 +370,46 @@ export function DishDetailModal({
                   <div className="grid grid-cols-2 gap-2">
                     {portionsList.map((p) => {
                       const active = selectedPortion?.id === p.id;
-                      const variantPrice = dish.price + (Number(p?.delta) || 0);
+                      const variantPrice = p.isUnifiedPortion
+                        ? Number(p.price || dish.price)
+                        : (dish.price + (Number(p?.delta) || 0));
+                      const isPortionOut = Boolean(p.isUnifiedPortion && p.inStock === false);
                       return (
                         <button
                           key={p.id}
                           type="button"
-                          onClick={() => setSelectedPortion(p)}
-                          className={`px-3 py-2.5 rounded-2xl border text-left transition cursor-pointer ${
-                            active
-                              ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)] ring-1 ring-[var(--taj-pine)]/20'
-                              : 'bg-[var(--taj-bg)] border-[var(--taj-border)]'
+                          disabled={isPortionOut}
+                          onClick={() => {
+                            if (!isPortionOut) setSelectedPortion(p);
+                          }}
+                          className={`px-3 py-2.5 rounded-2xl border text-left transition ${
+                            isPortionOut
+                              ? 'bg-[var(--taj-surface-soft)] border-[var(--taj-border)] opacity-60 cursor-not-allowed'
+                              : active
+                                ? 'bg-[var(--taj-coral-soft)] border-[var(--taj-pine)] ring-1 ring-[var(--taj-pine)]/20 cursor-pointer'
+                                : 'bg-[var(--taj-bg)] border-[var(--taj-border)] cursor-pointer'
                           }`}
                         >
-                          <p className="text-[12px] font-extrabold text-[var(--taj-ink)] leading-tight">
-                            {p.label}
-                          </p>
-                          <p className="text-[12px] font-black text-[var(--taj-pine)] mt-0.5 tabular-nums">
-                            ₹{variantPrice.toFixed(0)}
-                          </p>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="text-[12px] font-extrabold text-[var(--taj-ink)] leading-tight">
+                              {p.isUnifiedPortion ? `${p.label} Plate` : p.label}
+                            </p>
+                            {isPortionOut && (
+                              <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-[#DC2626]/15 text-[#DC2626]">
+                                Sold Out
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-baseline gap-1.5 mt-0.5">
+                            <p className="text-[12px] font-black text-[var(--taj-pine)] tabular-nums">
+                              ₹{variantPrice.toFixed(0)}
+                            </p>
+                            {p.isUnifiedPortion && p.originalPrice > variantPrice && (
+                              <span className="text-[10px] text-[var(--taj-ink-muted)] line-through tabular-nums">
+                                ₹{Number(p.originalPrice).toFixed(0)}
+                              </span>
+                            )}
+                          </div>
                         </button>
                       );
                     })}
@@ -302,13 +417,16 @@ export function DishDetailModal({
                 </div>
               )}
 
-              {spiceList.length > 0 && (
-                <div>
-                  <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)] mb-2">
-                    Spice Preference
+              {presentation.showSpice && effectiveSpiceList.length > 0 && (
+                <div id="detail-spice-group-wrap">
+                  <h3
+                    id="detail-spice-label"
+                    className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)] mb-2"
+                  >
+                    {presentation.spiceLabel || 'Spice Level'}
                   </h3>
-                  <div className="flex flex-wrap gap-1.5">
-                    {spiceList.map((lvl) => {
+                  <div id="detail-spice-group" className="flex flex-wrap gap-1.5">
+                    {effectiveSpiceList.map((lvl) => {
                       const active = selectedSpice === lvl;
                       return (
                         <button
@@ -329,15 +447,45 @@ export function DishDetailModal({
                 </div>
               )}
 
-              {ingredientsList.length > 0 && (
-                <div>
+              {presentation.showSauce && effectiveSauceList.length > 0 && (
+                <div id="detail-sauce-group-wrap">
+                  <h3
+                    id="detail-sauce-label"
+                    className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)] mb-2"
+                  >
+                    {presentation.sauceLabel || 'Complimentary Sauce / Dip'}
+                  </h3>
+                  <div id="detail-sauce-group" className="flex flex-wrap gap-1.5">
+                    {effectiveSauceList.map((sauceOpt) => {
+                      const active = selectedSauce === sauceOpt;
+                      return (
+                        <button
+                          key={sauceOpt}
+                          type="button"
+                          onClick={() => setSelectedSauce(sauceOpt)}
+                          className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                            active
+                              ? 'bg-[var(--taj-pine)] text-white border-[var(--taj-pine)]'
+                              : 'bg-[var(--taj-bg)] text-[var(--taj-ink-muted)] border-[var(--taj-border)]'
+                          }`}
+                        >
+                          {sauceOpt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {isCustomObjectIngredients && (
+                <div id="food-detail-ingredients-wrap">
                   <div className="flex items-center justify-between mb-2">
                     <div>
                       <h3 className="text-[14px] font-extrabold text-[var(--taj-ink)]">
                         Ingredients
                       </h3>
                       <p className="text-[10.5px] font-semibold text-[var(--taj-ink-muted)]">
-                        {ingredientsList.length} Items • Customize portions
+                        {rawObjectIngredients.length} Items • Customize portions
                       </p>
                     </div>
                     <button
@@ -350,7 +498,7 @@ export function DishDetailModal({
                   </div>
 
                   <div className="space-y-2">
-                    {ingredientsList.map((ing) => {
+                    {rawObjectIngredients.map((ing) => {
                       const qty = ingredientQtys[ing.id] ?? ing.defaultQty ?? 1;
                       const base = ing.defaultQty ?? 1;
                       const added = Math.max(0, qty - base);
@@ -405,6 +553,24 @@ export function DishDetailModal({
                 </div>
               )}
 
+              {!isCustomObjectIngredients && stringIngredientTags.length > 0 && (
+                <div id="food-detail-ingredients-wrap">
+                  <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-ink-muted)] mb-2">
+                    Fresh Kitchen Ingredients
+                  </h3>
+                  <div id="food-detail-ingredients" className="flex flex-wrap gap-1.5">
+                    {stringIngredientTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-[var(--taj-bg)] border border-[var(--taj-border)] text-[var(--taj-ink)]"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {dish.isCombo && Array.isArray(dish.comboItems) && dish.comboItems.length > 0 && (
                 <div className="p-3 rounded-2xl bg-[var(--taj-bg)] border border-[var(--taj-border)] space-y-1.5">
                   <p className="text-[11px] font-extrabold uppercase tracking-wider text-[var(--taj-coral)]">
@@ -444,7 +610,7 @@ export function DishDetailModal({
             <button
               type="button"
               onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-              disabled={unavailable}
+              disabled={effectiveUnavailable}
               className="w-7 h-7 rounded-full bg-[var(--taj-surface)] text-[var(--taj-ink)] flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-50"
             >
               <Minus className="w-3.5 h-3.5" />
@@ -455,7 +621,7 @@ export function DishDetailModal({
             <button
               type="button"
               onClick={() => setQuantity((q) => q + 1)}
-              disabled={unavailable}
+              disabled={effectiveUnavailable}
               className="w-7 h-7 rounded-full bg-[var(--taj-surface)] text-[var(--taj-ink)] flex items-center justify-center shadow-xs cursor-pointer disabled:opacity-50"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -465,16 +631,20 @@ export function DishDetailModal({
           <button
             type="button"
             onClick={handleConfirm}
-            disabled={unavailable}
+            disabled={effectiveUnavailable}
             className={`flex-1 py-3 px-5 rounded-full text-[13px] font-extrabold flex items-center justify-center gap-2 shadow-lg transition ${
-              unavailable
+              effectiveUnavailable
                 ? 'bg-[#CBD5E1] text-[#475569] cursor-not-allowed'
                 : 'bg-[var(--taj-pine)] hover:bg-[var(--taj-pine-hover)] text-white active:scale-98 cursor-pointer'
             }`}
           >
             <ShoppingBag className="w-4 h-4" />
             <span className="tabular-nums">
-              {unavailable ? (dish.stockReason || 'Currently Unavailable') : `Add to Cart • ₹${totalPrice.toFixed(0)}`}
+              {portionUnavailable
+                ? `${selectedPortion?.label || 'Portion'} Sold Out`
+                : unavailable
+                  ? (dish.stockReason || 'Currently Unavailable')
+                  : `Add to Cart • ₹${totalPrice.toFixed(0)}`}
             </span>
           </button>
         </div>

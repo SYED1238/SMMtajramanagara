@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { X, RotateCcw, Bike, ShoppingBag, Loader2 } from 'lucide-react';
+import { X, RotateCcw, Bike, ShoppingBag, Loader2, Zap } from 'lucide-react';
+import {
+  isOrderPaidOnline,
+  isOrderPaidMidDelivery,
+  canPayOrderMidDelivery,
+  getOrderNumericTotal
+} from '../services/dataService';
+import { useModalScrollLock } from '../utils/scrollLock';
 
 function getStatusBadgeStyle(status, isLive) {
   if (isLive) return 'bg-[var(--taj-coral-soft)] text-[var(--taj-plum)]';
@@ -17,8 +24,11 @@ export function MyOrdersModal({
   onReorder,
   onTrackOrder,
   onExploreMenu,
+  onPayMidDelivery,
+  midPayLoadingOrderId = null,
 }) {
   const [filter, setFilter] = useState('all');
+  useModalScrollLock(open);
 
   if (!open) return null;
 
@@ -33,7 +43,10 @@ export function MyOrdersModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
+      data-scroll-lock-overlay="open"
+      role="dialog"
+      aria-modal="true"
+      className="taj-modal-backdrop fixed inset-0 z-50 bg-[#180B10]/58 backdrop-blur-[3px] flex items-end md:items-center justify-center md:p-6"
       onClick={onClose}
     >
       <div
@@ -151,10 +164,29 @@ export function MyOrdersModal({
                         ₹{Number(ord.total || 0).toFixed(0)}
                       </span>
                       <span className="ml-2 text-[10px] font-semibold text-[var(--taj-ink-muted)]">
-                        {ord.paymentStatus || ord.paymentMethod}
+                        {isOrderPaidOnline(ord)
+                          ? (isOrderPaidMidDelivery(ord) ? 'Paid Online Mid-Delivery ✅' : 'Paid Online ✅')
+                          : (ord.paymentStatus || ord.paymentMethod)}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap justify-end">
+                      {isLive && canPayOrderMidDelivery(ord) && typeof onPayMidDelivery === 'function' && (() => {
+                        const payableAmt = getOrderNumericTotal(ord);
+                        const cleanOrd = String(ord.rawId || ord.id || '').replace(/^#/, '');
+                        const isPayingThis = Boolean(midPayLoadingOrderId && String(midPayLoadingOrderId).replace(/^#/, '') === cleanOrd);
+                        return (
+                          <button
+                            type="button"
+                            disabled={isPayingThis}
+                            onClick={() => onPayMidDelivery(ord)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-gradient-to-r from-[#059669] to-[#047857] text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-70 shadow-sm"
+                            title="Pay Online Now for hassle-free delivery"
+                          >
+                            {isPayingThis ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
+                            <span>{payableAmt > 0 ? `Pay ₹${payableAmt} Now` : 'Pay Now'}</span>
+                          </button>
+                        );
+                      })()}
                       {isLive && (
                         <button
                           type="button"

@@ -30,6 +30,12 @@ import {
   Check,
 } from 'lucide-react';
 import { formatAddressTagLabel, formatShortAddressDisplay } from '../services/dataService';
+import { getCustomerSession } from '../services/supabaseClient';
+import {
+  subscribeOrderWebPush,
+  syncActivePushSubscriptionForOrder,
+  getSystemNotificationPermission
+} from '../../notificationService.js';
 import { DishImage } from './DishImage';
 
 function SettingToggleRow({ label, sub, enabled, onToggle }) {
@@ -680,7 +686,36 @@ export function ProfilePage({
                       label="Live Order Status Updates"
                       sub="Real-time alerts from kitchen prep to doorstep"
                       enabled={settings.orderAlerts}
-                      onToggle={() => onUpdateSettings({ orderAlerts: !settings.orderAlerts })}
+                      onToggle={async () => {
+                        const enabling = !settings.orderAlerts;
+                        onUpdateSettings({ orderAlerts: enabling });
+                        if (!enabling || typeof Notification === 'undefined') return;
+                        const activeOrd = orders.find((o) => !['Delivered', 'Cancelled', 'Undelivered'].includes(o.status));
+                        const rawOrderId = activeOrd?.rawId || activeOrd?.id || '';
+                        const tok = activeOrd?.trackingToken || '';
+                        let accessToken = '';
+                        try {
+                          const sess = await getCustomerSession();
+                          accessToken = sess?.access_token || '';
+                        } catch {}
+                        const perm = getSystemNotificationPermission();
+                        if (perm === 'granted') {
+                          syncActivePushSubscriptionForOrder({
+                            orderId: rawOrderId,
+                            customerPhone: userPhone || '',
+                            trackingToken: tok,
+                            accessToken
+                          }).catch(() => {});
+                        } else if (perm === 'default') {
+                          await subscribeOrderWebPush({
+                            orderId: rawOrderId,
+                            customerPhone: userPhone || '',
+                            trackingToken: tok,
+                            accessToken,
+                            requestPermission: true
+                          });
+                        }
+                      }}
                     />
                     <SettingToggleRow
                       label="Fresh Kitchen Batch Drops"
