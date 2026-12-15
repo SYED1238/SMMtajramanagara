@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import https from 'https';
-import { verifyAdminToken } from './_auth.js';
+import { verifyAdminToken, isOriginAllowed } from './_auth.js';
 
 const R2_CONFIG = {
   HOST: process.env.R2_HOST || '',
@@ -39,46 +39,11 @@ function generatePresignedGetUrl(key) {
   return `/api/r2-image?key=${encodeURIComponent(key)}`;
 }
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
-
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
-}
-
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, req.__testEnv || process.env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }

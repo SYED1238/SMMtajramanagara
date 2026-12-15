@@ -5,6 +5,7 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "vars": {
+    "ENVIRONMENT": "production",
     "VITE_R2_PUBLIC_URL": "https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev",
     "VITE_R2_PUBLIC_DOMAIN": "https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev",
     "VITE_SUPABASE_URL": "https://opksznsulrbygvtqbngd.supabase.co",

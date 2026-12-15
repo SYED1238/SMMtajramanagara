@@ -4,7 +4,7 @@
  * POST   /api/push-subscribe -> Validates & upserts subscription into public.push_subscriptions
  * DELETE /api/push-subscribe -> Removes subscription by endpoint
  */
-import { verifyAdminToken } from './_auth.js';
+import { verifyAdminToken, isOriginAllowed } from './_auth.js';
 import {
   MAX_PUSH_SUBSCRIBE_BODY_BYTES,
   getVapidConfig,
@@ -30,38 +30,12 @@ function getClientIp(req) {
   );
 }
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:5173',
-  'http://localhost:3000',
-  'http://localhost:8788'
-];
-
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (host === 'smmtaj-ramanagara.foodbliz.in') return true;
-    if (host === 'foodbliz.in' || host.endsWith('.foodbliz.in')) return true;
-    if (host === 'smmtaj-ramanagara.pages.dev' || host.endsWith('.smmtaj-ramanagara.pages.dev')) return true;
-    if (host === 'smm-taj.foodbliz01.workers.dev' || host === 'smmtaj-ramanagara.motionauralis.workers.dev') return true;
-    if (host === 'localhost' || host === '127.0.0.1') return true;
-  } catch {}
-  return false;
-}
-
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const env = req.__testEnv || process.env;
   const origin = req.headers?.origin;
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -72,7 +46,6 @@ export default async function handler(req, res) {
     return res.status(204).end();
   }
 
-  const env = req.__testEnv || process.env;
   const sb = req.__testSupabaseClient || null;
   const fetchFn = req.__testFetchFn || null;
 

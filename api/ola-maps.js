@@ -8,6 +8,7 @@
  * 2. Vercel Edge Cache: Caches geocode lookups for 24 hours to preserve quota.
  * 3. Rate-limiting: Blocks abuse or automated crawlers (max 40 req/min per IP).
  */
+import { isOriginAllowed } from './_auth.js';
 
 const OLA_API_KEY = process.env.OLA_MAPS_API_KEY || '';
 const STORE_LAT = process.env.STORE_LAT || '12.7214574';
@@ -32,44 +33,9 @@ function isRateLimited(ip) {
   return entry.count > MAX_REQUESTS_PER_WINDOW;
 }
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
-
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
-}
-
 export default async function handler(req, res) {
   const origin = req.headers.origin || '';
-  const allowed = isOriginAllowed(origin);
+  const allowed = isOriginAllowed(origin, req.__testEnv || process.env);
 
   if (allowed && origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);

@@ -218,15 +218,32 @@ test('PHASE 1 CORNERS SCHEMA, ROLLBACK & RBAC AUTH SUITE', async (t) => {
     const cfResOk = await cfAdminAuthHandler({
       request: createCfRequest({
         headers: { 'cf-connecting-ip': '10.0.0.202' },
-        body: { pin: '7722', portal: 'corner', cornerId: 'fresh-juice', simulateCorners }
+        body: { pin: '7711', portal: 'corner', cornerId: 'fast-food', simulateCorners }
       }),
       env: TEST_ENV
     });
     const cfJsonOk = await cfResOk.json();
     assert.strictEqual(cfResOk.status, 200);
     assert.strictEqual(cfJsonOk.role, 'corner');
-    assert.strictEqual(cfJsonOk.cornerId, 'fresh-juice');
-    assert.strictEqual(cfJsonOk.corner.isEnabledByKitchen, false);
+    assert.strictEqual(cfJsonOk.cornerId, 'fast-food');
+    assert.strictEqual(cfJsonOk.corner.isEnabledByKitchen, true);
+
+    const { req: reqDisabled, res: resDisabled } = createMockReqRes({
+      method: 'POST',
+      headers: { 'x-forwarded-for': '10.0.0.207' },
+      body: { pin: '7722', portal: 'corner', cornerId: 'fresh-juice', simulateCorners }
+    });
+    await nodeAdminAuthHandler(reqDisabled, resDisabled);
+    assert.strictEqual(resDisabled.statusCode, 401);
+
+    const cfDisabled = await cfAdminAuthHandler({
+      request: createCfRequest({
+        headers: { 'cf-connecting-ip': '10.0.0.208' },
+        body: { pin: '7722', portal: 'corner', cornerId: 'fresh-juice', simulateCorners }
+      }),
+      env: TEST_ENV
+    });
+    assert.strictEqual(cfDisabled.status, 401);
 
     const { req: reqPersonal, res: resPersonal } = createMockReqRes({
       method: 'POST',
@@ -255,10 +272,19 @@ test('PHASE 1 CORNERS SCHEMA, ROLLBACK & RBAC AUTH SUITE', async (t) => {
     assert.strictEqual(resRefresh.data.role, 'corner');
     assert.strictEqual(resRefresh.data.cornerId, 'fast-food');
 
+    const cfRefreshDisabled = await cfAdminAuthHandler({
+      request: createCfRequest({
+        headers: { authorization: `Bearer ${cfJsonOk.token}`, 'cf-connecting-ip': '10.0.0.209' },
+        body: { action: 'refresh', simulateCorners: [{ ...simulateCorners[0], is_enabled_by_kitchen: false }] }
+      }),
+      env: TEST_ENV
+    });
+    assert.strictEqual(cfRefreshDisabled.status, 401);
+
     const cfRefreshMissing = await cfAdminAuthHandler({
       request: createCfRequest({
         headers: { authorization: `Bearer ${cfJsonOk.token}`, 'cf-connecting-ip': '10.0.0.206' },
-        body: { action: 'refresh', simulateCorners: [simulateCorners[0]] }
+        body: { action: 'refresh', simulateCorners: [simulateCorners[1]] }
       }),
       env: TEST_ENV
     });

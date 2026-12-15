@@ -3,8 +3,21 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dataService } from '../dataService.js';
-import { supabase } from '../supabaseClient.js';
+const prevViteSbUrl = process.env.VITE_SUPABASE_URL;
+const prevViteSbKey = process.env.VITE_SUPABASE_ANON_KEY;
+delete process.env.VITE_SUPABASE_URL;
+delete process.env.VITE_SUPABASE_ANON_KEY;
+const unconfiguredClient = await import('../supabaseClient.js?unconfigured=1');
+assert.equal(unconfiguredClient.supabase, null);
+assert.equal(unconfiguredClient.SUPABASE_URL, '');
+assert.equal(unconfiguredClient.SUPABASE_ANON_KEY, '');
+
+process.env.VITE_SUPABASE_URL = prevViteSbUrl || 'https://example.supabase.co';
+process.env.VITE_SUPABASE_ANON_KEY = prevViteSbKey || 'test-anon-key-placeholder-for-unit-tests';
+const { dataService } = await import('../dataService.js');
+const { supabase } = await import('../supabaseClient.js');
+if (prevViteSbUrl === undefined) delete process.env.VITE_SUPABASE_URL; else process.env.VITE_SUPABASE_URL = prevViteSbUrl;
+if (prevViteSbKey === undefined) delete process.env.VITE_SUPABASE_ANON_KEY; else process.env.VITE_SUPABASE_ANON_KEY = prevViteSbKey;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

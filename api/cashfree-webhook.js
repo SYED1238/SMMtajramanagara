@@ -64,13 +64,8 @@ export default async function handler(req, res) {
       const utr = String(transferObj.transfer_utr || transferObj.utr || eventData.transfer_utr || eventData.utr || '');
       const amount = Number(transferObj.transfer_amount || transferObj.amount || eventData.transfer_amount || eventData.amount || 0);
 
-      const isTestWebhook = Boolean(
-        typeof process !== 'undefined' && (
-          process.env?.NODE_ENV === 'test' ||
-          process.env?.npm_lifecycle_event === 'test' ||
-          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-        )
-      );
+      const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
+      const isTestWebhook = !isProdEnv && process.env?.NODE_ENV === 'test';
 
       try {
         const payoutRec = await recordVerifiedCashfreePayoutWebhook({
@@ -130,13 +125,8 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Invalid Order ID in webhook event' });
       }
 
-      const isTestWebhook = Boolean(
-        typeof process !== 'undefined' && (
-          process.env?.NODE_ENV === 'test' ||
-          process.env?.npm_lifecycle_event === 'test' ||
-          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-        )
-      );
+      const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
+      const isTestWebhook = !isProdEnv && process.env?.NODE_ENV === 'test';
 
       // Safe update in Supabase if server-side client is available
       try {
@@ -244,14 +234,10 @@ export default async function handler(req, res) {
         });
 
         if (!recordedRefund?.updated) {
+          const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
           const isTestWithoutDb = Boolean(
-            (
-              (typeof process !== 'undefined' && (
-                process.env?.NODE_ENV === 'test' ||
-                process.env?.npm_lifecycle_event === 'test' ||
-                (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-              ))
-            ) &&
+            !isProdEnv &&
+            process.env?.NODE_ENV === 'test' &&
             (!process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {

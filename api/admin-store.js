@@ -7,7 +7,8 @@ import {
   generateCornerPinSalt,
   hashCornerPin,
   verifyCornerPinHash,
-  getPinRole
+  getPinRole,
+  isOriginAllowed
 } from './_auth.js';
 import {
   invalidateKitchenPollCache,
@@ -112,11 +113,9 @@ export async function purgePublicMenuEdgeCache() {
 }
 
 function isAdminStoreTestEnv() {
-  return Boolean(typeof process !== 'undefined' && process.env && (
-    process.env.NODE_ENV === 'test' ||
-    process.env.npm_lifecycle_event === 'test' ||
-    (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-  ));
+  if (typeof process === 'undefined' || !process.env) return false;
+  if (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production') return false;
+  return process.env.NODE_ENV === 'test';
 }
 
 const RIDERS_CACHE_TTL_MS = 30000;
@@ -174,39 +173,111 @@ export function invalidateAdminStoreSettingsCache() {
   storeSettingsCachedAt = 0;
 }
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
+const PUBLIC_STOREFRONT_SETTINGS_KEYS = new Set([
+  'storeOpen',
+  'storeClosedReason',
+  'openTime',
+  'closeTime',
+  'statusNotice',
+  'kitchenBusyMode',
+  'statusMode',
+  'isRushPaused',
+  'pauseUntil',
+  'pauseMinutes',
+  'pauseReason',
+  'restaurantName',
+  'restaurantAddress',
+  'restaurantMapsUrl',
+  'restaurantLat',
+  'restaurantLng',
+  'restaurantPhone',
+  'helpline',
+  'deliveryRadiusKm',
+  'deliveryBaseRadiusKm',
+  'deliveryExtraPerKmFee',
+  'codDistanceLimitEnabled',
+  'codMaxDistanceKm',
+  'deliveryFeeStandard',
+  'deliveryFee',
+  'minOrderValue',
+  'minOrder',
+  'freeDeliveryEnabled',
+  'freeDeliveryThreshold',
+  'maxActiveOrdersPerCustomer',
+  'codEnabled',
+  'offerActive',
+  'offerCode',
+  'offerDiscountType',
+  'offerDiscountPercent',
+  'offerDiscountAmount',
+  'offerMinOrder',
+  'offerTitle',
+  'offerSubtext',
+  'offerFreeDelivery',
+  'unlockedDealsEnabled',
+  'unlockedDealsMinOrder',
+  'unlockedDealsDiscountPct',
+  'unlockedDealsTitle',
+  'unlockedDealsSubtext',
+  'unlockedDealsThresholds',
+  'kitchenAlarmMode',
+  'directDispatchOnPrep',
+  'kitchenPrepMinMins',
+  'kitchenPrepMaxMins',
+  'returnStockEveryDay',
+  'returnStockEnabledDate',
+  'multiCornerPickupMode',
+  'cornersCouponsMasterEnabled',
+  'cornersDynamicPricingMasterEnabled',
+  'mainCornerImage',
+  'cornerPrepTimes',
+  'cornerDistanceConfigs',
+  'enforceScheduleInTest'
+]);
 
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
+const ADMIN_ALLOWED_SETTINGS_KEYS = new Set([
+  'storeOpen',
+  'storeClosedReason',
+  'openTime',
+  'closeTime',
+  'statusNotice',
+  'kitchenBusyMode',
+  'statusMode',
+  'isRushPaused',
+  'pauseUntil',
+  'pauseMinutes',
+  'pauseReason',
+  'kitchenAlarmMode',
+  'directDispatchOnPrep',
+  'kitchenPrepMinMins',
+  'kitchenPrepMaxMins',
+  'returnStockEveryDay',
+  'returnStockEnabledDate',
+  'multiCornerPickupMode',
+  'mainCornerImage',
+  'restaurantPhone',
+  'helpline'
+]);
+
+function sanitizePublicStoreSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of PUBLIC_STOREFRONT_SETTINGS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(raw, key) && raw[key] !== undefined) {
+      out[key] = raw[key];
     }
-  } catch {}
-  return false;
+  }
+  return out;
+}
+
+function stripPrivateSettingsKeys(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = { ...raw };
+  delete out.ownerPin;
+  delete out.ownerPinHash;
+  delete out.payoutConfig;
+  delete out.kmPayoutRate;
+  return out;
 }
 
 const ALLOWED_DISH_FIELDS = [
@@ -561,20 +632,42 @@ async function fetchLiveStoreSettingsForSave(sb) {
   if (existingErr) {
     return { error: existingErr, settings: null };
   }
+  let baseSettings = null;
   if (isPlainSettingsObject(existingRow?.settings)) {
-    return { error: null, settings: existingRow.settings };
+    baseSettings = { ...existingRow.settings };
+  } else {
+    const { data: mainRow, error: mainErr } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'main_settings')
+      .maybeSingle();
+    if (mainErr) {
+      return { error: mainErr, settings: null };
+    }
+    baseSettings = isPlainSettingsObject(mainRow?.settings) ? { ...mainRow.settings } : {};
   }
-  const { data: mainRow, error: mainErr } = await sb
-    .from('store_settings')
-    .select('settings')
-    .eq('id', 'main_settings')
-    .maybeSingle();
-  if (mainErr) {
-    return { error: mainErr, settings: null };
-  }
+
+  try {
+    const { data: privRow, error: privErr } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'owner_private_settings')
+      .maybeSingle();
+    if (!privErr && isPlainSettingsObject(privRow?.settings)) {
+      if (privRow.settings.payoutConfig !== undefined && baseSettings.payoutConfig === undefined) {
+        baseSettings.payoutConfig = privRow.settings.payoutConfig;
+      }
+      if (privRow.settings.kmPayoutRate !== undefined && baseSettings.kmPayoutRate === undefined) {
+        baseSettings.kmPayoutRate = privRow.settings.kmPayoutRate;
+      }
+    }
+  } catch {}
+
+  delete baseSettings.ownerPin;
+  delete baseSettings.ownerPinHash;
   return {
     error: null,
-    settings: isPlainSettingsObject(mainRow?.settings) ? mainRow.settings : {}
+    settings: baseSettings
   };
 }
 
@@ -655,24 +748,27 @@ function resolveCornerScopeId(body, auth, userRole) {
   return { cornerId: requestedCornerId };
 }
 
-async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload) {
+async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload, userRole = 'admin') {
   if (!sb || !rawDish || !dishPayload || !dishPayload.id) return null;
+  const canEditCornerPricing = userRole === 'owner';
   const cornerId = dishPayload.corner_id !== undefined
     ? dishPayload.corner_id
     : (rawDish.corner_id ?? rawDish.cornerId ?? null);
   const cleanCid = cornerId ? String(cornerId).trim().toLowerCase() : null;
 
-  if (cleanCid === null && (rawDish.corner_id === null || rawDish.cornerId === null)) {
+  if (canEditCornerPricing && cleanCid === null && (rawDish.corner_id === null || rawDish.cornerId === null)) {
     try {
       await sb.from('corner_dish_pricing').delete().eq('dish_id', dishPayload.id);
     } catch {}
     return null;
   }
 
-  const hasExplicitTwoPrice = rawDish.corner_price !== undefined ||
+  const hasExplicitTwoPrice = canEditCornerPricing && (
+    rawDish.corner_price !== undefined ||
     rawDish.cornerPrice !== undefined ||
     rawDish.owner_markup !== undefined ||
-    rawDish.ownerMarkup !== undefined;
+    rawDish.ownerMarkup !== undefined
+  );
 
   if (!cleanCid && !hasExplicitTwoPrice) return null;
 
@@ -706,12 +802,12 @@ async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload) {
   }
   if (!hasExplicitTwoPrice && !existingPricing) return null;
 
-  const cornerPrice = (rawDish.corner_price !== undefined || rawDish.cornerPrice !== undefined)
+  const cornerPrice = canEditCornerPricing && (rawDish.corner_price !== undefined || rawDish.cornerPrice !== undefined)
     ? Math.max(0, Math.round(Number(rawDish.corner_price ?? rawDish.cornerPrice) || 0))
     : (existingPricing
       ? Math.max(0, Math.round(Number(existingPricing.corner_price) || 0))
       : Math.max(0, Math.round(Number(dishPayload.price ?? rawDish.price ?? 0) || 0)));
-  const ownerMarkup = (rawDish.owner_markup !== undefined || rawDish.ownerMarkup !== undefined)
+  const ownerMarkup = canEditCornerPricing && (rawDish.owner_markup !== undefined || rawDish.ownerMarkup !== undefined)
     ? Math.max(0, Math.round(Number(rawDish.owner_markup ?? rawDish.ownerMarkup) || 0))
     : (existingPricing ? Math.max(0, Math.round(Number(existingPricing.owner_markup) || 0)) : 0);
 
@@ -892,11 +988,12 @@ export default async function handler(req, res) {
           }
         }
 
-        if (!hadDbError && Object.keys(settings).length > 0) {
-          storeSettingsCache = settings;
+        const publicSettings = sanitizePublicStoreSettings(settings);
+        if (!hadDbError && Object.keys(publicSettings).length > 0) {
+          storeSettingsCache = publicSettings;
           storeSettingsCachedAt = Date.now();
         }
-        return res.status(200).json({ success: !hadDbError || Object.keys(settings).length > 0, settings });
+        return res.status(200).json({ success: !hadDbError || Object.keys(publicSettings).length > 0, settings: publicSettings });
       } catch (err) {
         return res.status(200).json({ success: true, settings: {} });
       }
@@ -917,19 +1014,25 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Action parameter is required' });
   }
 
-  // 1. Verify admin/owner/corner session token
-  const auth = verifyAdminToken(req, ['admin', 'owner', 'corner']);
+  // 1. Verify admin/owner/corner/rider session token
+  const auth = verifyAdminToken(req, ['admin', 'owner', 'corner', 'rider']);
   if (!auth || !auth.valid) {
     return res.status(401).json({ error: auth?.error || 'Unauthorized: Staff session required' });
   }
 
   const userRole = auth.payload?.role;
 
+  if (userRole === 'rider' && action !== 'get_payout_settings') {
+    return res.status(403).json({ error: `Forbidden: Delivery rider cannot perform ${action}` });
+  }
+  if (action === 'get_payout_settings' && userRole !== 'owner' && userRole !== 'rider') {
+    return res.status(403).json({ error: 'Forbidden: Owner or rider role required for get_payout_settings' });
+  }
   if (userRole === 'corner' && !CORNER_ALLOWED_ACTIONS.includes(action)) {
     return res.status(403).json({ error: `Forbidden: Corner portal cannot perform ${action}` });
   }
 
-  // Role Gate: Rider mutations, corner markups/payouts, and clearing orders strictly require Executive Owner session
+  // Role Gate: Rider mutations, corner management/markups/payouts, and clearing orders strictly require Executive Owner session
   const ownerOnlyActions = [
     'save_rider',
     'delete_rider',
@@ -939,6 +1042,8 @@ export default async function handler(req, res) {
     'reset_defaults',
     'settle_rider_cash',
     'record_rider_payout',
+    'save_corner',
+    'delete_corner',
     'save_corner_item_cuts',
     'list_corner_payouts',
     'mark_corner_paid'
@@ -949,17 +1054,39 @@ export default async function handler(req, res) {
   if (action === 'save_settings' && userRole !== 'owner' && userRole !== 'admin') {
     return res.status(403).json({ error: `Forbidden: Staff or Owner role required for ${action}` });
   }
-  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'merge_half_full_pairs', 'split_half_full_pair', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
+  if (action === 'save_settings' && userRole !== 'owner') {
+    const rawIncomingGate = (body.patch !== undefined && isPlainSettingsObject(body.patch))
+      ? body.patch
+      : body.settings;
+    if (isPlainSettingsObject(rawIncomingGate)) {
+      const cleanGate = stripUndefinedSettingsDeep(rawIncomingGate);
+      const disallowedKeys = isPlainSettingsObject(cleanGate)
+        ? Object.keys(cleanGate).filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k))
+        : [];
+      if (disallowedKeys.length > 0) {
+        return res.status(403).json({
+          error: `Forbidden: Owner role required to modify ${disallowedKeys.join(', ')}`
+        });
+      }
+    }
+  }
+  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'merge_half_full_pairs', 'split_half_full_pair', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
     return res.status(403).json({ error: `Forbidden: Staff or Owner role required for ${action}` });
   }
 
-  const isTestEnv = Boolean(
-    process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test' ||
-    process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-  );
+  const isProdEnv = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
+  const isTestEnv = !isProdEnv && process.env.NODE_ENV === 'test';
 
   if (!supabaseUrl || !serviceKey) {
     if (isTestEnv) {
+      if (action === 'get_payout_settings') {
+        const sim = body.simulateSettings || {};
+        return res.status(200).json({
+          success: true,
+          payoutConfig: sim.payoutConfig ?? null,
+          kmPayoutRate: sim.kmPayoutRate ?? null
+        });
+      }
       let testRiders = body.simulateRiders || [
         { pin: '3141', name: 'Imran K.', phone: '+91 98451 31410', vehicle: 'Bike', status: 'online' },
         { pin: '5262', name: 'Arjun S.', phone: '+91 97401 52620', vehicle: 'Bike', status: 'online' }
@@ -1064,7 +1191,7 @@ export default async function handler(req, res) {
         }
         const sanitized = sanitizeDishFields(dish);
         const hasCornerTwoPrice = dish.corner_price !== undefined || dish.cornerPrice !== undefined || dish.owner_markup !== undefined || dish.ownerMarkup !== undefined;
-        if (hasCornerTwoPrice) {
+        if (hasCornerTwoPrice && userRole === 'owner') {
           const cornerPrice = Math.max(0, Math.round(Number(dish.corner_price ?? dish.cornerPrice ?? sanitized.price ?? 0) || 0));
           const ownerMarkup = Math.max(0, Math.round(Number(dish.owner_markup ?? dish.ownerMarkup ?? 0) || 0));
           sanitized.price = cornerPrice + ownerMarkup;
@@ -1416,6 +1543,25 @@ export default async function handler(req, res) {
         if (result.error) return res.status(result.status || 400).json({ error: result.error, migrationRequired: Boolean(result.migrationRequired) });
         return res.status(200).json({ success: true, ...result });
       }
+      if (action === 'save_settings') {
+        const isPatch = body.patch !== undefined && isPlainSettingsObject(body.patch);
+        const rawIn = isPatch ? body.patch : body.settings;
+        if (!isPlainSettingsObject(rawIn)) {
+          return res.status(400).json({ error: 'Settings object is required' });
+        }
+        const cleaned = stripPrivateSettingsKeys(stripUndefinedSettingsDeep(rawIn));
+        if (userRole !== 'owner') {
+          const disallowedKeys = Object.keys(cleaned).filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k));
+          if (disallowedKeys.length > 0) {
+            return res.status(403).json({ error: `Forbidden: Owner role required to modify ${disallowedKeys.join(', ')}` });
+          }
+        }
+        return res.status(200).json({
+          success: true,
+          settings: userRole === 'owner' ? stripUndefinedSettingsDeep(rawIn) : sanitizePublicStoreSettings(cleaned),
+          simulated: true
+        });
+      }
     }
     return res.status(503).json({ error: 'Database service credentials not configured on server' });
   }
@@ -1431,7 +1577,7 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Valid dish payload (id, name) is required' });
         }
         let dish = sanitizeDishFields(rawDish);
-        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish, userRole);
         let { data, error } = await sb.from('dishes').upsert([dish]).select();
         if (error && isMissingColumnError(error)) {
           if (String(error.message || '').includes('detail_options')) {
@@ -1472,7 +1618,7 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Valid dish payload (id, name) is required' });
         }
         let dish = sanitizeDishFields(rawDish);
-        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish, userRole);
         let { data, error } = await sb.from('dishes').insert([dish]).select();
         if (error && isMissingColumnError(error)) {
           if (String(error.message || '').includes('detail_options')) {
@@ -1513,7 +1659,7 @@ export default async function handler(req, res) {
           return res.status(400).json({ error: 'Dish ID and updates payload are required' });
         }
         let updates = sanitizeDishFields(rawUpdates);
-        const pricingRow = await prepareAndSyncCornerPricing(sb, { id, ...rawUpdates }, { id, ...updates });
+        const pricingRow = await prepareAndSyncCornerPricing(sb, { id, ...rawUpdates }, { id, ...updates }, userRole);
         if (pricingRow) {
           updates.price = pricingRow.corner_price + pricingRow.owner_markup;
         }
@@ -2007,6 +2153,25 @@ export default async function handler(req, res) {
         }
       }
 
+      case 'get_payout_settings': {
+        const { data: rows, error } = await sb
+          .from('store_settings')
+          .select('id, settings')
+          .in('id', ['owner_private_settings', 'restaurant_config', 'main_settings']);
+        if (error) throw error;
+        const list = Array.isArray(rows) ? rows : [];
+        const privRow = list.find(r => r && r.id === 'owner_private_settings')?.settings;
+        const cfgRow = list.find(r => r && r.id === 'restaurant_config')?.settings;
+        const mainRow = list.find(r => r && r.id === 'main_settings')?.settings;
+        const payoutConfig = (privRow && privRow.payoutConfig !== undefined)
+          ? privRow.payoutConfig
+          : (cfgRow?.payoutConfig ?? mainRow?.payoutConfig ?? null);
+        const kmPayoutRate = (privRow && privRow.kmPayoutRate !== undefined)
+          ? privRow.kmPayoutRate
+          : (cfgRow?.kmPayoutRate ?? mainRow?.kmPayoutRate ?? null);
+        return res.status(200).json({ success: true, payoutConfig, kmPayoutRate });
+      }
+
       case 'save_settings': {
         const hasPatchField = body.patch !== undefined;
         const isPatchMode = Boolean(hasPatchField && isPlainSettingsObject(body.patch));
@@ -2022,6 +2187,16 @@ export default async function handler(req, res) {
           return res.status(400).json({
             error: isPatchMode ? 'Settings patch must contain at least one field' : 'Settings object is required'
           });
+        }
+
+        const isNonOwnerCaller = userRole !== 'owner';
+        if (isNonOwnerCaller) {
+          const disallowedKeys = Object.keys(cleanIncoming).filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k));
+          if (disallowedKeys.length > 0) {
+            return res.status(403).json({
+              error: `Forbidden: Owner role required to modify ${disallowedKeys.join(', ')}`
+            });
+          }
         }
 
         // Always fetch existing live settings before writing; abort with 503 on transient DB failure.
@@ -2062,7 +2237,6 @@ export default async function handler(req, res) {
           settings.kitchenPrepMaxMins = maxMins;
         }
 
-        const isNonOwnerCaller = userRole !== 'owner';
         // Protect owner-managed payoutConfig & kmPayoutRate from non-owner callers
         if (isNonOwnerCaller) {
           if (existingSettings.payoutConfig !== undefined) {
@@ -2076,6 +2250,8 @@ export default async function handler(req, res) {
             delete settings.kmPayoutRate;
           }
         }
+        delete settings.ownerPin;
+        delete settings.ownerPinHash;
 
         // Always preserve server-owned corner maps and existing mainCornerImage unless explicitly updated
         if (isPlainSettingsObject(existingSettings.cornerPrepTimes)) {
@@ -2129,9 +2305,21 @@ export default async function handler(req, res) {
         }
 
         const now = new Date().toISOString();
+        const privateSettingsPayload = {};
+        if (settings.payoutConfig !== undefined) privateSettingsPayload.payoutConfig = settings.payoutConfig;
+        if (settings.kmPayoutRate !== undefined) privateSettingsPayload.kmPayoutRate = settings.kmPayoutRate;
+        const publicSettingsForDb = stripPrivateSettingsKeys(settings);
+
+        if (!isNonOwnerCaller && Object.keys(privateSettingsPayload).length > 0) {
+          const { error: privErr } = await sb.from('store_settings').upsert([
+            { id: 'owner_private_settings', settings: privateSettingsPayload, updated_at: now }
+          ], { onConflict: 'id' });
+          if (privErr) throw privErr;
+        }
+
         const { data, error } = await sb.from('store_settings').upsert([
-          { id: 'restaurant_config', settings, updated_at: now },
-          { id: 'main_settings', settings, updated_at: now }
+          { id: 'restaurant_config', settings: publicSettingsForDb, updated_at: now },
+          { id: 'main_settings', settings: publicSettingsForDb, updated_at: now }
         ], { onConflict: 'id' }).select();
         if (error) throw error;
         invalidateCheckoutSettingsCache();
@@ -2139,7 +2327,10 @@ export default async function handler(req, res) {
         invalidateOrderActionMemoryCache({ invalidateSettings: true, preserveSyncOrders: true });
         invalidateKitchenStoreSettingsCache();
         invalidateAdminStoreSettingsCache();
-        return res.status(200).json({ success: true, settings, data });
+        const responseSettings = isNonOwnerCaller
+          ? sanitizePublicStoreSettings(publicSettingsForDb)
+          : settings;
+        return res.status(200).json({ success: true, settings: responseSettings, data });
       }
 
       case 'save_category_images': {

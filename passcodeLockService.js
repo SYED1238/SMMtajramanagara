@@ -12,7 +12,6 @@ export function initIosPasscodeLock(options) {
     keypadEl,
     subtitleEl,
     hintEl,
-    defaultCode = '',
     minLength = 4,
     maxLength = 4,
     verifyingLabel = 'Verifying passcode...',
@@ -73,7 +72,7 @@ export function initIosPasscodeLock(options) {
     }
 
     try {
-      const isValid = onVerify ? await onVerify(pinCompleted) : (pinCompleted === defaultCode);
+      const isValid = (typeof onVerify === 'function') ? Boolean(await onVerify(pinCompleted)) : false;
       dotsEl.classList.remove('verifying');
       if (subtitleEl) subtitleEl.classList.remove('verifying');
       if (isValid) {

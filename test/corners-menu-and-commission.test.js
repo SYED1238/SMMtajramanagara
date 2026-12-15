@@ -175,6 +175,8 @@ test('dataService calculates Customer (Main + Commission) vs Corner (Main only) 
 test('Dual-API admin-store & corner_poll enforce Main Price + Commission on save and strip Commission when Corner gets order', async () => {
   const adminToken = createNodeAdminToken(undefined, 'admin');
   const cfAdminToken = createCfAdminToken(undefined, 'admin');
+  const ownerToken = createNodeAdminToken(undefined, 'owner');
+  const cfOwnerToken = createCfAdminToken(undefined, 'owner');
   const cornerToken = createNodeAdminToken(undefined, 'corner', { cornerId: 'fast-food' });
   const cfCornerToken = createCfAdminToken(undefined, 'corner', { SESSION_SECRET: process.env.SESSION_SECRET }, { cornerId: 'fast-food' });
 
@@ -191,8 +193,28 @@ test('Dual-API admin-store & corner_poll enforce Main Price + Commission on save
     }
   };
 
-  const { req: addReq, res: addRes } = createMockReqRes({
+  // Non-owner kitchen admin cannot set corner_price or owner_markup commission
+  const { req: adminAddReq, res: adminAddRes } = createMockReqRes({
     headers: { authorization: `Bearer ${adminToken}` },
+    body: dishBody
+  });
+  await nodeAdminStoreHandler(adminAddReq, adminAddRes);
+  assert.strictEqual(adminAddRes.statusCode, 200);
+  assert.strictEqual(adminAddRes.data.data[0].corner_price, undefined);
+  assert.strictEqual(adminAddRes.data.data[0].owner_markup, undefined);
+
+  const cfAdminAddRes = await cfAdminStoreHandler(createCfContext({
+    headers: { authorization: `Bearer ${cfAdminToken}` },
+    body: dishBody
+  }));
+  assert.strictEqual(cfAdminAddRes.status, 200);
+  const cfAdminAddJson = await cfAdminAddRes.json();
+  assert.strictEqual(cfAdminAddJson.data[0].corner_price, undefined);
+  assert.strictEqual(cfAdminAddJson.data[0].owner_markup, undefined);
+
+  // Executive Owner sets authoritative corner_price + owner_markup
+  const { req: addReq, res: addRes } = createMockReqRes({
+    headers: { authorization: `Bearer ${ownerToken}` },
     body: dishBody
   });
   await nodeAdminStoreHandler(addReq, addRes);
@@ -202,7 +224,7 @@ test('Dual-API admin-store & corner_poll enforce Main Price + Commission on save
   assert.strictEqual(addRes.data.data[0].owner_markup, 25);
 
   const cfAddRes = await cfAdminStoreHandler(createCfContext({
-    headers: { authorization: `Bearer ${cfAdminToken}` },
+    headers: { authorization: `Bearer ${cfOwnerToken}` },
     body: dishBody
   }));
   assert.strictEqual(cfAddRes.status, 200);

@@ -3,7 +3,7 @@
  * POST /api/cashfree-payout
  * Initiates automated end-of-day UPI transfer to delivery rider PhonePe/VPA.
  */
-import { verifyAdminToken } from './_auth.js';
+import { verifyAdminToken, isOriginAllowed } from './_auth.js';
 import { initiateRiderPayout, savePayoutRollbackSnapshot } from './_cashfree.js';
 import { invalidateRidersListCache } from './admin-store.js';
 
@@ -33,46 +33,11 @@ function pruneCompletedPayoutCache() {
   }
 }
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
-
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
-}
-
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, req.__testEnv || process.env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -135,7 +100,8 @@ export default async function handler(req, res) {
 
     inFlightRiderPayouts.add(cleanPin);
     try {
-      const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+      const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
+      const isTestEnv = !isProdEnv && process.env?.NODE_ENV === 'test';
       const injectedSb = isTestEnv && req?.sb ? req.sb : null;
       const supabaseUrl = process.env?.VITE_SUPABASE_URL || process.env?.SUPABASE_URL;
       const serviceKey = process.env?.SUPABASE_SERVICE_ROLE_KEY;
@@ -167,9 +133,13 @@ export default async function handler(req, res) {
             const { data: settingsRows } = await sb
               .from('store_settings')
               .select('id, settings')
-              .in('id', ['restaurant_config', 'main_settings']);
-            const primarySettingsRow = (settingsRows || []).find(r => r.id === 'restaurant_config') || (settingsRows || [])[0];
-            const minRaw = primarySettingsRow?.settings?.payoutConfig?.minCashfreeUpiPayout;
+              .in('id', ['owner_private_settings', 'restaurant_config', 'main_settings']);
+            const privRow = (settingsRows || []).find(r => r.id === 'owner_private_settings');
+            const cfgRow = (settingsRows || []).find(r => r.id === 'restaurant_config');
+            const fallbackRow = (settingsRows || [])[0];
+            const minRaw = privRow?.settings?.payoutConfig?.minCashfreeUpiPayout
+              ?? cfgRow?.settings?.payoutConfig?.minCashfreeUpiPayout
+              ?? fallbackRow?.settings?.payoutConfig?.minCashfreeUpiPayout;
             const minCashfreePayout = (minRaw !== undefined && minRaw !== null && Number.isFinite(Number(minRaw)))
               ? Math.max(0, Number(minRaw))
               : 500;

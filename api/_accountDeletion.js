@@ -9,7 +9,15 @@
  * while preserving financial/order records in anonymized form for GST/tax/fraud compliance.
  */
 import crypto from 'node:crypto';
-import { getSigningSecret, signPayload, verifySignedPayload } from './_auth.js';
+import {
+  ALLOWED_ORIGINS,
+  isOriginAllowed,
+  getSigningSecret,
+  signPayload,
+  verifySignedPayload
+} from './_auth.js';
+
+export { ALLOWED_ORIGINS, isOriginAllowed };
 
 const WEB_REQUEST_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
 const WEB_REQUEST_MAX_PER_IP = 5;
@@ -20,41 +28,6 @@ const DEFAULT_SUPPORT_EMAIL = 'support@smmtajimperia.foodbliz.in';
 
 const webRequestRateMap = new Map();
 const consumedDeletionTokens = new Set();
-
-export const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
-
-export function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
-}
 
 export function resetDeleteAccountRateLimit() {
   webRequestRateMap.clear();
@@ -81,11 +54,10 @@ function isProdEnv(env = null) {
 }
 
 function isTestEnv(env = null) {
+  if (isProdEnv(env)) return false;
   return Boolean(
     getEnvValue(env, 'NODE_ENV') === 'test' ||
-    getEnvValue(env, 'ENVIRONMENT') === 'test' ||
-    (typeof process !== 'undefined' && process.env && process.env.npm_lifecycle_event === 'test') ||
-    (typeof process !== 'undefined' && Array.isArray(process.argv) && process.argv.some((a) => a.includes('test')))
+    getEnvValue(env, 'ENVIRONMENT') === 'test'
   );
 }
 
@@ -332,19 +304,19 @@ function resolveSafeSiteOrigin(reqOrHeaders, requestUrl, env = null) {
   if (configured) {
     try {
       const u = new URL(configured);
-      if (isOriginAllowed(u.origin)) return u.origin;
+      if (isOriginAllowed(u.origin, env)) return u.origin;
     } catch {}
   }
 
   const originHeader = getHeader(reqOrHeaders, 'origin');
-  if (originHeader && isOriginAllowed(originHeader)) {
+  if (originHeader && isOriginAllowed(originHeader, env)) {
     return originHeader.replace(/\/+$/, '');
   }
 
   if (requestUrl) {
     try {
       const u = new URL(requestUrl);
-      if (isOriginAllowed(u.origin)) return u.origin;
+      if (isOriginAllowed(u.origin, env)) return u.origin;
     } catch {}
   }
 
@@ -737,7 +709,7 @@ export async function handleAccountDeletionRequest({
   const corsHeaders = {
     'Cache-Control': 'no-store, no-cache, must-revalidate'
   };
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders['Access-Control-Allow-Origin'] = origin;
     corsHeaders['Access-Control-Allow-Methods'] = 'POST, OPTIONS';
     corsHeaders['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, x-admin-token';

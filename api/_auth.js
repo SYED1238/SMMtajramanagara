@@ -7,18 +7,76 @@ import crypto from 'node:crypto';
 
 let devEphemeralSecret = null;
 
+export const PROD_ALLOWED_ORIGINS = [
+  'https://smmtaj-ramanagara.foodbliz.in',
+  'https://smmtaj-ramanagara.pages.dev',
+  'https://smm-taj.foodbliz01.workers.dev',
+  'https://smmtaj-ramanagara.motionauralis.workers.dev'
+];
+
+export const DEV_ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:4173',
+  'http://localhost:3000',
+  'http://localhost:8788',
+  'http://127.0.0.1:8788'
+];
+
+export const ALLOWED_ORIGINS = [...PROD_ALLOWED_ORIGINS, ...DEV_ALLOWED_ORIGINS];
+
+export function isOriginAllowed(origin, env = null) {
+  if (!origin || typeof origin !== 'string') return false;
+  const appEnv = (env && env.ENVIRONMENT) || (typeof process !== 'undefined' && process.env && process.env.ENVIRONMENT);
+  const nodeEnv = (env && env.NODE_ENV) || (typeof process !== 'undefined' && process.env && process.env.NODE_ENV);
+  const isProd = appEnv === 'production' || nodeEnv === 'production';
+  const isDevOrTest = !isProd && (
+    nodeEnv === 'test' ||
+    nodeEnv === 'development' ||
+    appEnv === 'test' ||
+    appEnv === 'development'
+  );
+
+  if (PROD_ALLOWED_ORIGINS.includes(origin)) return true;
+  if (isDevOrTest && DEV_ALLOWED_ORIGINS.includes(origin)) return true;
+
+  try {
+    const url = new URL(origin);
+    const host = url.hostname.toLowerCase();
+    const isHttps = url.protocol === 'https:';
+    if (
+      isHttps && (
+        host === 'smmtaj-ramanagara.foodbliz.in' ||
+        host === 'smmtaj-ramanagara.pages.dev' ||
+        host === 'smm-taj.foodbliz01.workers.dev' ||
+        host === 'smmtaj-ramanagara.motionauralis.workers.dev'
+      )
+    ) {
+      return true;
+    }
+    if (isDevOrTest && (host === 'localhost' || host === '127.0.0.1')) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function getSigningSecret(env = null) {
   const secret = (env && env.SESSION_SECRET) || (typeof process !== 'undefined' && process.env && process.env.SESSION_SECRET);
   if (secret && secret.length >= 32 && secret !== 'change_me_to_a_random_32_character_string') {
     return secret;
   }
-  const r2Secret = (env && env.R2_SECRET_ACCESS_KEY) || (typeof process !== 'undefined' && process.env && process.env.R2_SECRET_ACCESS_KEY);
-  if (r2Secret && r2Secret.length >= 16) {
-    return r2Secret;
-  }
-  const isProd = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
-    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
-  if (isProd) {
+  const nodeEnv = (env && env.NODE_ENV) || (typeof process !== 'undefined' && process.env && process.env.NODE_ENV);
+  const appEnv = (env && env.ENVIRONMENT) || (typeof process !== 'undefined' && process.env && process.env.ENVIRONMENT);
+  const isProd = nodeEnv === 'production' || appEnv === 'production';
+  const isExplicitDevOrTest = !isProd && (
+    nodeEnv === 'development' ||
+    nodeEnv === 'test' ||
+    appEnv === 'development' ||
+    appEnv === 'test'
+  );
+  if (!isExplicitDevOrTest) {
     throw new Error('[Security] CRITICAL: Dedicated SESSION_SECRET (min 32 characters) must be configured in production environment.');
   }
   if (!devEphemeralSecret) {
@@ -44,6 +102,7 @@ export function getOwnerPin(env = null) {
 }
 
 const TOKEN_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12 hours
+export const MAX_SESSION_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -82,18 +141,21 @@ export function createAdminToken(customExpiresInMs = TOKEN_MAX_AGE_MS, role = 'a
   }
   let actualEnv = env;
   let extra = extraPayload;
-  if (env && typeof env === 'object' && (('riderPin' in env || 'cornerId' in env) && !('SESSION_SECRET' in env || 'ENVIRONMENT' in env))) {
+  if (env && typeof env === 'object' && (('riderPin' in env || 'cornerId' in env || 'firstIat' in env) && !('SESSION_SECRET' in env || 'ENVIRONMENT' in env || 'NODE_ENV' in env || 'SUPABASE_URL' in env || 'VITE_SUPABASE_URL' in env))) {
     extra = { ...env, ...extraPayload };
     actualEnv = null;
   }
   const now = Date.now();
   const validRole = ['owner', 'rider', 'corner', 'admin'].includes(role) ? role : 'admin';
+  const rawFirstIat = Number(extra?.firstIat);
+  const firstIat = Number.isFinite(rawFirstIat) && rawFirstIat > 0 ? Math.min(rawFirstIat, now) : now;
   const payload = {
     role: validRole,
     iat: now,
     exp: now + customExpiresInMs,
     nonce: crypto.randomBytes(16).toString('hex'),
-    ...(extra && typeof extra === 'object' ? extra : {})
+    ...(extra && typeof extra === 'object' ? extra : {}),
+    firstIat
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const signature = signData(payloadB64, actualEnv);
@@ -149,6 +211,9 @@ export function verifyAdminToken(reqOrHeaders, envOrRoles = null, allowedRoles =
     }
     if (typeof payload.exp !== 'number' || Date.now() > payload.exp) {
       return { valid: false, error: 'Session token has expired' };
+    }
+    if (typeof payload.firstIat === 'number' && (Date.now() - payload.firstIat > MAX_SESSION_LIFETIME_MS)) {
+      return { valid: false, error: 'Maximum session lifetime exceeded' };
     }
     return { valid: true, payload };
   } catch {
@@ -269,17 +334,25 @@ export async function authenticateCornerPin(inputPin, { cornerId = null, corners
         query = query.eq('id', normalizedTargetId);
       }
       const { data, error } = await query;
-      if (!error && Array.isArray(data)) {
+      if (error) {
+        return { matched: false, corner: null, dbError: true };
+      }
+      if (Array.isArray(data)) {
         candidates = data;
       }
-    } catch {}
+    } catch {
+      return { matched: false, corner: null, dbError: true };
+    }
   } else if (Array.isArray(cornersList)) {
     candidates = cornersList.filter(c => c && (c.corner_type ?? c.cornerType ?? 'outside') === 'outside');
+  } else {
+    return { matched: false, corner: null, unconfigured: true };
   }
 
   for (const row of candidates) {
     if (!row || !row.id) continue;
     if (normalizedTargetId && String(row.id).trim().toLowerCase() !== normalizedTargetId) continue;
+    if ((row.is_enabled_by_kitchen ?? row.isEnabledByKitchen) === false) continue;
 
     const pinHash = row.pin_hash ?? row.pinHash ?? null;
     const pinSalt = row.pin_salt ?? row.pinSalt ?? '';
@@ -308,19 +381,31 @@ export async function verifyCornerSessionActive(cornerId, { supabaseUrl = null, 
         .eq('id', cleanId)
         .eq('corner_type', 'outside')
         .maybeSingle();
-      if (error || !data) {
+      if (error) {
+        return { valid: false, corner: null, dbError: true };
+      }
+      if (!data) {
         return { valid: false, corner: null };
+      }
+      if ((data.is_enabled_by_kitchen ?? data.isEnabledByKitchen) === false) {
+        return { valid: false, corner: null, disabled: true };
       }
       return { valid: true, corner: buildSafeCornerAuthProfile(data) };
     } catch {
-      return { valid: false, corner: null };
+      return { valid: false, corner: null, dbError: true };
     }
   }
 
   if (Array.isArray(cornersList)) {
     const matched = cornersList.find(c => c && String(c.id).trim().toLowerCase() === cleanId && (c.corner_type ?? c.cornerType ?? 'outside') === 'outside');
-    return matched ? { valid: true, corner: buildSafeCornerAuthProfile(matched) } : { valid: false, corner: null };
+    if (!matched) {
+      return { valid: false, corner: null };
+    }
+    if ((matched.is_enabled_by_kitchen ?? matched.isEnabledByKitchen) === false) {
+      return { valid: false, corner: null, disabled: true };
+    }
+    return { valid: true, corner: buildSafeCornerAuthProfile(matched) };
   }
 
-  return { valid: true, corner: null };
+  return { valid: false, corner: null, unconfigured: true };
 }

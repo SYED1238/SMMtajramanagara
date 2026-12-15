@@ -97,7 +97,14 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
       }
     };
 
-    let liveDbSettings = structuredClone(initialLiveSettings);
+    const storeRows = {
+      restaurant_config: structuredClone(initialLiveSettings),
+      main_settings: structuredClone(initialLiveSettings),
+      owner_private_settings: {
+        kmPayoutRate: initialLiveSettings.kmPayoutRate,
+        payoutConfig: structuredClone(initialLiveSettings.payoutConfig)
+      }
+    };
 
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
@@ -105,16 +112,23 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
       if (u.includes('/rest/v1/store_settings')) {
         if (method === 'GET') {
           const isSingle = String(init.headers?.accept || init.headers?.Accept || '').includes('vnd.pgrst.object');
-          const row = { id: 'restaurant_config', settings: liveDbSettings };
-          return new Response(JSON.stringify(isSingle ? row : [row]), {
+          let targetId = 'restaurant_config';
+          if (u.includes('owner_private_settings')) targetId = 'owner_private_settings';
+          else if (u.includes('main_settings')) targetId = 'main_settings';
+          const row = storeRows[targetId] ? { id: targetId, settings: structuredClone(storeRows[targetId]) } : null;
+          return new Response(JSON.stringify(isSingle ? row : (row ? [row] : [])), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
           });
         }
         if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
           const parsed = JSON.parse(String(init.body || '[]'));
-          const first = Array.isArray(parsed) ? parsed[0] : parsed;
-          liveDbSettings = structuredClone(first.settings);
+          const rows = Array.isArray(parsed) ? parsed : [parsed];
+          for (const item of rows) {
+            if (item?.id && item?.settings) {
+              storeRows[item.id] = structuredClone(item.settings);
+            }
+          }
           return new Response(JSON.stringify(parsed), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
@@ -126,12 +140,21 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
 
     try {
       const nodeAdminToken = createAdminToken('admin');
+      const nodeOwnerToken = createAdminToken('owner');
       const cfAdminToken = createCloudflareAdminToken(3600000, 'admin', mockEnv);
       const cfOwnerToken = createCloudflareAdminToken(3600000, 'owner', mockEnv);
 
-      // 1a. Node API: Kitchen Admin patches Delivery Radius only
-      const { req: radiusReq, res: radiusRes } = createMockReqRes({
+      // 1a-pre. Kitchen Admin attempting to modify delivery rules is blocked (403)
+      const { req: adminBlockedReq, res: adminBlockedRes } = createMockReqRes({
         headers: { authorization: `Bearer ${nodeAdminToken}` },
+        body: { action: 'save_settings', patch: { deliveryRadiusKm: 12 } }
+      });
+      await nodeAdminStoreHandler(adminBlockedReq, adminBlockedRes);
+      assert.equal(adminBlockedRes.statusCode, 403);
+
+      // 1a. Node API: Owner patches Delivery Radius only
+      const { req: radiusReq, res: radiusRes } = createMockReqRes({
+        headers: { authorization: `Bearer ${nodeOwnerToken}` },
         body: {
           action: 'save_settings',
           patch: {
@@ -145,16 +168,17 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
       });
       await nodeAdminStoreHandler(radiusReq, radiusRes);
       assert.equal(radiusRes.statusCode, 200);
-      assert.equal(liveDbSettings.deliveryRadiusKm, 12);
-      assert.equal(liveDbSettings.deliveryBaseRadiusKm, 5);
-      assert.equal(liveDbSettings.openTime, '9:30 AM');
-      assert.equal(liveDbSettings.closeTime, '11:45 PM');
-      assert.equal(liveDbSettings.statusNotice, initialLiveSettings.statusNotice);
-      assert.deepEqual(liveDbSettings.cornerDistanceConfigs, initialLiveSettings.cornerDistanceConfigs);
-      assert.deepEqual(liveDbSettings.cornerPrepTimes, initialLiveSettings.cornerPrepTimes);
-      assert.equal(liveDbSettings.mainCornerImage, initialLiveSettings.mainCornerImage);
-      assert.deepEqual(liveDbSettings.payoutConfig, initialLiveSettings.payoutConfig);
-      assert.deepEqual(liveDbSettings.payoutConfig.undeliveredCompensation, { mode: 'custom', customAmount: 35 });
+      assert.equal(storeRows.restaurant_config.deliveryRadiusKm, 12);
+      assert.equal(storeRows.restaurant_config.deliveryBaseRadiusKm, 5);
+      assert.equal(storeRows.restaurant_config.openTime, '9:30 AM');
+      assert.equal(storeRows.restaurant_config.closeTime, '11:45 PM');
+      assert.equal(storeRows.restaurant_config.statusNotice, initialLiveSettings.statusNotice);
+      assert.deepEqual(storeRows.restaurant_config.cornerDistanceConfigs, initialLiveSettings.cornerDistanceConfigs);
+      assert.deepEqual(storeRows.restaurant_config.cornerPrepTimes, initialLiveSettings.cornerPrepTimes);
+      assert.equal(storeRows.restaurant_config.mainCornerImage, initialLiveSettings.mainCornerImage);
+      assert.equal(storeRows.restaurant_config.payoutConfig, undefined, 'restaurant_config must strip private payoutConfig');
+      assert.deepEqual(storeRows.owner_private_settings.payoutConfig, initialLiveSettings.payoutConfig);
+      assert.deepEqual(storeRows.owner_private_settings.payoutConfig.undeliveredCompensation, { mode: 'custom', customAmount: 35 });
 
       // 1b. Cloudflare API: Kitchen Admin patches Rush Pause only
       const pauseUntil = Date.now() + 25 * 60 * 1000;
@@ -175,13 +199,13 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
         env: mockEnv
       });
       assert.equal(cfRushRes.status, 200);
-      assert.equal(liveDbSettings.isRushPaused, true);
-      assert.equal(liveDbSettings.pauseMinutes, 25);
-      assert.equal(liveDbSettings.deliveryRadiusKm, 12);
-      assert.equal(liveDbSettings.openTime, '9:30 AM');
-      assert.deepEqual(liveDbSettings.cornerDistanceConfigs, initialLiveSettings.cornerDistanceConfigs);
-      assert.deepEqual(liveDbSettings.payoutConfig, initialLiveSettings.payoutConfig);
-      assert.deepEqual(liveDbSettings.payoutConfig.undeliveredCompensation, { mode: 'custom', customAmount: 35 });
+      assert.equal(storeRows.restaurant_config.isRushPaused, true);
+      assert.equal(storeRows.restaurant_config.pauseMinutes, 25);
+      assert.equal(storeRows.restaurant_config.deliveryRadiusKm, 12);
+      assert.equal(storeRows.restaurant_config.openTime, '9:30 AM');
+      assert.deepEqual(storeRows.restaurant_config.cornerDistanceConfigs, initialLiveSettings.cornerDistanceConfigs);
+      assert.deepEqual(storeRows.owner_private_settings.payoutConfig, initialLiveSettings.payoutConfig);
+      assert.deepEqual(storeRows.owner_private_settings.payoutConfig.undeliveredCompensation, { mode: 'custom', customAmount: 35 });
 
       // 1c. Owner patches only payoutConfig.undeliveredCompensation.mode -> sibling fields survive via deep-merge
       const cfSubPatchRes = await cfAdminStoreHandler({
@@ -200,10 +224,10 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
         env: mockEnv
       });
       assert.equal(cfSubPatchRes.status, 200);
-      assert.equal(liveDbSettings.payoutConfig.undeliveredCompensation.mode, 'full');
-      assert.equal(liveDbSettings.payoutConfig.undeliveredCompensation.customAmount, 35, 'deep-merge must preserve customAmount');
-      assert.deepEqual(liveDbSettings.payoutConfig.tieredStandard, initialLiveSettings.payoutConfig.tieredStandard, 'deep-merge must preserve tieredStandard');
-      assert.equal(liveDbSettings.payoutConfig.minCashfreeUpiPayout, 750, 'deep-merge must preserve minCashfreeUpiPayout');
+      assert.equal(storeRows.owner_private_settings.payoutConfig.undeliveredCompensation.mode, 'full');
+      assert.equal(storeRows.owner_private_settings.payoutConfig.undeliveredCompensation.customAmount, 35, 'deep-merge must preserve customAmount');
+      assert.deepEqual(storeRows.owner_private_settings.payoutConfig.tieredStandard, initialLiveSettings.payoutConfig.tieredStandard, 'deep-merge must preserve tieredStandard');
+      assert.equal(storeRows.owner_private_settings.payoutConfig.minCashfreeUpiPayout, 750, 'deep-merge must preserve minCashfreeUpiPayout');
 
       // 1d. Legacy body.settings freshness guard: stale DEFAULT_SETTINGS + DEFAULT_PAYOUT_CONFIG blob without allowOverwriteDefaults
       //     must NOT overwrite customized live payoutConfig or delivery rules!
@@ -225,13 +249,13 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
         env: mockEnv
       });
       assert.equal(cfStaleLegacyRes.status, 200);
-      assert.equal(liveDbSettings.storeOpen, false, 'explicit non-default toggle in legacy payload still applies');
-      assert.equal(liveDbSettings.deliveryRadiusKm, 12, 'stale default deliveryRadiusKm=7 must not overwrite customized 12km');
-      assert.equal(liveDbSettings.deliveryFeeStandard, 55, 'stale default deliveryFeeStandard=40 must not overwrite customized 55');
-      assert.equal(liveDbSettings.freeDeliveryThreshold, 399, 'stale default threshold=250 must not overwrite customized 399');
-      assert.equal(liveDbSettings.openTime, '9:30 AM', 'stale default openTime must not overwrite customized 9:30 AM');
-      assert.equal(liveDbSettings.payoutConfig.tieredStandard.basePay, 35, 'stale default payoutConfig must not overwrite customized basePay=35');
-      assert.equal(liveDbSettings.payoutConfig.minCashfreeUpiPayout, 750, 'stale default payoutConfig must not overwrite minCashfreeUpiPayout');
+      assert.equal(storeRows.restaurant_config.storeOpen, false, 'explicit non-default toggle in legacy payload still applies');
+      assert.equal(storeRows.restaurant_config.deliveryRadiusKm, 12, 'stale default deliveryRadiusKm=7 must not overwrite customized 12km');
+      assert.equal(storeRows.restaurant_config.deliveryFeeStandard, 55, 'stale default deliveryFeeStandard=40 must not overwrite customized 55');
+      assert.equal(storeRows.restaurant_config.freeDeliveryThreshold, 399, 'stale default threshold=250 must not overwrite customized 399');
+      assert.equal(storeRows.restaurant_config.openTime, '9:30 AM', 'stale default openTime must not overwrite customized 9:30 AM');
+      assert.equal(storeRows.owner_private_settings.payoutConfig.tieredStandard.basePay, 35, 'stale default payoutConfig must not overwrite customized basePay=35');
+      assert.equal(storeRows.owner_private_settings.payoutConfig.minCashfreeUpiPayout, 750, 'stale default payoutConfig must not overwrite minCashfreeUpiPayout');
     } finally {
       globalThis.fetch = prevFetch;
       if (prevEnv.SESSION_SECRET === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = prevEnv.SESSION_SECRET;
@@ -433,14 +457,14 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
     };
 
     try {
-      const nodeAdminToken = createAdminToken('admin');
-      const cfAdminToken = createCloudflareAdminToken(3600000, 'admin', mockEnv);
+      const nodeOwnerToken = createAdminToken('owner');
+      const cfOwnerToken = createCloudflareAdminToken(3600000, 'owner', mockEnv);
 
       for (const failMode of ['primary_500', 'primary_throw', 'fallback_500']) {
         readFailMode = failMode;
 
         const { req, res } = createMockReqRes({
-          headers: { authorization: `Bearer ${nodeAdminToken}` },
+          headers: { authorization: `Bearer ${nodeOwnerToken}` },
           body: { action: 'save_settings', patch: { deliveryRadiusKm: 10 } }
         });
         await nodeAdminStoreHandler(req, res);
@@ -450,7 +474,7 @@ test('STORE SETTINGS MERGE-ONLY SAVE, FRESHNESS GUARD & PRE-SYNC LOCK SUITE', as
         const cfResp = await cfAdminStoreHandler({
           request: new Request('https://smmtaj.foodbliz.in/api/admin-store', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfAdminToken}` },
+            headers: { 'Content-Type': 'application/json', authorization: `Bearer ${cfOwnerToken}` },
             body: JSON.stringify({ action: 'save_settings', patch: { deliveryRadiusKm: 10 } })
           }),
           env: mockEnv

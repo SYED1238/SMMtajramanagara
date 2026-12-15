@@ -26,7 +26,7 @@ export async function onRequest(context) {
 
   const corsHeaders = new Headers();
   corsHeaders.set('Cache-Control', 'no-store, no-cache, must-revalidate');
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');

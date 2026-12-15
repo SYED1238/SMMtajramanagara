@@ -234,11 +234,10 @@ export async function fetchLiveRoadRoute(lat1, lng1, lat2, lng2, options = {}) {
     source: 'calibrated_road'
   };
 
-  const isTestRuntime = typeof process !== 'undefined' && Boolean(process?.env) && (
-    process.env.NODE_ENV === 'test' ||
-    process.env.npm_lifecycle_event === 'test' ||
-    (Array.isArray(process.argv) && process.argv.some(a => typeof a === 'string' && a.includes('test')))
+  const isProdRuntime = typeof process !== 'undefined' && Boolean(process?.env) && (
+    process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'
   );
+  const isTestRuntime = !isProdRuntime && typeof process !== 'undefined' && Boolean(process?.env) && process.env.NODE_ENV === 'test';
   const allowNetwork = Boolean(options.forceNetwork || globalThis.__ENABLE_TEST_LIVE_ROAD_ROUTING__ || !isTestRuntime);
   if (!allowNetwork || typeof fetch === 'undefined') {
     return fallbackResult;

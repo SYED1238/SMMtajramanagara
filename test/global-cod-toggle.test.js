@@ -325,7 +325,9 @@ test('KITCHEN GLOBAL COD ON/OFF TOGGLE — FULL E2E PARITY SUITE (SMM)', async (
 
     try {
       const adminToken = createAdminToken('admin');
+      const ownerToken = createAdminToken('owner');
       const cfAdminToken = createCfAdminToken(3600000, 'admin', process.env);
+      const cfOwnerToken = createCfAdminToken(3600000, 'owner', process.env);
 
       // Issue a valid checkout token BEFORE COD is turned off
       const stalePreToggleToken = signPayload({
@@ -337,10 +339,19 @@ test('KITCHEN GLOBAL COD ON/OFF TOGGLE — FULL E2E PARITY SUITE (SMM)', async (
         verifiedAt: Date.now()
       });
 
-      // 1. Kitchen Admin turns COD OFF via save_settings (Node)
-      const { req: saveOffReq, res: saveOffRes } = createMockReqRes({
+      // 0. Non-owner kitchen admin MUST be blocked (403) from toggling codEnabled
+      const { req: adminBlockedReq, res: adminBlockedRes } = createMockReqRes({
         url: '/api/admin-store',
         headers: { authorization: `Bearer ${adminToken}` },
+        body: { action: 'save_settings', settings: { storeOpen: true, codEnabled: false } }
+      });
+      await nodeAdminStoreHandler(adminBlockedReq, adminBlockedRes);
+      assert.strictEqual(adminBlockedRes.statusCode, 403);
+
+      // 1. Executive Owner turns COD OFF via save_settings (Node)
+      const { req: saveOffReq, res: saveOffRes } = createMockReqRes({
+        url: '/api/admin-store',
+        headers: { authorization: `Bearer ${ownerToken}` },
         body: { action: 'save_settings', settings: { storeOpen: true, codEnabled: false } }
       });
       await nodeAdminStoreHandler(saveOffReq, saveOffRes);
@@ -408,11 +419,21 @@ test('KITCHEN GLOBAL COD ON/OFF TOGGLE — FULL E2E PARITY SUITE (SMM)', async (
       assert.strictEqual(cfStaleRes.status, 403);
       assert.strictEqual(cfStaleJson.code, 'COD_DISABLED_GLOBAL');
 
-      // 5. Kitchen Admin turns COD back ON -> eligibility & COD order creation succeed on both Node and CF
-      const cfOnRes = await cfAdminStoreHandler({
+      // 5. Executive Owner turns COD back ON -> eligibility & COD order creation succeed on both Node and CF
+      const cfAdminBlockedOnRes = await cfAdminStoreHandler({
         request: new Request('https://smmtaj-ramanagara.foodbliz.in/api/admin-store', {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${cfAdminToken}` },
+          body: JSON.stringify({ action: 'save_settings', settings: { storeOpen: true, codEnabled: true } })
+        }),
+        env: process.env
+      });
+      assert.strictEqual(cfAdminBlockedOnRes.status, 403);
+
+      const cfOnRes = await cfAdminStoreHandler({
+        request: new Request('https://smmtaj-ramanagara.foodbliz.in/api/admin-store', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${cfOwnerToken}` },
           body: JSON.stringify({ action: 'save_settings', settings: { storeOpen: true, codEnabled: true } })
         }),
         env: process.env

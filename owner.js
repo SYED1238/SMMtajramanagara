@@ -7,8 +7,6 @@ import { dataService, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplay
 import {
   escapeHtml,
   sanitizePhone,
-  hashPasscode,
-  DEFAULT_OWNER_PIN_HASH,
   isStaffSessionActive,
   setStaffSessionActive,
   clearStaffSession,
@@ -457,9 +455,6 @@ export function isOnlineOrderPayment(order) {
  * Validates whether an active owner session exists with a cryptographically valid token.
  */
 function isOwnerSessionValid() {
-  if (typeof window !== 'undefined' && window.location.hostname === 'localhost' && new URLSearchParams(window.location.search).has('preview')) {
-    return true;
-  }
   if (!isStaffSessionActive('owner')) return false;
   if (typeof sessionStorage === 'undefined') return false;
   const token = sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token');
@@ -492,77 +487,6 @@ if (typeof document !== 'undefined') {
 
   // Check existing session using cryptographic token and expiry validation
   if (isOwnerSessionValid()) {
-    const isPreview = window.location.hostname === 'localhost' && new URLSearchParams(window.location.search).has('preview');
-    const existingRiders = (function() {
-      try {
-        const raw = localStorage.getItem('quickbite_riders');
-        return raw ? JSON.parse(raw) : [];
-      } catch { return []; }
-    })();
-
-    if (isPreview && (dataService.getOrders().length === 0 || existingRiders.length > 4)) {
-      try {
-        const now = new Date().toISOString();
-        const mockRiders = [
-          { pin: '3141', name: 'Imran K.', phone: '+91 98451 31410', vehicle: '🏍️ Honda Activa 6G', avatar: '🏍️', status: 'online' },
-          { pin: '5262', name: 'Arjun S.', phone: '+91 97401 52620', vehicle: '🏍️ Bajaj Pulsar 150', avatar: '🏍️', status: 'online' },
-          { pin: '4455', name: 'Salman Ahmed', phone: '+91 96666 55555', vehicle: '🛵 TVS Jupiter', avatar: '🛵', status: 'online' },
-          { pin: '8811', name: 'Arif Khan', phone: '+91 95555 44444', vehicle: '⚡ Ather 450X EV', avatar: '⚡', status: 'online' }
-        ];
-        const mockOrders = [
-          {
-            id: 'ord_preview_1',
-            cleanId: '#TAJ-1042',
-            createdAt: now,
-            customerName: 'Rahul Sharma',
-            phone: '9876543210',
-            deliveryAddress: 'MG Road, Near Old Bus Stand, Ramanagara',
-            addressDetails: { distanceKm: 1.8 },
-            items: [{ name: 'Chicken Biryani Full', quantity: 2, price: 320 }, { name: 'Mughlai Chicken Curry', quantity: 1, price: 280 }],
-            total: 920,
-            paymentMethod: 'COD',
-            status: 'delivered',
-            assignedRiderPin: '3141',
-            assignedRiderName: 'Imran K.'
-          },
-          {
-            id: 'ord_preview_2',
-            cleanId: '#TAJ-1043',
-            createdAt: now,
-            customerName: 'Priya Reddy',
-            phone: '9876543212',
-            deliveryAddress: 'Ijoor Circle, BM Road, Ramanagara',
-            addressDetails: { distanceKm: 2.4 },
-            items: [{ name: 'Butter Naan', quantity: 4, price: 40 }, { name: 'Paneer Butter Masala', quantity: 1, price: 240 }],
-            total: 400,
-            paymentMethod: 'Online UPI',
-            isPaidOnline: true,
-            status: 'delivered',
-            assignedRiderPin: '3141',
-            assignedRiderName: 'Imran K.'
-          },
-          {
-            id: 'ord_preview_3',
-            cleanId: '#TAJ-1044',
-            createdAt: now,
-            customerName: 'Mohammed Zeeshan',
-            phone: '9876543213',
-            deliveryAddress: 'Railway Colony, Near Old Station, Ramanagara',
-            addressDetails: { distanceKm: 1.2 },
-            items: [{ name: 'Chicken 65', quantity: 1, price: 260 }],
-            total: 260,
-            paymentMethod: 'COD',
-            status: 'cooking',
-            assignedRiderPin: '5262',
-            assignedRiderName: 'Arjun S.'
-          }
-        ];
-        localStorage.setItem('quickbite_orders', JSON.stringify(mockOrders));
-        localStorage.setItem('quickbite_riders', JSON.stringify(mockRiders));
-      } catch (e) {
-        console.warn('Preview mock setup:', e);
-      }
-    }
     unlockOwnerPortal();
   } else {
     showPasscodeLock();
@@ -730,15 +654,9 @@ async function verifyOwnerPin(pin) {
   const cleanPin = String(pin || '').trim();
   if (!cleanPin) return;
 
-  const settings = dataService.getSettings();
-  const inputHash = await hashPasscode(cleanPin);
-  const targetHash = settings.ownerPinHash || DEFAULT_OWNER_PIN_HASH;
-  const legacyPin = settings.ownerPin ? String(settings.ownerPin).trim() : null;
-
   let isValid = false;
-  let serverHandled = false;
 
-  // 1. Authenticate with server first to support custom OWNER_PIN secrets and get signed token
+  // Authenticate strictly with server /api/admin-auth to verify OWNER_PIN and obtain signed JWT
   if (typeof fetch !== 'undefined') {
     try {
       const authRes = await fetch('/api/admin-auth', {
@@ -753,35 +671,10 @@ async function verifyOwnerPin(pin) {
           sessionStorage.setItem('quickbite_admin_token', authData.token);
           sessionStorage.setItem('quickbite_owner_token', authData.token);
           isValid = true;
-          serverHandled = true;
-        } else if (authData?.token && authData.role !== 'owner') {
-          // Reject non-owner roles (e.g. kitchen staff admin PIN 8899) on the Owner Executive Portal
-          serverHandled = true;
-          isValid = false;
         }
-      } else {
-        // Server definitively rejected this PIN (401, 403, etc.)
-        serverHandled = true;
-        isValid = false;
       }
     } catch (e) {
-      if (e?.code === 'ERR_INVALID_URL' || String(e?.message).includes('Failed to parse URL')) {
-        serverHandled = false;
-      } else {
-        console.warn('[OwnerAuth] Server verification network error:', e);
-        serverHandled = true;
-        isValid = false;
-      }
-    }
-  }
-
-  // 2. Offline fallback strictly for Node.js test environments lacking relative URL support
-  if (!serverHandled && typeof window === 'undefined') {
-    if (targetHash && inputHash === targetHash) {
-      isValid = true;
-    } else if (legacyPin && cleanPin === legacyPin) {
-      isValid = true;
-    } else {
+      console.warn('[OwnerAuth] Server verification network error:', e);
       isValid = false;
     }
   }
@@ -789,14 +682,6 @@ async function verifyOwnerPin(pin) {
   if (isValid) {
     ownerFailedAttempts = 0;
     ownerLockoutUntil = 0;
-    // If legacy plaintext pin was used, migrate to salted hash and delete plaintext
-    if (settings.ownerPin) {
-      settings.ownerPinHash = inputHash;
-      delete settings.ownerPin;
-      if (dataService._hasSyncedLiveSettings === true && typeof dataService.patchSettings === 'function') {
-        dataService.patchSettings({ ownerPinHash: inputHash, ownerPin: null });
-      }
-    }
 
     setStaffSessionActive('owner');
     unlockOwnerPortal();

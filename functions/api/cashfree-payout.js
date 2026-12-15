@@ -39,7 +39,7 @@ export async function onRequest(context) {
   const origin = request.headers.get('origin');
 
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -100,7 +100,12 @@ export async function onRequest(context) {
 
     inFlightRiderPayouts.add(cleanPin);
     try {
-      const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+      const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+      const isTestEnv = !isProdEnv && Boolean(
+        env?.NODE_ENV === 'test' ||
+        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
+      );
       const injectedSb = isTestEnv && context?.sb ? context.sb : null;
       const supabaseUrl = env?.VITE_SUPABASE_URL || env?.SUPABASE_URL || (typeof process !== 'undefined' ? (process.env?.VITE_SUPABASE_URL || process.env?.SUPABASE_URL) : null);
       const serviceKey = env?.SUPABASE_SERVICE_ROLE_KEY || (typeof process !== 'undefined' ? process.env?.SUPABASE_SERVICE_ROLE_KEY : null);
@@ -132,9 +137,13 @@ export async function onRequest(context) {
             const { data: settingsRows } = await sb
               .from('store_settings')
               .select('id, settings')
-              .in('id', ['restaurant_config', 'main_settings']);
-            const primarySettingsRow = (settingsRows || []).find(r => r.id === 'restaurant_config') || (settingsRows || [])[0];
-            const minRaw = primarySettingsRow?.settings?.payoutConfig?.minCashfreeUpiPayout;
+              .in('id', ['owner_private_settings', 'restaurant_config', 'main_settings']);
+            const privRow = (settingsRows || []).find(r => r.id === 'owner_private_settings');
+            const cfgRow = (settingsRows || []).find(r => r.id === 'restaurant_config');
+            const fallbackRow = (settingsRows || [])[0];
+            const minRaw = privRow?.settings?.payoutConfig?.minCashfreeUpiPayout
+              ?? cfgRow?.settings?.payoutConfig?.minCashfreeUpiPayout
+              ?? fallbackRow?.settings?.payoutConfig?.minCashfreeUpiPayout;
             const minCashfreePayout = (minRaw !== undefined && minRaw !== null && Number.isFinite(Number(minRaw)))
               ? Math.max(0, Number(minRaw))
               : 500;

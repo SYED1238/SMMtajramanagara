@@ -139,8 +139,19 @@ describe('PHASE 3 CORNERS STORE, POLL SILENCE, PUBG LOBBY & LEDGER SUITE', () =>
       delete globalThis.__TEST_CORNERS__;
     }
 
-    const { req: colReq, res: colRes } = createMockReqRes({
+    const { req: adminBlockedReq, res: adminBlockedRes } = createMockReqRes({
       headers: { authorization: `Bearer ${adminToken}` },
+      body: {
+        action: 'save_corner',
+        simulateCorners: simCorners,
+        corner: { id: 'fresh-juice', name: 'Fresh Juice', corner_type: 'outside', pin: '5151' }
+      }
+    });
+    await nodeAdminStoreHandler(adminBlockedReq, adminBlockedRes);
+    assert.strictEqual(adminBlockedRes.statusCode, 403);
+
+    const { req: colReq, res: colRes } = createMockReqRes({
+      headers: { authorization: `Bearer ${ownerToken}` },
       body: {
         action: 'save_corner',
         simulateCorners: simCorners,

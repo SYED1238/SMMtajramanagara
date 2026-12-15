@@ -13,7 +13,7 @@ export async function onRequest(context) {
 
   const corsHeaders = new Headers();
   const origin = request.headers.get('Origin') || request.headers.get('origin');
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Credentials', 'true');
   }

@@ -4,7 +4,7 @@
  * Validates the manager PIN against server-side configuration and issues
  * a cryptographically signed HMAC bearer token for privileged operations.
  */
-import { verifyAdminPin, createAdminToken, signPayload, verifySignedPayload, getPinRole, safeEqual, signData, authenticateCornerPin, verifyCornerSessionActive } from './_auth.js';
+import { verifyAdminPin, createAdminToken, signPayload, verifySignedPayload, getPinRole, safeEqual, signData, authenticateCornerPin, verifyCornerSessionActive, MAX_SESSION_LIFETIME_MS } from './_auth.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
 
 const FAILED_ATTEMPTS = new Map();
@@ -31,13 +31,33 @@ function getClientIp(request) {
     'unknown';
 }
 
+function recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env) {
+  const newCount = currentCount + 1;
+  const firstAttempt = memRecord?.firstAttempt || cookieRecord?.firstAttempt || now;
+  const newLockedUntil = newCount >= MAX_ATTEMPTS ? now + LOCKOUT_WINDOW_MS : 0;
+  FAILED_ATTEMPTS.set(clientIp, { count: newCount, firstAttempt, lockedUntil: newLockedUntil });
+
+  const maxAge = Math.ceil(LOCKOUT_WINDOW_MS / 1000);
+  const signedCookie = signPayload({ ip: clientIp, count: newCount, firstAttempt, lockedUntil: newLockedUntil }, env);
+  const isProd = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  const secureFlag = isProd ? '; Secure' : '';
+  corsHeaders.set('Set-Cookie', `${COOKIE_NAME}=${signedCookie}; HttpOnly; SameSite=Strict${secureFlag}; Path=/api/admin-auth; Max-Age=${maxAge}`);
+
+  return {
+    newCount,
+    remainingAttempts: Math.max(0, MAX_ATTEMPTS - newCount),
+    lockedOut: newCount >= MAX_ATTEMPTS
+  };
+}
+
 export async function onRequest(context) {
   hydrateEnv(context);
   const { request, env } = context;
   const origin = request.headers.get('origin');
 
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -87,87 +107,125 @@ export async function onRequest(context) {
 
   const isRefresh = body?.action === 'refresh' || Boolean(body?.refreshToken);
   if (isRefresh) {
+    const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+      (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+    const isTestEnv = !isProdEnv && Boolean(
+      (env && env.NODE_ENV === 'test') ||
+      (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
+    );
     const authHeader = request.headers.get('authorization');
-    const rawToken = body?.token || body?.refreshToken || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null);
+    const rawToken = body?.token || body?.refreshToken || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null) || request.headers.get('x-admin-token');
     if (rawToken && typeof rawToken === 'string' && rawToken.includes('.')) {
       const parts = rawToken.split('.');
       if (parts.length === 2) {
         const [payloadB64, signature] = parts;
         const expectedSignature = signData(payloadB64, env);
         if (safeEqual(signature, expectedSignature)) {
+          let payload = null;
           try {
-            const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-            if (payload && ['admin', 'owner', 'rider', 'corner'].includes(payload.role)) {
-              const maxRefreshAge = 24 * 60 * 60 * 1000;
-              if (payload.iat && (Date.now() - payload.iat < maxRefreshAge)) {
-                const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
-                  (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
-                const isTestEnv = Boolean(
-                  (env && (env.NODE_ENV === 'test' || env.ENVIRONMENT === 'test')) ||
-                  (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))))
-                );
-                if (payload.role === 'rider' && payload.riderPin) {
-                  const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
-                    (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
-                  const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
-                    (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
-                  if (supabaseUrl && serviceKey) {
-                    try {
-                      const { createClient } = await import('@supabase/supabase-js');
-                      const sb = createClient(supabaseUrl, serviceKey);
-                      const { data: dbRider, error } = await sb
-                        .from('riders')
-                        .select('pin, status')
-                        .eq('pin', String(payload.riderPin).trim())
-                        .maybeSingle();
-                      if (error || !dbRider || dbRider.status === 'inactive') {
-                        return jsonResponse({ error: 'Rider account is deactivated or no longer exists' }, 401, Object.fromEntries(corsHeaders.entries()));
-                      }
-                    } catch {}
-                  }
+            payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+          } catch {
+            payload = null;
+          }
+          if (payload && ['admin', 'owner', 'rider', 'corner'].includes(payload.role)) {
+            const maxRefreshAge = 24 * 60 * 60 * 1000;
+            const firstIat = (typeof payload.firstIat === 'number' && payload.firstIat > 0)
+              ? payload.firstIat
+              : (typeof payload.iat === 'number' && payload.iat > 0 ? payload.iat : 0);
+            if (
+              typeof payload.iat === 'number' &&
+              payload.iat > 0 &&
+              (Date.now() - payload.iat < maxRefreshAge) &&
+              firstIat > 0 &&
+              (Date.now() - firstIat < MAX_SESSION_LIFETIME_MS)
+            ) {
+              if (payload.role === 'rider') {
+                if (!payload.riderPin) {
+                  recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
+                  return jsonResponse({ error: 'Rider session missing rider scope' }, 401, Object.fromEntries(corsHeaders.entries()));
                 }
-                let refreshedCorner = null;
-                if (payload.role === 'corner') {
-                  if (!payload.cornerId) {
-                    return jsonResponse({ error: 'Corner session missing corner scope' }, 401, Object.fromEntries(corsHeaders.entries()));
+                const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+                  (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
+                const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+                  (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+                if (supabaseUrl && serviceKey) {
+                  try {
+                    const { createClient } = await import('@supabase/supabase-js');
+                    const sb = createClient(supabaseUrl, serviceKey);
+                    const { data: dbRider, error } = await sb
+                      .from('riders')
+                      .select('pin, status')
+                      .eq('pin', String(payload.riderPin).trim())
+                      .maybeSingle();
+                    if (error) {
+                      return jsonResponse({ error: 'Authentication service temporarily unavailable' }, 503, Object.fromEntries(corsHeaders.entries()));
+                    }
+                    if (!dbRider || dbRider.status === 'inactive') {
+                      recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
+                      return jsonResponse({ error: 'Rider account is deactivated or no longer exists' }, 401, Object.fromEntries(corsHeaders.entries()));
+                    }
+                  } catch {
+                    return jsonResponse({ error: 'Authentication service temporarily unavailable' }, 503, Object.fromEntries(corsHeaders.entries()));
                   }
-                  const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
-                    (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
-                  const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
-                    (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
-                  const cornerCheck = await verifyCornerSessionActive(payload.cornerId, {
-                    supabaseUrl,
-                    serviceKey,
-                    cornersList: (!isProdEnv && isTestEnv) ? body?.simulateCorners : null
-                  });
-                  if (!cornerCheck.valid) {
-                    return jsonResponse({ error: 'Corner counter is deactivated or no longer exists' }, 401, Object.fromEntries(corsHeaders.entries()));
+                } else if (!isProdEnv && isTestEnv && Array.isArray(body?.simulateDynamicRiders)) {
+                  const matched = body.simulateDynamicRiders.find(r => r && String(r.pin).trim() === String(payload.riderPin).trim());
+                  if (!matched || matched.status === 'inactive') {
+                    recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
+                    return jsonResponse({ error: 'Rider account is deactivated or no longer exists' }, 401, Object.fromEntries(corsHeaders.entries()));
                   }
-                  refreshedCorner = cornerCheck.corner;
+                } else if (isProdEnv) {
+                  return jsonResponse({ error: 'Authentication service temporarily unavailable' }, 503, Object.fromEntries(corsHeaders.entries()));
                 }
-                const extraPayload = (payload.role === 'rider' && payload.riderPin)
-                  ? { riderPin: payload.riderPin }
-                  : ((payload.role === 'corner' && payload.cornerId) ? { cornerId: payload.cornerId } : {});
-                const refreshedToken = createAdminToken(undefined, payload.role, env, extraPayload);
-                return jsonResponse({
-                  success: true,
-                  token: refreshedToken,
-                  role: payload.role,
-                  ...(payload.riderPin ? { riderPin: payload.riderPin } : {}),
-                  ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId, ...(refreshedCorner ? { corner: refreshedCorner } : {}) } : {}),
-                  expiresIn: 43200
-                }, 200, Object.fromEntries(corsHeaders.entries()));
               }
+              let refreshedCorner = null;
+              if (payload.role === 'corner') {
+                if (!payload.cornerId) {
+                  recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
+                  return jsonResponse({ error: 'Corner session missing corner scope' }, 401, Object.fromEntries(corsHeaders.entries()));
+                }
+                const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
+                  (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL));
+                const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||
+                  (typeof process !== 'undefined' && process.env && process.env.SUPABASE_SERVICE_ROLE_KEY);
+                const cornerCheck = await verifyCornerSessionActive(payload.cornerId, {
+                  supabaseUrl,
+                  serviceKey,
+                  cornersList: (!isProdEnv && isTestEnv) ? body?.simulateCorners : null
+                });
+                if (cornerCheck.dbError) {
+                  return jsonResponse({ error: 'Authentication service temporarily unavailable' }, 503, Object.fromEntries(corsHeaders.entries()));
+                }
+                if (!cornerCheck.valid) {
+                  recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
+                  return jsonResponse({ error: 'Corner counter is deactivated or no longer exists' }, 401, Object.fromEntries(corsHeaders.entries()));
+                }
+                refreshedCorner = cornerCheck.corner;
+              }
+              const extraPayload = {
+                firstIat,
+                ...(payload.role === 'rider' && payload.riderPin ? { riderPin: payload.riderPin } : {}),
+                ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId } : {})
+              };
+              const refreshedToken = createAdminToken(undefined, payload.role, env, extraPayload);
+              return jsonResponse({
+                success: true,
+                token: refreshedToken,
+                role: payload.role,
+                ...(payload.riderPin ? { riderPin: payload.riderPin } : {}),
+                ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId, ...(refreshedCorner ? { corner: refreshedCorner } : {}) } : {}),
+                expiresIn: 43200
+              }, 200, Object.fromEntries(corsHeaders.entries()));
             }
-          } catch {}
+          }
         }
       }
     }
+    recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
     return jsonResponse({ error: 'Invalid or expired session. Please re-authenticate.' }, 401, Object.fromEntries(corsHeaders.entries()));
   }
 
   const inputPin = body?.pin;
-  if (!inputPin) {
+  if (!inputPin || typeof inputPin !== 'string') {
     return jsonResponse({ error: 'Manager passcode required' }, 400, Object.fromEntries(corsHeaders.entries()));
   }
 
@@ -175,9 +233,9 @@ export async function onRequest(context) {
   const requestedCornerId = body?.cornerId ? String(body.cornerId).trim().toLowerCase() : null;
   const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
     (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
-  const isTestEnv = Boolean(
-    (env && (env.NODE_ENV === 'test' || env.ENVIRONMENT === 'test')) ||
-    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))))
+  const isTestEnv = !isProdEnv && Boolean(
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
   );
 
   let role = portalHint === 'corner' ? null : getPinRole(inputPin, env);
@@ -202,25 +260,32 @@ export async function onRequest(context) {
           .eq('pin', String(inputPin).trim())
           .maybeSingle();
 
-        if (dbRider && dbRider.status === 'inactive') {
+        if (error) {
+          if (role === 'rider') {
+            return jsonResponse({ error: 'Unable to verify rider account right now' }, 503, Object.fromEntries(corsHeaders.entries()));
+          }
+        } else if (dbRider && dbRider.status === 'inactive') {
+          recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
           return jsonResponse({
             error: 'Account is deactivated. Please contact restaurant management.',
             inactive: true
           }, 401, Object.fromEntries(corsHeaders.entries()));
-        }
-
-        if (!error && dbRider && dbRider.status !== 'inactive') {
+        } else if (dbRider && dbRider.status !== 'inactive') {
           role = 'rider';
           dynamicRiderRecord = dbRider;
         }
       } catch (err) {
         console.warn('[AdminAuth] Error checking dynamic riders table:', err?.message);
+        if (role === 'rider') {
+          return jsonResponse({ error: 'Unable to verify rider account right now' }, 503, Object.fromEntries(corsHeaders.entries()));
+        }
       }
     } else if (!isProdEnv && isTestEnv && body?.simulateDynamicRiders) {
       const dynamicList = body.simulateDynamicRiders;
       const matched = Array.isArray(dynamicList) ? dynamicList.find(r => String(r.pin).trim() === String(inputPin).trim()) : null;
       if (matched) {
         if (matched.status === 'inactive') {
+          recordFailedAttempt(clientIp, memRecord, cookieRecord, currentCount, now, corsHeaders, env);
           return jsonResponse({
             error: 'Account is deactivated. Please contact restaurant management.',
             inactive: true
@@ -252,16 +317,15 @@ export async function onRequest(context) {
   }
 
   if (!role) {
-    const newCount = currentCount + 1;
-    const firstAttempt = memRecord?.firstAttempt || cookieRecord?.firstAttempt || now;
-    const newLockedUntil = newCount >= MAX_ATTEMPTS ? now + LOCKOUT_WINDOW_MS : 0;
-    FAILED_ATTEMPTS.set(clientIp, { count: newCount, firstAttempt, lockedUntil: newLockedUntil });
-
-    const maxAge = Math.ceil(LOCKOUT_WINDOW_MS / 1000);
-    const signedCookie = signPayload({ ip: clientIp, count: newCount, firstAttempt, lockedUntil: newLockedUntil }, env);
-    corsHeaders.set('Set-Cookie', `${COOKIE_NAME}=${signedCookie}; HttpOnly; SameSite=Strict; Secure; Path=/api/admin-auth; Max-Age=${maxAge}`);
-
-    const remainingAttempts = Math.max(0, MAX_ATTEMPTS - newCount);
+    const { remainingAttempts, lockedOut } = recordFailedAttempt(
+      clientIp,
+      memRecord,
+      cookieRecord,
+      currentCount,
+      now,
+      corsHeaders,
+      env
+    );
     const errorMsg = remainingAttempts > 0
       ? `Invalid passcode. ${remainingAttempts} attempt${remainingAttempts === 1 ? '' : 's'} remaining.`
       : 'Passcode limit reached. Access temporarily locked for 15 minutes.';
@@ -269,13 +333,14 @@ export async function onRequest(context) {
     return jsonResponse({
       error: errorMsg,
       remainingAttempts,
-      lockedOut: newCount >= MAX_ATTEMPTS
+      lockedOut
     }, 401, Object.fromEntries(corsHeaders.entries()));
   }
 
   // Clear rate limits upon successful login
   FAILED_ATTEMPTS.delete(clientIp);
-  corsHeaders.set('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Strict; Secure; Path=/api/admin-auth; Max-Age=0`);
+  const secureFlag = isProdEnv ? '; Secure' : '';
+  corsHeaders.set('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Strict${secureFlag}; Path=/api/admin-auth; Max-Age=0`);
 
   const extraPayload = role === 'rider'
     ? { riderPin: String(inputPin).trim() }

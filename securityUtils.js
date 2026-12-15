@@ -67,17 +67,7 @@ export function sanitizePhone(phone) {
 // ========================================================
 // CRYPTOGRAPHIC PASSCODE & PORTAL ACCESS GUARDS
 // ========================================================
-// Note: Admin authentication is verified strictly server-side via /api/admin-auth.
-export const DEFAULT_RIDER_PIN_HASHES = [
-  'eee788b8ab81ff42dc330a2c98a6d3cf85c057bf04ede2b3a16338b2d89682d8',
-  '012a6ee17e053a20580661118dc93699ac64b6cb392a7292c80fda18e355490d',
-  '558d11bd0a2a64471d5705c01e28094283aeb0b4fcb5f36c1dbbc14aeb267fa6',
-  '6110c9bd14ac3f6b91b8c4d77bfe65a3fb62105cf5664cb4cb2f2d03f43a41f1'
-];
-export const DEFAULT_RIDER_PIN_HASH = DEFAULT_RIDER_PIN_HASHES[0];
-
-export const DEFAULT_OWNER_PIN_HASH = 'abcb00b12750a6e83eef857f2b2f5809864ced8e2b81cbfe784cba2a36e197e8';
-export const DEFAULT_ADMIN_PIN_HASH = 'b513ba98b2877394828a995d6d969b6a0d525243714ddb1b78d6f1d2f1c2398e';
+// Note: Staff authentication (owner, admin, corner, rider) is verified strictly server-side via /api/admin-auth.
 
 const STORAGE_KEYS = {
   ADMIN_AUTH: 'quickbite_admin_session_auth',
@@ -542,20 +532,6 @@ export async function verifyStaffPin(role, inputPin, options = {}) {
           return false;
         }
       } catch (e) {
-        // Fall back to local admin-registered rider roster only when network is completely unreachable
-        // (e.g. offline PWA or unit test mock environment). DEFAULT_RIDER_PIN_HASHES is strictly revoked.
-        if (typeof localStorage !== 'undefined') {
-          try {
-            const rawRiders = localStorage.getItem('quickbite_riders');
-            if (rawRiders) {
-              const riders = JSON.parse(rawRiders);
-              if (Array.isArray(riders) && riders.some(r => r && String(r.pin).trim() === cleanPin)) {
-                setStaffSessionActive('rider');
-                return true;
-              }
-            }
-          } catch {}
-        }
         console.warn('[Security] Rider server auth request failed:', e?.message || e);
         return false;
       }

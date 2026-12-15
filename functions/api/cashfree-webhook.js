@@ -53,13 +53,11 @@ export async function onRequest(context) {
       const utr = String(transferObj.transfer_utr || transferObj.utr || eventData.transfer_utr || eventData.utr || '');
       const amount = Number(transferObj.transfer_amount || transferObj.amount || eventData.transfer_amount || eventData.amount || 0);
 
-      const isTestWebhook = Boolean(
-        (typeof process !== 'undefined' && (
-          process.env?.NODE_ENV === 'test' ||
-          process.env?.npm_lifecycle_event === 'test' ||
-          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-        )) ||
-        env?.NODE_ENV === 'test'
+      const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+      const isTestWebhook = !isProdEnv && Boolean(
+        env?.NODE_ENV === 'test' ||
+        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
       );
 
       try {
@@ -120,13 +118,11 @@ export async function onRequest(context) {
         return jsonResponse({ error: 'Invalid Order ID in webhook event' }, 400);
       }
 
-      const isTestWebhook = Boolean(
-        (typeof process !== 'undefined' && (
-          process.env?.NODE_ENV === 'test' ||
-          process.env?.npm_lifecycle_event === 'test' ||
-          (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-        )) ||
-        env?.NODE_ENV === 'test'
+      const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+      const isTestWebhook = !isProdEnv && Boolean(
+        env?.NODE_ENV === 'test' ||
+        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
       );
 
       // Safe update in Supabase with idempotency and amount validation
@@ -239,15 +235,11 @@ export async function onRequest(context) {
         });
 
         if (!recordedRefund?.updated) {
+          const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+            (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
           const isTestWithoutDb = Boolean(
-            (
-              (typeof process !== 'undefined' && (
-                process.env?.NODE_ENV === 'test' ||
-                process.env?.npm_lifecycle_event === 'test' ||
-                (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-              )) ||
-              env?.NODE_ENV === 'test'
-            ) &&
+            !isProdEnv &&
+            (env?.NODE_ENV === 'test' || (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')) &&
             (!env?.SUPABASE_URL && !env?.VITE_SUPABASE_URL && !process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {

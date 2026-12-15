@@ -39,13 +39,9 @@ export function getTestEmailOutbox() {
 }
 
 export function isResendTestEnv() {
-  return Boolean(
-    typeof process !== 'undefined' &&
-    process.env &&
-    (process.env.NODE_ENV === 'test' ||
-      process.env.npm_lifecycle_event === 'test' ||
-      (Array.isArray(process.argv) && process.argv.some(a => a.includes('test'))))
-  );
+  if (typeof process === 'undefined' || !process.env) return false;
+  if (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production') return false;
+  return process.env.NODE_ENV === 'test';
 }
 
 export function getResendConfig(env = null) {

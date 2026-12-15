@@ -62,13 +62,15 @@ export function cleanPhone(phone) {
 
 const DEFAULT_SITE_URL = 'https://smmtaj-ramanagara.foodbliz.in';
 
-const isUnitTestRun = () => Boolean(
-  typeof process !== 'undefined' &&
-  process.env &&
-  (process.env.NODE_ENV === 'test' ||
-    process.env.npm_lifecycle_event === 'test' ||
-    (Array.isArray(process.argv) && process.argv.some(a => a.includes('test'))))
-);
+const isUnitTestRun = (env = null) => {
+  const prod = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  if (prod) return false;
+  return Boolean(
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
+  );
+};
 
 export function sanitizeCashfreeReturnUrl(rawUrl, cleanOrderId, isProd = false, { isMidDelivery = false } = {}) {
   const midPayParam = isMidDelivery ? '&mid_pay=1' : '';
@@ -275,14 +277,7 @@ export async function verifyPgOrderPayment({ cfOrderId, env = null }) {
 }
 
 export function getSupabaseServiceCreds(env = null) {
-  const isTestEnv = Boolean(
-    typeof process !== 'undefined' &&
-    process.env &&
-    (process.env.NODE_ENV === 'test' ||
-      process.env.npm_lifecycle_event === 'test' ||
-      (Array.isArray(process.argv) && process.argv.some(a => a.includes('test'))))
-  );
-  if (isTestEnv) return { supabaseUrl: '', serviceKey: '' };
+  if (isUnitTestRun(env)) return { supabaseUrl: '', serviceKey: '' };
   const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
     (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) || '';
   const serviceKey = (env && env.SUPABASE_SERVICE_ROLE_KEY) ||

@@ -13,7 +13,7 @@ export async function onRequest(context) {
   const origin = request.headers.get('origin');
 
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -63,7 +63,12 @@ export async function onRequest(context) {
 
     let existingAddrDetails = {};
     let sbClient = null;
-    const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+    const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+      (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+    const isTestEnv = !isProdEnv && Boolean(
+      env?.NODE_ENV === 'test' ||
+      (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
+    );
     const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
     if ((isTestEnv && context?.sb) || (supabaseUrl && serviceKey)) {
       try {

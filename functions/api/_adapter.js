@@ -3,40 +3,19 @@
  * SMM Taj Imperia — Standardized Web Request handling, CORS resolution, and env hydration.
  */
 
-export const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
+import {
+  PROD_ALLOWED_ORIGINS,
+  DEV_ALLOWED_ORIGINS,
+  ALLOWED_ORIGINS,
+  isOriginAllowed
+} from './_auth.js';
 
-export function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
-}
+export {
+  PROD_ALLOWED_ORIGINS,
+  DEV_ALLOWED_ORIGINS,
+  ALLOWED_ORIGINS,
+  isOriginAllowed
+};
 
 export function hydrateEnv(context) {
   if (context && context.env && typeof process !== 'undefined' && process.env) {
@@ -76,10 +55,10 @@ export function jsonResponse(data, status = 200, customHeaders = {}) {
   return new Response(JSON.stringify(data), { status, headers });
 }
 
-export function handleCors(request, allowedMethods = 'POST, OPTIONS', extraHeaders = '') {
+export function handleCors(request, allowedMethods = 'POST, OPTIONS', extraHeaders = '', env = null) {
   const origin = request.headers.get('origin');
   const headers = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     headers.set('Access-Control-Allow-Origin', origin);
     headers.set('Access-Control-Allow-Methods', allowedMethods);
     const allowHeaders = extraHeaders

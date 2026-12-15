@@ -476,8 +476,8 @@ describe('Menu Display Ordering & Storefront Sorting / Isolation (SMM)', () => {
 
         const riderN = await runNode(riderToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
         const riderC = await runCf(riderToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
-        assert.equal(riderN.status, 401);
-        assert.equal(riderC.status, 401);
+        assert.equal(riderN.status, 403);
+        assert.equal(riderC.status, 403);
 
         const cornerN = await runNode(cornerToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });
         const cornerC = await runCf(cornerToken, { action: act, items: [{ id: 'x', sort_order: 1 }] });

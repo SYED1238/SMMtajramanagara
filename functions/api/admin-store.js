@@ -206,6 +206,113 @@ const EXTRA_DEFAULT_SETTINGS_GUARD = {
   unlockedDealsDiscountPct: 15
 };
 
+const PUBLIC_STOREFRONT_SETTINGS_KEYS = new Set([
+  'storeOpen',
+  'storeClosedReason',
+  'openTime',
+  'closeTime',
+  'statusNotice',
+  'kitchenBusyMode',
+  'statusMode',
+  'isRushPaused',
+  'pauseUntil',
+  'pauseMinutes',
+  'pauseReason',
+  'restaurantName',
+  'restaurantAddress',
+  'restaurantMapsUrl',
+  'restaurantLat',
+  'restaurantLng',
+  'restaurantPhone',
+  'helpline',
+  'deliveryRadiusKm',
+  'deliveryBaseRadiusKm',
+  'deliveryExtraPerKmFee',
+  'codDistanceLimitEnabled',
+  'codMaxDistanceKm',
+  'deliveryFeeStandard',
+  'deliveryFee',
+  'minOrderValue',
+  'minOrder',
+  'freeDeliveryEnabled',
+  'freeDeliveryThreshold',
+  'maxActiveOrdersPerCustomer',
+  'codEnabled',
+  'offerActive',
+  'offerCode',
+  'offerDiscountType',
+  'offerDiscountPercent',
+  'offerDiscountAmount',
+  'offerMinOrder',
+  'offerTitle',
+  'offerSubtext',
+  'offerFreeDelivery',
+  'unlockedDealsEnabled',
+  'unlockedDealsMinOrder',
+  'unlockedDealsDiscountPct',
+  'unlockedDealsTitle',
+  'unlockedDealsSubtext',
+  'unlockedDealsThresholds',
+  'kitchenAlarmMode',
+  'directDispatchOnPrep',
+  'kitchenPrepMinMins',
+  'kitchenPrepMaxMins',
+  'returnStockEveryDay',
+  'returnStockEnabledDate',
+  'multiCornerPickupMode',
+  'cornersCouponsMasterEnabled',
+  'cornersDynamicPricingMasterEnabled',
+  'mainCornerImage',
+  'cornerPrepTimes',
+  'cornerDistanceConfigs',
+  'enforceScheduleInTest'
+]);
+
+const ADMIN_ALLOWED_SETTINGS_KEYS = new Set([
+  'storeOpen',
+  'storeClosedReason',
+  'openTime',
+  'closeTime',
+  'statusNotice',
+  'kitchenBusyMode',
+  'statusMode',
+  'isRushPaused',
+  'pauseUntil',
+  'pauseMinutes',
+  'pauseReason',
+  'kitchenAlarmMode',
+  'directDispatchOnPrep',
+  'kitchenPrepMinMins',
+  'kitchenPrepMaxMins',
+  'returnStockEveryDay',
+  'returnStockEnabledDate',
+  'multiCornerPickupMode',
+  'mainCornerImage',
+  'restaurantPhone',
+  'helpline'
+]);
+
+function sanitizePublicStoreSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const key of PUBLIC_STOREFRONT_SETTINGS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(raw, key) && raw[key] !== undefined) {
+      out[key] = raw[key];
+    }
+  }
+  return out;
+}
+
+function stripPrivateSettingsKeys(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = { ...raw };
+  delete out.ownerPin;
+  delete out.ownerPinHash;
+  delete out.payoutConfig;
+  delete out.kmPayoutRate;
+  return out;
+}
+
 function isPlainSettingsObject(val) {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
 }
@@ -334,20 +441,42 @@ async function fetchLiveStoreSettingsForSave(sb) {
   if (existingErr) {
     return { error: existingErr, settings: null };
   }
+  let baseSettings = null;
   if (isPlainSettingsObject(existingRow?.settings)) {
-    return { error: null, settings: existingRow.settings };
+    baseSettings = { ...existingRow.settings };
+  } else {
+    const { data: mainRow, error: mainErr } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'main_settings')
+      .maybeSingle();
+    if (mainErr) {
+      return { error: mainErr, settings: null };
+    }
+    baseSettings = isPlainSettingsObject(mainRow?.settings) ? { ...mainRow.settings } : {};
   }
-  const { data: mainRow, error: mainErr } = await sb
-    .from('store_settings')
-    .select('settings')
-    .eq('id', 'main_settings')
-    .maybeSingle();
-  if (mainErr) {
-    return { error: mainErr, settings: null };
-  }
+
+  try {
+    const { data: privRow, error: privErr } = await sb
+      .from('store_settings')
+      .select('settings')
+      .eq('id', 'owner_private_settings')
+      .maybeSingle();
+    if (!privErr && isPlainSettingsObject(privRow?.settings)) {
+      if (privRow.settings.payoutConfig !== undefined && baseSettings.payoutConfig === undefined) {
+        baseSettings.payoutConfig = privRow.settings.payoutConfig;
+      }
+      if (privRow.settings.kmPayoutRate !== undefined && baseSettings.kmPayoutRate === undefined) {
+        baseSettings.kmPayoutRate = privRow.settings.kmPayoutRate;
+      }
+    }
+  } catch {}
+
+  delete baseSettings.ownerPin;
+  delete baseSettings.ownerPinHash;
   return {
     error: null,
-    settings: isPlainSettingsObject(mainRow?.settings) ? mainRow.settings : {}
+    settings: baseSettings
   };
 }
 
@@ -467,12 +596,11 @@ async function putPublicMenuEdgeCache(request, context, payload) {
   } catch {}
 }
 
-function isAdminStoreTestEnv() {
-  return Boolean(typeof process !== 'undefined' && process.env && (
-    process.env.NODE_ENV === 'test' ||
-    process.env.npm_lifecycle_event === 'test' ||
-    (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-  ));
+function isAdminStoreTestEnv(env = null) {
+  const nodeEnv = (env && env.NODE_ENV) || (typeof process !== 'undefined' && process.env && process.env.NODE_ENV);
+  const appEnv = (env && env.ENVIRONMENT) || (typeof process !== 'undefined' && process.env && process.env.ENVIRONMENT);
+  if (nodeEnv === 'production' || appEnv === 'production') return false;
+  return nodeEnv === 'test';
 }
 
 const RIDERS_CACHE_TTL_MS = 30000;
@@ -857,24 +985,27 @@ function resolveCornerScopeId(body, auth, userRole) {
   return { cornerId: requestedCornerId };
 }
 
-async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload) {
+async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload, userRole = 'admin') {
   if (!sb || !rawDish || !dishPayload || !dishPayload.id) return null;
+  const canEditCornerPricing = userRole === 'owner';
   const cornerId = dishPayload.corner_id !== undefined
     ? dishPayload.corner_id
     : (rawDish.corner_id ?? rawDish.cornerId ?? null);
   const cleanCid = cornerId ? String(cornerId).trim().toLowerCase() : null;
 
-  if (cleanCid === null && (rawDish.corner_id === null || rawDish.cornerId === null)) {
+  if (canEditCornerPricing && cleanCid === null && (rawDish.corner_id === null || rawDish.cornerId === null)) {
     try {
       await sb.from('corner_dish_pricing').delete().eq('dish_id', dishPayload.id);
     } catch {}
     return null;
   }
 
-  const hasExplicitTwoPrice = rawDish.corner_price !== undefined ||
+  const hasExplicitTwoPrice = canEditCornerPricing && (
+    rawDish.corner_price !== undefined ||
     rawDish.cornerPrice !== undefined ||
     rawDish.owner_markup !== undefined ||
-    rawDish.ownerMarkup !== undefined;
+    rawDish.ownerMarkup !== undefined
+  );
 
   if (!cleanCid && !hasExplicitTwoPrice) return null;
 
@@ -908,12 +1039,12 @@ async function prepareAndSyncCornerPricing(sb, rawDish, dishPayload) {
   }
   if (!hasExplicitTwoPrice && !existingPricing) return null;
 
-  const cornerPrice = (rawDish.corner_price !== undefined || rawDish.cornerPrice !== undefined)
+  const cornerPrice = canEditCornerPricing && (rawDish.corner_price !== undefined || rawDish.cornerPrice !== undefined)
     ? Math.max(0, Math.round(Number(rawDish.corner_price ?? rawDish.cornerPrice) || 0))
     : (existingPricing
       ? Math.max(0, Math.round(Number(existingPricing.corner_price) || 0))
       : Math.max(0, Math.round(Number(dishPayload.price ?? rawDish.price ?? 0) || 0)));
-  const ownerMarkup = (rawDish.owner_markup !== undefined || rawDish.ownerMarkup !== undefined)
+  const ownerMarkup = canEditCornerPricing && (rawDish.owner_markup !== undefined || rawDish.ownerMarkup !== undefined)
     ? Math.max(0, Math.round(Number(rawDish.owner_markup ?? rawDish.ownerMarkup) || 0))
     : (existingPricing ? Math.max(0, Math.round(Number(existingPricing.owner_markup) || 0)) : 0);
 
@@ -936,7 +1067,7 @@ export async function onRequest(context) {
 
   const origin = request.headers.get('origin');
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -1118,14 +1249,15 @@ export async function onRequest(context) {
           if (edgeHit) {
             const edgeBody = await edgeHit.json().catch(() => null);
             if (edgeBody && edgeBody.settings && typeof edgeBody.settings === 'object') {
-              storeSettingsCache = edgeBody.settings;
+              const sanitizedCached = sanitizePublicStoreSettings(edgeBody.settings);
+              storeSettingsCache = sanitizedCached;
               storeSettingsCachedAt = Date.now();
-              return jsonResponse({ success: true, settings: edgeBody.settings, cached: true }, 200, headers);
+              return jsonResponse({ success: true, settings: sanitizedCached, cached: true }, 200, headers);
             }
           }
         } catch {}
-      } else if (!bypassCache && !isAdminStoreTestEnv() && storeSettingsCache && (Date.now() - storeSettingsCachedAt) < STORE_SETTINGS_CACHE_TTL_MS) {
-        return jsonResponse({ success: true, settings: storeSettingsCache, cached: true }, 200, headers);
+      } else if (!bypassCache && !isAdminStoreTestEnv(env) && storeSettingsCache && (Date.now() - storeSettingsCachedAt) < STORE_SETTINGS_CACHE_TTL_MS) {
+        return jsonResponse({ success: true, settings: sanitizePublicStoreSettings(storeSettingsCache), cached: true }, 200, headers);
       }
 
       try {
@@ -1154,12 +1286,13 @@ export async function onRequest(context) {
           }
         }
 
-        if (!hadDbError && Object.keys(settings).length > 0) {
-          storeSettingsCache = settings;
+        const publicSettings = sanitizePublicStoreSettings(settings);
+        if (!hadDbError && Object.keys(publicSettings).length > 0) {
+          storeSettingsCache = publicSettings;
           storeSettingsCachedAt = Date.now();
-          await putAdminStoreSettingsEdgeCache(request, context, { success: true, settings });
+          await putAdminStoreSettingsEdgeCache(request, context, { success: true, settings: publicSettings });
         }
-        return jsonResponse({ success: !hadDbError || Object.keys(settings).length > 0, settings }, 200, headers);
+        return jsonResponse({ success: !hadDbError || Object.keys(publicSettings).length > 0, settings: publicSettings }, 200, headers);
       } catch (err) {
         return jsonResponse({ success: true, settings: {} }, 200, headers);
       }
@@ -1187,8 +1320,8 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Action parameter is required' }, 400, Object.fromEntries(corsHeaders.entries()));
   }
 
-  // 1. Verify admin/owner/corner session token
-  const auth = verifyAdminToken(request, env, ['admin', 'owner', 'corner']);
+  // 1. Verify admin/owner/corner/rider session token
+  const auth = verifyAdminToken(request, env, ['admin', 'owner', 'corner', 'rider']);
   if (!auth || !auth.valid) {
     return jsonResponse(
       { error: auth?.error || 'Unauthorized: Staff session required' },
@@ -1199,11 +1332,17 @@ export async function onRequest(context) {
 
   const userRole = auth.payload?.role;
 
+  if (userRole === 'rider' && action !== 'get_payout_settings') {
+    return jsonResponse({ error: `Forbidden: Delivery rider cannot perform ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
+  }
+  if (action === 'get_payout_settings' && userRole !== 'owner' && userRole !== 'rider') {
+    return jsonResponse({ error: 'Forbidden: Owner or rider role required for get_payout_settings' }, 403, Object.fromEntries(corsHeaders.entries()));
+  }
   if (userRole === 'corner' && !CORNER_ALLOWED_ACTIONS.includes(action)) {
     return jsonResponse({ error: `Forbidden: Corner portal cannot perform ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
 
-  // Role Gate: Rider mutations, corner markups/payouts, and clearing orders strictly require Executive Owner session
+  // Role Gate: Rider mutations, corner management/markups/payouts, and clearing orders strictly require Executive Owner session
   const ownerOnlyActions = [
     'save_rider',
     'delete_rider',
@@ -1213,6 +1352,8 @@ export async function onRequest(context) {
     'reset_defaults',
     'settle_rider_cash',
     'record_rider_payout',
+    'save_corner',
+    'delete_corner',
     'save_corner_item_cuts',
     'list_corner_payouts',
     'mark_corner_paid'
@@ -1223,7 +1364,23 @@ export async function onRequest(context) {
   if (action === 'save_settings' && userRole !== 'owner' && userRole !== 'admin') {
     return jsonResponse({ error: `Forbidden: Staff or Owner role required for ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
-  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'merge_half_full_pairs', 'split_half_full_pair', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'save_corner', 'delete_corner', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
+  if (action === 'save_settings' && userRole !== 'owner') {
+    const rawIncomingGate = (body.patch !== undefined && isPlainSettingsObject(body.patch))
+      ? body.patch
+      : body.settings;
+    if (isPlainSettingsObject(rawIncomingGate)) {
+      const cleanGate = stripUndefinedSettingsDeep(rawIncomingGate);
+      const disallowedKeys = isPlainSettingsObject(cleanGate)
+        ? Object.keys(cleanGate).filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k))
+        : [];
+      if (disallowedKeys.length > 0) {
+        return jsonResponse({
+          error: `Forbidden: Owner role required to modify ${disallowedKeys.join(', ')}`
+        }, 403, Object.fromEntries(corsHeaders.entries()));
+      }
+    }
+  }
+  if (['add_dish', 'update_dish', 'toggle_stock', 'restock_daily', 'save_dish', 'delete_dish', 'reorder_dishes', 'merge_half_full_pairs', 'split_half_full_pair', 'add_category', 'update_category', 'save_category', 'delete_category', 'reorder_categories', 'save_category_images', 'list_corners', 'list_cod_blocks', 'block_customer_cod', 'unblock_customer_cod'].includes(action) && userRole !== 'owner' && userRole !== 'admin') {
     return jsonResponse({ error: `Forbidden: Staff or Owner role required for ${action}` }, 403, Object.fromEntries(corsHeaders.entries()));
   }
 
@@ -1233,13 +1390,23 @@ export async function onRequest(context) {
   const serviceKey = (env && (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY)) ||
     (typeof process !== 'undefined' && process.env && (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY));
 
-  const isTestEnv = Boolean(
-    (env && (env.NODE_ENV === 'test' || env.ENVIRONMENT === 'test')) ||
-    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))))
+  const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  const isTestEnv = !isProdEnv && Boolean(
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
   );
 
   if (!supabaseUrl || !serviceKey) {
     if (isTestEnv) {
+      if (action === 'get_payout_settings') {
+        const sim = body.simulateSettings || {};
+        return jsonResponse({
+          success: true,
+          payoutConfig: sim.payoutConfig ?? null,
+          kmPayoutRate: sim.kmPayoutRate ?? null
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
       let testRiders = body.simulateRiders || [
         { pin: '3141', name: 'Imran K.', phone: '+91 98451 31410', vehicle: 'Bike', status: 'online' },
         { pin: '5262', name: 'Arjun S.', phone: '+91 97401 52620', vehicle: 'Bike', status: 'online' }
@@ -1344,7 +1511,7 @@ export async function onRequest(context) {
         }
         const sanitized = sanitizeDishFields(dish);
         const hasCornerTwoPrice = dish.corner_price !== undefined || dish.cornerPrice !== undefined || dish.owner_markup !== undefined || dish.ownerMarkup !== undefined;
-        if (hasCornerTwoPrice) {
+        if (hasCornerTwoPrice && userRole === 'owner') {
           const cornerPrice = Math.max(0, Math.round(Number(dish.corner_price ?? dish.cornerPrice ?? sanitized.price ?? 0) || 0));
           const ownerMarkup = Math.max(0, Math.round(Number(dish.owner_markup ?? dish.ownerMarkup ?? 0) || 0));
           sanitized.price = cornerPrice + ownerMarkup;
@@ -1696,6 +1863,25 @@ export async function onRequest(context) {
         if (res.error) return jsonResponse({ error: res.error, migrationRequired: Boolean(res.migrationRequired) }, res.status || 400, Object.fromEntries(corsHeaders.entries()));
         return jsonResponse({ success: true, ...res }, 200, Object.fromEntries(corsHeaders.entries()));
       }
+      if (action === 'save_settings') {
+        const isPatch = body.patch !== undefined && isPlainSettingsObject(body.patch);
+        const rawIn = isPatch ? body.patch : body.settings;
+        if (!isPlainSettingsObject(rawIn)) {
+          return jsonResponse({ error: 'Settings object is required' }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+        const cleaned = stripPrivateSettingsKeys(stripUndefinedSettingsDeep(rawIn));
+        if (userRole !== 'owner') {
+          const disallowedKeys = Object.keys(cleaned).filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k));
+          if (disallowedKeys.length > 0) {
+            return jsonResponse({ error: `Forbidden: Owner role required to modify ${disallowedKeys.join(', ')}` }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
+        return jsonResponse({
+          success: true,
+          settings: userRole === 'owner' ? stripUndefinedSettingsDeep(rawIn) : sanitizePublicStoreSettings(cleaned),
+          simulated: true
+        }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
     }
     console.warn('[AdminStore] Supabase service credentials missing');
     return jsonResponse({ error: 'Database service credentials not configured on server' }, 503, Object.fromEntries(corsHeaders.entries()));
@@ -1712,7 +1898,7 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Valid dish payload (id, name) is required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         let dish = sanitizeDishFields(rawDish);
-        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish, userRole);
         let { data, error } = await sb.from('dishes').upsert([dish]).select();
         if (error && isMissingColumnError(error)) {
           if (String(error.message || '').includes('detail_options')) {
@@ -1753,7 +1939,7 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Valid dish payload (id, name) is required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         let dish = sanitizeDishFields(rawDish);
-        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish);
+        const pricingRow = await prepareAndSyncCornerPricing(sb, rawDish, dish, userRole);
         let { data, error } = await sb.from('dishes').insert([dish]).select();
         if (error && isMissingColumnError(error)) {
           if (String(error.message || '').includes('detail_options')) {
@@ -1794,7 +1980,7 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Dish ID and updates payload are required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
         let updates = sanitizeDishFields(rawUpdates);
-        const pricingRow = await prepareAndSyncCornerPricing(sb, { id, ...rawUpdates }, { id, ...updates });
+        const pricingRow = await prepareAndSyncCornerPricing(sb, { id, ...rawUpdates }, { id, ...updates }, userRole);
         if (pricingRow) {
           updates.price = pricingRow.corner_price + pricingRow.owner_markup;
         }
@@ -2293,6 +2479,25 @@ export async function onRequest(context) {
         }
       }
 
+      case 'get_payout_settings': {
+        const { data: rows, error } = await sb
+          .from('store_settings')
+          .select('id, settings')
+          .in('id', ['owner_private_settings', 'restaurant_config', 'main_settings']);
+        if (error) throw error;
+        const list = Array.isArray(rows) ? rows : [];
+        const privRow = list.find(r => r && r.id === 'owner_private_settings')?.settings;
+        const cfgRow = list.find(r => r && r.id === 'restaurant_config')?.settings;
+        const mainRow = list.find(r => r && r.id === 'main_settings')?.settings;
+        const payoutConfig = (privRow && privRow.payoutConfig !== undefined)
+          ? privRow.payoutConfig
+          : (cfgRow?.payoutConfig ?? mainRow?.payoutConfig ?? null);
+        const kmPayoutRate = (privRow && privRow.kmPayoutRate !== undefined)
+          ? privRow.kmPayoutRate
+          : (cfgRow?.kmPayoutRate ?? mainRow?.kmPayoutRate ?? null);
+        return jsonResponse({ success: true, payoutConfig, kmPayoutRate }, 200, Object.fromEntries(corsHeaders.entries()));
+      }
+
       case 'save_settings': {
         const hasPatchField = body.patch !== undefined;
         const isPatchMode = Boolean(hasPatchField && isPlainSettingsObject(body.patch));
@@ -2308,6 +2513,16 @@ export async function onRequest(context) {
           return jsonResponse({
             error: isPatchMode ? 'Settings patch must contain at least one field' : 'Settings object is required'
           }, 400, Object.fromEntries(corsHeaders.entries()));
+        }
+
+        const isNonOwnerCaller = userRole !== 'owner';
+        if (isNonOwnerCaller) {
+          const disallowedKeys = Object.keys(cleanIncoming).filter(k => !ADMIN_ALLOWED_SETTINGS_KEYS.has(k));
+          if (disallowedKeys.length > 0) {
+            return jsonResponse({
+              error: `Forbidden: Owner role required to modify ${disallowedKeys.join(', ')}`
+            }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
         }
 
         // Always fetch existing live settings before writing; abort with 503 on transient DB failure.
@@ -2348,7 +2563,6 @@ export async function onRequest(context) {
           settings.kitchenPrepMaxMins = maxMins;
         }
 
-        const isNonOwnerCaller = userRole !== 'owner';
         // Protect owner-managed payoutConfig & kmPayoutRate from non-owner callers
         if (isNonOwnerCaller) {
           if (existingSettings.payoutConfig !== undefined) {
@@ -2362,6 +2576,8 @@ export async function onRequest(context) {
             delete settings.kmPayoutRate;
           }
         }
+        delete settings.ownerPin;
+        delete settings.ownerPinHash;
 
         // Always preserve server-owned corner maps and existing mainCornerImage unless explicitly updated
         if (isPlainSettingsObject(existingSettings.cornerPrepTimes)) {
@@ -2415,9 +2631,21 @@ export async function onRequest(context) {
         }
 
         const now = new Date().toISOString();
+        const privateSettingsPayload = {};
+        if (settings.payoutConfig !== undefined) privateSettingsPayload.payoutConfig = settings.payoutConfig;
+        if (settings.kmPayoutRate !== undefined) privateSettingsPayload.kmPayoutRate = settings.kmPayoutRate;
+        const publicSettingsForDb = stripPrivateSettingsKeys(settings);
+
+        if (!isNonOwnerCaller && Object.keys(privateSettingsPayload).length > 0) {
+          const { error: privErr } = await sb.from('store_settings').upsert([
+            { id: 'owner_private_settings', settings: privateSettingsPayload, updated_at: now }
+          ], { onConflict: 'id' });
+          if (privErr) throw privErr;
+        }
+
         const { data, error } = await sb.from('store_settings').upsert([
-          { id: 'restaurant_config', settings, updated_at: now },
-          { id: 'main_settings', settings, updated_at: now }
+          { id: 'restaurant_config', settings: publicSettingsForDb, updated_at: now },
+          { id: 'main_settings', settings: publicSettingsForDb, updated_at: now }
         ], { onConflict: 'id' }).select();
         if (error) throw error;
         invalidateCheckoutSettingsCache();
@@ -2425,7 +2653,10 @@ export async function onRequest(context) {
         await purgeKitchenPollEdgeCache(request, context, { invalidateSettings: true, preserveSyncOrders: true });
         await purgeKitchenStoreSettingsEdgeCache(request, context);
         await purgeAdminStoreSettingsEdgeCache(request, context);
-        return jsonResponse({ success: true, settings, data }, 200, Object.fromEntries(corsHeaders.entries()));
+        const responseSettings = isNonOwnerCaller
+          ? sanitizePublicStoreSettings(publicSettingsForDb)
+          : settings;
+        return jsonResponse({ success: true, settings: responseSettings, data }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
       case 'save_category_images': {
