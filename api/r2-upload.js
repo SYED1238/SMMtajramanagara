@@ -8,15 +8,25 @@ export const config = {
   }
 };
 
-const R2_CONFIG = {
-  HOST: process.env.R2_HOST || '',
-  BUCKET_NAME: process.env.R2_BUCKET_NAME || '',
-  ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
-  SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',
-  PUBLIC_DOMAIN: (process.env.VITE_R2_PUBLIC_DOMAIN || process.env.R2_PUBLIC_DOMAIN || '').replace(/\/$/, ''),
-  REGION: process.env.R2_REGION || 'auto',
-  SERVICE: 's3'
-};
+function getR2Config(env = null) {
+  const e = env || (typeof process !== 'undefined' ? process.env : {});
+  const ACCOUNT_ID = e?.R2_ACCOUNT_ID || '';
+  const HOST = e?.R2_HOST || (ACCOUNT_ID ? `${ACCOUNT_ID}.r2.cloudflarestorage.com` : '');
+  const BUCKET_NAME = e?.R2_BUCKET_NAME || '';
+  const ACCESS_KEY_ID = e?.R2_ACCESS_KEY_ID || '';
+  const SECRET_ACCESS_KEY = e?.R2_SECRET_ACCESS_KEY || '';
+  const PUBLIC_DOMAIN = (e?.VITE_R2_PUBLIC_URL || e?.R2_PUBLIC_URL || e?.VITE_R2_PUBLIC_DOMAIN || e?.R2_PUBLIC_DOMAIN || '').replace(/\/$/, '');
+  const REGION = e?.R2_REGION || 'auto';
+  return {
+    HOST,
+    BUCKET_NAME,
+    ACCESS_KEY_ID,
+    SECRET_ACCESS_KEY,
+    PUBLIC_DOMAIN,
+    REGION,
+    SERVICE: 's3'
+  };
+}
 
 function hmac(key, string) {
   return crypto.createHmac('sha256', key).update(string).digest();
@@ -38,9 +48,9 @@ function awsUriEncode(str) {
   return encodeURIComponent(str).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%2F/g, '/');
 }
 
-function generatePresignedGetUrl(key) {
-  if (R2_CONFIG.PUBLIC_DOMAIN) {
-    return `${R2_CONFIG.PUBLIC_DOMAIN}/${awsUriEncode(key)}`;
+function generatePresignedGetUrl(key, r2Config) {
+  if (r2Config.PUBLIC_DOMAIN) {
+    return `${r2Config.PUBLIC_DOMAIN}/${awsUriEncode(key)}`;
   }
   return `/api/r2-image?key=${encodeURIComponent(key)}`;
 }
@@ -48,8 +58,9 @@ function generatePresignedGetUrl(key) {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const env = req.__testEnv || process.env;
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin, req.__testEnv || process.env)) {
+  if (origin && isOriginAllowed(origin, env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
@@ -66,11 +77,12 @@ export default async function handler(req, res) {
   }
 
   // Verify cryptographically signed admin session token
-  const auth = verifyAdminToken(req);
+  const auth = verifyAdminToken(req, env);
   if (!auth.valid) {
     return res.status(401).json({ error: auth.error || 'Unauthorized: Admin session required' });
   }
 
+  const R2_CONFIG = getR2Config(env);
   if (!R2_CONFIG.ACCESS_KEY_ID || !R2_CONFIG.SECRET_ACCESS_KEY || !R2_CONFIG.HOST || !R2_CONFIG.BUCKET_NAME) {
     return res.status(503).json({ error: 'R2 storage credentials not configured on server' });
   }
@@ -85,6 +97,10 @@ export default async function handler(req, res) {
 
   // 2. Buffer chunks with strict max size limit (10MB)
   const MAX_SIZE = 10 * 1024 * 1024;
+  const declaredContentLength = Number(req.headers['content-length'] || 0);
+  if (Number.isFinite(declaredContentLength) && declaredContentLength > MAX_SIZE) {
+    return res.status(413).json({ error: 'Payload too large. Maximum file size is 10MB.' });
+  }
   let totalLength = 0;
   const chunks = [];
 
@@ -130,11 +146,27 @@ export default async function handler(req, res) {
 
   // 3. Sanitize key to prevent directory traversal
   const rawKey = String(req.headers['x-key'] || `dishes/dish_${Date.now()}.jpg`).trim();
-  const folder = rawKey.startsWith('menu/')
+  let decodedKey = rawKey;
+  try {
+    decodedKey = decodeURIComponent(rawKey);
+  } catch {
+    return res.status(400).json({ error: 'Invalid upload key encoding' });
+  }
+  if (
+    rawKey.includes('\0') || decodedKey.includes('\0') ||
+    rawKey.includes('\\') || decodedKey.includes('\\') ||
+    rawKey.includes('..') || decodedKey.includes('..') ||
+    decodedKey.includes('%')
+  ) {
+    return res.status(400).json({ error: 'Invalid upload key: path traversal detected' });
+  }
+  const normalizedRawKey = decodedKey.replace(/^\/+/, '');
+  const folder = normalizedRawKey.startsWith('menu/')
     ? 'menu'
-    : (rawKey.startsWith('corners/') ? 'corners' : (rawKey.startsWith('categories/') ? 'categories' : 'dishes'));
-  const sanitizedFilename = rawKey.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '_');
-  const key = `${folder}/${sanitizedFilename || `${folder}_${Date.now()}.jpg`}`;
+    : (normalizedRawKey.startsWith('corners/') ? 'corners' : (normalizedRawKey.startsWith('categories/') ? 'categories' : 'dishes'));
+  const rawSegment = (normalizedRawKey.split('/').pop() || '').replace(/^\.+/, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const sanitizedFilename = (rawSegment && rawSegment !== '.' && rawSegment !== '..') ? rawSegment : `${folder}_${Date.now()}.jpg`;
+  const key = `${folder}/${sanitizedFilename}`;
 
   const date = new Date();
   const amzDate = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
@@ -175,7 +207,7 @@ export default async function handler(req, res) {
       r2Res.on('data', c => r2Body += c);
       r2Res.on('end', () => {
         if (r2Res.statusCode >= 200 && r2Res.statusCode < 300) {
-          const permanentUrl = generatePresignedGetUrl(key);
+          const permanentUrl = generatePresignedGetUrl(key, R2_CONFIG);
           res.status(200).json({ success: true, key, url: permanentUrl, directUrl: permanentUrl });
         } else {
           res.status(r2Res.statusCode || 500).json({ error: r2Body || 'R2 upload failed' });

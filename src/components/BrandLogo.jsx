@@ -1,13 +1,16 @@
 import React from 'react';
 import { MapPin } from 'lucide-react';
 import { applyImageFallback } from '../services/dataService';
+import { sanitizeHrefOrSrc } from '../../securityUtils';
 
 export function BrandLogo({ addressLabel, mapUrl, logoImage = '/images/taj-logo.png' }) {
+  const safeLogoSrc = sanitizeHrefOrSrc(logoImage, '/images/taj-logo.png', { allowDataImage: true });
+  const safeMapUrl = mapUrl ? sanitizeHrefOrSrc(mapUrl, '') : '';
   return (
     <div className="flex items-center gap-2.5 select-none shrink-0">
       <span className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-[#2B0E1A] border border-[#D4AA5E]/55 shadow-sm flex items-center justify-center shrink-0 p-1 overflow-hidden">
         <img
-          src={logoImage || '/images/taj-logo.png'}
+          src={safeLogoSrc}
           alt="SMM Taj Imperia Logo"
           onError={(e) => applyImageFallback(e, '/images/taj-logo.png')}
           className="w-full h-full object-contain"
@@ -28,11 +31,11 @@ export function BrandLogo({ addressLabel, mapUrl, logoImage = '/images/taj-logo.
 
         {addressLabel && (
           <a
-            href={mapUrl || '#'}
-            target={mapUrl ? '_blank' : undefined}
-            rel={mapUrl ? 'noopener noreferrer' : undefined}
+            href={safeMapUrl || '#'}
+            target={safeMapUrl ? '_blank' : undefined}
+            rel={safeMapUrl ? 'noopener noreferrer' : undefined}
             onClick={(e) => {
-              if (!mapUrl) e.preventDefault();
+              if (!safeMapUrl) e.preventDefault();
               e.stopPropagation();
             }}
             title={`${addressLabel} • Open in Maps`}

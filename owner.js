@@ -1945,9 +1945,11 @@ function renderOrdersTable(orders) {
       : '<span style="color:#94a3b8; font-style: italic;">Unassigned</span>';
 
     const status = String(o.status || 'pending').toLowerCase();
+    const safeStatus = escapeHtml(status);
+    const safeStatusLabel = escapeHtml(status.replace(/_/g, ' '));
     let statusBadge = status === 'undelivered'
       ? `<span class="status-badge undelivered"><i class="fa-solid fa-triangle-exclamation"></i> Undelivered</span>`
-      : `<span class="status-badge ${status}">${status.replace(/_/g, ' ')}</span>`;
+      : `<span class="status-badge ${safeStatus}">${safeStatusLabel}</span>`;
 
     let payBadge = isOnline
       ? `<span class="pay-badge online"><i class="fa-solid fa-bolt"></i> Online</span>`
@@ -2072,6 +2074,8 @@ function renderOrdersTable(orders) {
           ? `<span class="rider-assigned-name"><i class="fa-solid fa-motorcycle"></i> ${escapeHtml(o.assignedRiderName)}</span>`
           : '<span style="color:#94a3b8; font-style: italic;">Unassigned</span>';
         const status = String(o.status || 'pending').toLowerCase();
+        const safeStatus = escapeHtml(status);
+        const safeStatusLabel = escapeHtml(status.replace(/_/g, ' '));
         const codTarget = resolveOwnerCodBlockTarget(o, phone);
         const codBadgeHtml = codTarget.existingBlock
           ? `<span class="owner-cod-badge" title="COD Blocked: ${escapeHtml(codTarget.existingBlock.reason || 'Blocked')}"><i class="fa-solid fa-ban"></i> COD Blocked</span>`
@@ -2086,7 +2090,7 @@ function renderOrdersTable(orders) {
             <div class="oc-top">
               <div class="oc-top-left">
                 <span class="order-id-badge">${escapeHtml(cleanId)}</span>
-                <span class="status-badge ${status}">${status.replace(/_/g, ' ')}</span>
+                <span class="status-badge ${safeStatus}">${safeStatusLabel}</span>
                 ${codBadgeHtml}
               </div>
               <span class="oc-time"><i class="fa-regular fa-clock"></i> ${dateStr}</span>
@@ -2325,7 +2329,7 @@ function openInvoiceModal(order) {
       </div>
       <div style="display: flex; justify-content: space-between; margin-top: 4px; font-size: 0.82rem;">
         <span style="color: #78350F;">Order Status:</span>
-        <strong style="text-transform: capitalize; color: #047857;">${String(order.status || 'delivered').replace(/_/g, ' ')}</strong>
+        <strong style="text-transform: capitalize; color: #047857;">${escapeHtml(String(order.status || 'delivered').replace(/_/g, ' '))}</strong>
       </div>
     </div>
   `;
@@ -5040,8 +5044,8 @@ export function renderKmPayoutsView(orders) {
       };
     });
 
-    // Wire Mark Paid in Cash button listeners
-    document.querySelectorAll('.btn-mark-payout-paid').forEach(btn => {
+    // Wire Mark Paid in Cash button listeners (exclude Outside Corner settlement buttons)
+    document.querySelectorAll('.btn-mark-payout-paid:not(.btn-mark-corner-paid)').forEach(btn => {
       btn.onclick = (e) => {
         e.stopPropagation();
         const pin = btn.getAttribute('data-pin');
@@ -5276,6 +5280,7 @@ export function renderKmPayoutsView(orders) {
           showToast(`❌ Cashfree payout failed: ${err.message || 'Transfer could not be completed'}`, 'error');
         } finally {
           if (activeInFlightPayoutPins) activeInFlightPayoutPins.delete(pin);
+          btn.disabled = false;
           renderDashboard();
         }
       };
@@ -5369,7 +5374,7 @@ function printExecutiveReport() {
       <div style="border-bottom: 2px solid #000; padding-bottom: 12px; margin-bottom: 16px;">
         <h1 style="margin: 0; font-size: 1.6rem;">👑 SMM TAJ IMPERIA</h1>
         <h3 style="margin: 4px 0 0 0; font-size: 1.1rem; color: #333;">Executive Financial & Fleet Audit Statement</h3>
-        <p style="margin: 4px 0 0 0; font-size: 0.85rem; color: #666;">Generated on: ${new Date().toLocaleString('en-IN')} • Period: ${bounds.label}</p>
+        <p style="margin: 4px 0 0 0; font-size: 0.85rem; color: #666;">Generated on: ${new Date().toLocaleString('en-IN')} • Period: ${escapeHtml(bounds.label)}</p>
       </div>
 
       <div style="display: flex; gap: 20px; margin-bottom: 20px;">
@@ -6579,7 +6584,7 @@ function printCalendarReport() {
         <div>
           <h1 style="margin: 0; font-size: 1.6rem; letter-spacing: -0.01em;">👑 SMM TAJ IMPERIA</h1>
           <h3 style="margin: 4px 0 0 0; font-size: 1.1rem; color: #111;">Executive Sales & Rider Settlement Statement</h3>
-          <p style="margin: 4px 0 0 0; font-size: 0.82rem; color: #555;">Audited Horizon: <strong>${bounds.label}</strong></p>
+          <p style="margin: 4px 0 0 0; font-size: 0.82rem; color: #555;">Audited Horizon: <strong>${escapeHtml(bounds.label)}</strong></p>
         </div>
         <div style="text-align: right; font-size: 0.78rem; color: #666;">
           <div>Generated on: ${new Date().toLocaleString('en-IN')}</div>

@@ -4179,7 +4179,9 @@ export async function onRequest(context) {
 
         if (jwtUser) {
           const safeUid = String(jwtUser.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
-          const emailConfirmed = jwtUser.email_confirmed_at !== null;
+          const emailConfirmed = typeof jwtUser.email_confirmed_at === 'string'
+            ? jwtUser.email_confirmed_at.trim().length > 0
+            : jwtUser.email_confirmed_at === true;
           const rawEmail = emailConfirmed ? String(jwtUser.email || '').trim().toLowerCase() : '';
           const safeEmail = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(rawEmail) ? rawEmail : '';
           const cleanPhone10 = normalizeCustomerPhone(jwtUser.phone || '');

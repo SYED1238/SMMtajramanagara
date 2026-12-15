@@ -36,13 +36,25 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Missing image key parameter' }, 400);
   }
 
-  const cleanKey = key.replace(/^\/+/, '');
+  let decodedKey = '';
+  try {
+    decodedKey = decodeURIComponent(key.trim());
+  } catch {
+    return jsonResponse({ error: 'Invalid image key encoding' }, 400);
+  }
+
+  const cleanKey = decodedKey.replace(/^\/+/, '');
   const isAllowedFolder = cleanKey.startsWith('menu/') || cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/') || cleanKey.startsWith('profile/') || cleanKey.startsWith('homepage/');
   const isAllowedExplicit = ALLOWED_EXPLICIT_KEYS.has(cleanKey);
   if (
     (!isAllowedFolder && !isAllowedExplicit) ||
-    cleanKey.includes('..') ||
-    !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)
+    key.includes('\0') || decodedKey.includes('\0') ||
+    key.includes('\\') || decodedKey.includes('\\') ||
+    key.includes('..') || cleanKey.includes('..') ||
+    cleanKey.includes('%') || cleanKey.includes('//') || cleanKey.includes('/./') ||
+    cleanKey.endsWith('/') ||
+    /\.(svg|html?|xhtml|xml|js|mjs)$/i.test(cleanKey) ||
+    !/^[a-zA-Z0-9_\-./() ]+$/.test(cleanKey)
   ) {
     return jsonResponse({ error: 'Invalid image key' }, 400);
   }
@@ -68,10 +80,14 @@ export async function onRequest(context) {
     });
 
     if (r2Res.status >= 200 && r2Res.status < 300) {
+      const upstreamCt = String(r2Res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (upstreamCt && /(?:html|svg|xml|javascript|ecmascript)/.test(upstreamCt)) {
+        return jsonResponse({ error: 'Unsupported image content type' }, 415);
+      }
       const responseHeaders = new Headers();
-      responseHeaders.set('Content-Type', r2Res.headers.get('content-type') || 'image/jpeg');
+      responseHeaders.set('Content-Type', upstreamCt.startsWith('image/') ? upstreamCt : 'image/jpeg');
       responseHeaders.set('X-Content-Type-Options', 'nosniff');
-      responseHeaders.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+      responseHeaders.set('Content-Security-Policy', "default-src 'none'; sandbox");
       responseHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
       responseHeaders.set('Access-Control-Allow-Origin', '*');
 

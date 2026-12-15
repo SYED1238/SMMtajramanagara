@@ -299,6 +299,37 @@ describe('PHASE 2 SECURITY LOCKDOWN: CLIENT ANON REMOVAL & RLS MIGRATION 29 SUIT
       assert.equal(nodeRes.statusCode, 200);
       assert.deepEqual(nodeRes.body.orders.map((o) => o.id), ['TAJ-OWN-1', 'TAJ-GUEST-3']);
 
+      // Unconfirmed email (email_confirmed_at omitted/undefined or empty) must never match customer_email
+      for (const unconfirmedUser of [
+        { id: 'uid-attacker', email: 'bob@example.com' },
+        { id: 'uid-attacker', email: 'bob@example.com', email_confirmed_at: '' },
+        { id: 'uid-attacker', email: 'bob@example.com', email_confirmed_at: null }
+      ]) {
+        const cfUnconfirmed = await cfOrderAction(makeCfOrderActionContext({
+          body: { action: 'track_orders', orderIds: [], trackingTokens: {} },
+          authHeader: `Bearer ${fakeJwt}`,
+          env: { __testSupabaseUser: unconfirmedUser },
+          sb
+        }));
+        assert.equal(cfUnconfirmed.status, 200);
+        const cfUnconfJson = await cfUnconfirmed.json();
+        assert.deepEqual(cfUnconfJson.orders, [], 'CF track_orders must not match customer_email without confirmed email_confirmed_at');
+
+        const nodeUnconfRes = makeNodeRes();
+        await nodeOrderAction({
+          method: 'POST',
+          sb,
+          __testEnv: { ...process.env, __testSupabaseUser: unconfirmedUser },
+          headers: {
+            origin: 'https://smmtaj-ramanagara.foodbliz.in',
+            authorization: `Bearer ${fakeJwt}`
+          },
+          body: { action: 'track_orders', orderIds: [], trackingTokens: {} }
+        }, nodeUnconfRes);
+        assert.equal(nodeUnconfRes.statusCode, 200);
+        assert.deepEqual(nodeUnconfRes.body.orders, [], 'Node track_orders must not match customer_email without confirmed email_confirmed_at');
+      }
+
       delete process.env.__testSupabaseUser;
       const unauthRes = await cfOrderAction(makeCfOrderActionContext({
         body: { action: 'track_orders', orderIds: [] },

@@ -7,6 +7,8 @@ import { verifyAdminToken } from './_auth.js';
 import { getR2Config, buildSigV4Headers, generatePresignedGetUrl } from './_r2.js';
 import { hydrateEnv, jsonResponse, isOriginAllowed } from './_adapter.js';
 
+const ALLOWED_LIST_PREFIXES = ['menu/', 'dishes/', 'categories/', 'corners/', 'profile/', 'homepage/', 'audio/', 'sounds/', 'videos/'];
+
 export async function onRequest(context) {
   hydrateEnv(context);
   const { request, env } = context;
@@ -42,11 +44,18 @@ export async function onRequest(context) {
   try {
     const url = new URL(request.url);
     const requestedPrefix = url.searchParams.get('prefix') || 'dishes/';
-    let sanitizedPrefix = String(requestedPrefix).trim().replace(/[^a-zA-Z0-9_\-\/]/g, '').replace(/^\/+/, '');
+    const trimmedPrefix = String(requestedPrefix).trim().replace(/^\/+/, '');
+    if (trimmedPrefix.includes('..') || trimmedPrefix.includes('\\') || trimmedPrefix.includes('\0') || trimmedPrefix.includes('%')) {
+      return jsonResponse({ error: 'Invalid prefix: path traversal detected', files: [] }, 400, Object.fromEntries(corsHeaders.entries()));
+    }
+    let sanitizedPrefix = trimmedPrefix.replace(/[^a-zA-Z0-9_\-/]/g, '').replace(/\/+/g, '/');
     if (!sanitizedPrefix) {
       sanitizedPrefix = 'dishes/';
     } else if (!sanitizedPrefix.endsWith('/')) {
       sanitizedPrefix += '/';
+    }
+    if (!ALLOWED_LIST_PREFIXES.some(p => sanitizedPrefix.startsWith(p))) {
+      return jsonResponse({ error: 'Invalid prefix: listing restricted to media asset folders', files: [] }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     const canonicalUri = `/${r2Cfg.BUCKET_NAME}`;

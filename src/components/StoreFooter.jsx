@@ -1,5 +1,6 @@
 import React from 'react';
 import { MapPin, Clock, Sparkles, Phone, Info } from 'lucide-react';
+import { sanitizeHrefOrSrc } from '../../securityUtils';
 
 export function StoreFooter({ selectedBranch, statusMode, openTime, closeTime, onNavigate, onNavigatePath }) {
   const goPath = (path) => {
@@ -11,6 +12,7 @@ export function StoreFooter({ selectedBranch, statusMode, openTime, closeTime, o
   };
 
   const policies = Array.isArray(selectedBranch?.menuPolicies) ? selectedBranch.menuPolicies : [];
+  const safeBranchMapUrl = selectedBranch?.mapUrl ? sanitizeHrefOrSrc(selectedBranch.mapUrl, '') : '';
 
   return (
     <footer className="max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pt-4 pb-8">
@@ -30,9 +32,9 @@ export function StoreFooter({ selectedBranch, statusMode, openTime, closeTime, o
                 {statusMode === 'open' ? 'Open Now' : statusMode === 'rush' ? 'High Rush' : 'Closed'}
               </span>
             </div>
-            {selectedBranch.mapUrl ? (
+            {safeBranchMapUrl ? (
               <a
-                href={selectedBranch.mapUrl}
+                href={safeBranchMapUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[11.5px] text-[var(--taj-ink-muted)] hover:text-[var(--taj-pine)] flex items-center gap-1.5 transition"

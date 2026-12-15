@@ -2,14 +2,23 @@ import crypto from 'crypto';
 import https from 'https';
 import { verifyAdminToken, isOriginAllowed } from './_auth.js';
 
-const R2_CONFIG = {
-  HOST: process.env.R2_HOST || '',
-  BUCKET_NAME: process.env.R2_BUCKET_NAME || '',
-  ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
-  SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',
-  REGION: process.env.R2_REGION || 'auto',
-  SERVICE: 's3'
-};
+function getR2Config(env = null) {
+  const e = env || (typeof process !== 'undefined' ? process.env : {});
+  const ACCOUNT_ID = e?.R2_ACCOUNT_ID || '';
+  const HOST = e?.R2_HOST || (ACCOUNT_ID ? `${ACCOUNT_ID}.r2.cloudflarestorage.com` : '');
+  const BUCKET_NAME = e?.R2_BUCKET_NAME || '';
+  const ACCESS_KEY_ID = e?.R2_ACCESS_KEY_ID || '';
+  const SECRET_ACCESS_KEY = e?.R2_SECRET_ACCESS_KEY || '';
+  const REGION = e?.R2_REGION || 'auto';
+  return {
+    HOST,
+    BUCKET_NAME,
+    ACCESS_KEY_ID,
+    SECRET_ACCESS_KEY,
+    REGION,
+    SERVICE: 's3'
+  };
+}
 
 function hmac(key, string) {
   return crypto.createHmac('sha256', key).update(string).digest();
@@ -34,8 +43,9 @@ function awsUriEncode(str) {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const env = req.__testEnv || process.env;
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin, req.__testEnv || process.env)) {
+  if (origin && isOriginAllowed(origin, env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
@@ -52,7 +62,7 @@ export default async function handler(req, res) {
   }
 
   // Verify cryptographically signed admin session token
-  const auth = verifyAdminToken(req);
+  const auth = verifyAdminToken(req, env);
   if (!auth.valid) {
     return res.status(401).json({ error: auth.error || 'Unauthorized: Admin session required' });
   }
@@ -71,12 +81,29 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Image key is required' });
   }
 
-  // Sanitize key: ensure only dishes/*, categories/* or corners/* can be deleted
-  const cleanKey = rawKey.trim().replace(/^\/+/, '');
-  if ((!cleanKey.startsWith('menu/') && !cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/')) || cleanKey.includes('..')) {
+  let decodedKey = '';
+  try {
+    decodedKey = decodeURIComponent(rawKey.trim());
+  } catch {
+    return res.status(400).json({ error: 'Invalid key encoding' });
+  }
+
+  // Sanitize key: ensure only valid dishes/*, menu/*, categories/* or corners/* can be deleted
+  const cleanKey = decodedKey.replace(/^\/+/, '');
+  const hasAllowedFolder = cleanKey.startsWith('menu/') || cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/');
+  if (
+    !hasAllowedFolder ||
+    rawKey.includes('\0') || decodedKey.includes('\0') ||
+    rawKey.includes('\\') || decodedKey.includes('\\') ||
+    rawKey.includes('..') || cleanKey.includes('..') ||
+    cleanKey.includes('%') || cleanKey.includes('//') || cleanKey.includes('/./') ||
+    cleanKey.endsWith('/') || cleanKey.endsWith('.') ||
+    !/^[a-zA-Z0-9_\-./() ]+$/.test(cleanKey)
+  ) {
     return res.status(400).json({ error: 'Invalid key: deletion restricted strictly to menu/, dishes/, categories/, and corners/' });
   }
 
+  const R2_CONFIG = getR2Config(env);
   if (!R2_CONFIG.ACCESS_KEY_ID || !R2_CONFIG.SECRET_ACCESS_KEY || !R2_CONFIG.HOST || !R2_CONFIG.BUCKET_NAME) {
     return res.status(503).json({ error: 'R2 storage credentials not configured on server' });
   }

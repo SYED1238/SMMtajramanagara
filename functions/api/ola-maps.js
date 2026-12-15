@@ -9,9 +9,20 @@ import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
 const RATE_LIMIT_MAP = new Map();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const MAX_REQUESTS_PER_WINDOW = 40;
+const MAX_RATE_LIMIT_MAP_SIZE = 5000;
 
 function isRateLimited(ip) {
   const now = Date.now();
+  if (RATE_LIMIT_MAP.size > MAX_RATE_LIMIT_MAP_SIZE) {
+    for (const [k, v] of RATE_LIMIT_MAP.entries()) {
+      if (now > v.resetTime) {
+        RATE_LIMIT_MAP.delete(k);
+      }
+    }
+    if (RATE_LIMIT_MAP.size > MAX_RATE_LIMIT_MAP_SIZE) {
+      RATE_LIMIT_MAP.clear();
+    }
+  }
   const entry = RATE_LIMIT_MAP.get(ip) || { count: 0, resetTime: now + RATE_LIMIT_WINDOW_MS };
   if (now > entry.resetTime) {
     entry.count = 1;
@@ -131,7 +142,10 @@ export async function onRequest(context) {
       }
 
       const fetchUrl = `https://api.olamaps.io/places/v1/reverse-geocode?latlng=${parsedLat},${parsedLng}&api_key=${encodeURIComponent(OLA_API_KEY)}`;
-      const response = await fetch(fetchUrl, { headers: { 'Accept': 'application/json' } });
+      const response = await fetch(fetchUrl, {
+        headers: { 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(6000)
+      });
 
       if (!response.ok) {
         return jsonResponse({ error: 'Ola Maps API reverse geocoding failed' }, response.status, Object.fromEntries(corsHeaders.entries()));
@@ -149,7 +163,10 @@ export async function onRequest(context) {
       }
 
       const fetchUrl = `https://api.olamaps.io/places/v1/autocomplete?input=${encodeURIComponent(cleanInput)}&location=${STORE_LAT},${STORE_LNG}&api_key=${encodeURIComponent(OLA_API_KEY)}`;
-      const response = await fetch(fetchUrl, { headers: { 'Accept': 'application/json' } });
+      const response = await fetch(fetchUrl, {
+        headers: { 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(6000)
+      });
 
       if (!response.ok) {
         return jsonResponse({ error: 'Ola Maps API autocomplete failed' }, response.status, Object.fromEntries(corsHeaders.entries()));

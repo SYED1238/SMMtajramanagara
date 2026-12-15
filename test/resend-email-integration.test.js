@@ -196,7 +196,7 @@ describe('RESEND TRANSACTIONAL EMAIL INTEGRATION SUITE (SMM TAJ IMPERIA)', () =>
     assert.equal(normalizeCustomerEmail('  Alice.User@Gmail.com '), 'alice.user@gmail.com');
     assert.equal(normalizeCustomerEmail('customer@smmtajimperia.com'), '');
     assert.equal(normalizeCustomerEmail('customer@smmtaj.com'), '');
-    assert.equal(normalizeCustomerEmail('customer@saveraparadise.com'), '');
+    assert.equal(normalizeCustomerEmail('guest@smmtajimperia.foodbliz.in'), '');
     assert.equal(normalizeCustomerEmail('foodie.google@gmail.com'), '');
     assert.equal(normalizeCustomerEmail('not-an-email'), '');
     assert.equal(normalizeCustomerEmail(''), '');

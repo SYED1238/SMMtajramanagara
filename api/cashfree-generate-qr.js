@@ -46,7 +46,7 @@ export default async function handler(req, res) {
 
     const { orderId, amount, customerName } = body || {};
 
-    if (!orderId || amount === undefined || amount === null || Number(amount) <= 0) {
+    if (!orderId || amount === undefined || amount === null || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return res.status(400).json({ error: 'Bad Request', message: 'orderId and valid amount are required' });
     }
 
@@ -64,7 +64,7 @@ export default async function handler(req, res) {
     let sbClient = null;
     const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
     const isTestEnv = !isProdEnv && process.env?.NODE_ENV === 'test';
-    const { supabaseUrl, serviceKey } = getSupabaseServiceCreds();
+    const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(req.__testEnv || process.env);
     if ((isTestEnv && req?.sb) || (supabaseUrl && serviceKey)) {
       try {
         if (isTestEnv && req?.sb) {
@@ -102,7 +102,7 @@ export default async function handler(req, res) {
           }
           targetOrderId = existingOrder.id;
           const resolvedStatus = String(existingOrder.status || '').toLowerCase();
-          if (['delivered', 'undelivered', 'cancelled'].includes(resolvedStatus)) {
+          if (['delivered', 'undelivered', 'cancelled', 'pending_payment'].includes(resolvedStatus)) {
             return res.status(400).json({ error: 'Order Completed', message: `Order is already ${resolvedStatus}` });
           }
           const isAlreadyPaid = Boolean(
@@ -124,9 +124,10 @@ export default async function handler(req, res) {
             ? existingOrder.address_details.numericTotal
             : (parseFloat(String(existingOrder.total || 0).replace(/[^0-9.]/g, '')) || 0);
           const orderTotal = Math.round(rawNumericTotal);
-          if (orderTotal > 0) {
-            verifiedAmount = orderTotal;
+          if (!(orderTotal > 0)) {
+            return res.status(400).json({ error: 'Invalid Order Total', message: 'Order does not have a valid payable amount.' });
           }
+          verifiedAmount = orderTotal;
           if (existingOrder.customer_name) {
             targetCustomerName = existingOrder.customer_name;
           }

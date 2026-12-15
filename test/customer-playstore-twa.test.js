@@ -60,6 +60,7 @@ test('SMM Taj Imperia Play Store Customer TWA & Storefront PWA Configuration', a
     assert.match(buildGradle, /minSdk\s+24/);
     assert.match(buildGradle, /com\.google\.androidbrowserhelper:androidbrowserhelper:2\.5\.0/);
     assert.match(buildGradle, /androidx\.browser:browser:1\.8\.0/);
+    assert.match(buildGradle, /androidx\.fragment:fragment:1\.8\.5/);
     assert.match(buildGradle, /System\.getenv\("ANDROID_KEYSTORE_PASSWORD"\)/);
     assert.match(buildGradle, /System\.getenv\("ANDROID_KEY_ALIAS"\)/);
     assert.match(buildGradle, /System\.getenv\("ANDROID_KEY_PASSWORD"\)/);

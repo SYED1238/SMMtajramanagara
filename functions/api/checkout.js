@@ -17,7 +17,7 @@ import {
   getCachedRoadRoute,
   computeBagPrepTimeRange
 } from './_corners.js';
-import { checkCustomerCodBlockedRest } from './_codBlock.js';
+import { checkCustomerCodBlockedRest, normalizePhoneTenDigits } from './_codBlock.js';
 import {
   normalizePortionVariants,
   resolveDishPortion
@@ -380,9 +380,8 @@ export async function onRequest(context) {
     const clientToken = turnstileToken || request.headers.get('cf-turnstile-response') || body?.['cf-turnstile-response'];
     const clientIp = getClientIp(request);
     const rawPhone = userPhone || body?.userPhone || body?.phone || body?.customerPhone;
-    const phoneDigits = (rawPhone !== undefined && rawPhone !== null && String(rawPhone).trim() !== '')
-      ? String(rawPhone).replace(/\D/g, '').slice(-10)
-      : '';
+    const hasRawPhone = rawPhone !== undefined && rawPhone !== null && String(rawPhone).trim() !== '';
+    const phoneDigits = hasRawPhone ? normalizePhoneTenDigits(rawPhone) : '';
 
     // Adaptive Velocity: Allow 1st order per 60s without token.
     // Trigger Turnstile verification requirement when 2 or more orders are placed within 60s.
@@ -408,7 +407,7 @@ export async function onRequest(context) {
     }
 
     // 10-digit Indian Mobile Validation
-    if (phoneDigits && !/^[6-9]\d{9}$/.test(phoneDigits)) {
+    if (hasRawPhone && !/^[6-9]\d{9}$/.test(phoneDigits)) {
       return jsonResponse({ error: 'A valid 10-digit Indian mobile number (starting with 6-9) is required' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 

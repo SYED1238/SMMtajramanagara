@@ -10,8 +10,19 @@ export function resetTestCodBlocks() {
   testCodBlocksMap.clear();
 }
 
+function toAsciiDigitsString(raw) {
+  return String(raw || '').replace(/[\uFF10-\uFF19\u0660-\u0669\u06F0-\u06F9\u0966-\u096F]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 0xFF10 && code <= 0xFF19) return String(code - 0xFF10);
+    if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+    if (code >= 0x06F0 && code <= 0x06F9) return String(code - 0x06F0);
+    if (code >= 0x0966 && code <= 0x096F) return String(code - 0x0966);
+    return ch;
+  });
+}
+
 export function normalizePhoneTenDigits(phone) {
-  const digits = String(phone || '').replace(/\D/g, '');
+  const digits = toAsciiDigitsString(phone).replace(/\D/g, '');
   if (digits.length < 10) return '';
   return digits.slice(-10);
 }

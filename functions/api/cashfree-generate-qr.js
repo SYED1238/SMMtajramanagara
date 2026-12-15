@@ -47,7 +47,7 @@ export async function onRequest(context) {
 
     const { orderId, amount, customerName } = body || {};
 
-    if (!orderId || amount === undefined || amount === null || Number(amount) <= 0) {
+    if (!orderId || amount === undefined || amount === null || !Number.isFinite(Number(amount)) || Number(amount) <= 0) {
       return jsonResponse({ error: 'Bad Request', message: 'orderId and valid amount are required' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
@@ -107,7 +107,7 @@ export async function onRequest(context) {
           }
           targetOrderId = existingOrder.id;
           const resolvedStatus = String(existingOrder.status || '').toLowerCase();
-          if (['delivered', 'undelivered', 'cancelled'].includes(resolvedStatus)) {
+          if (['delivered', 'undelivered', 'cancelled', 'pending_payment'].includes(resolvedStatus)) {
             return jsonResponse({ error: 'Order Completed', message: `Order is already ${resolvedStatus}` }, 400, Object.fromEntries(corsHeaders.entries()));
           }
           const isAlreadyPaid = Boolean(
@@ -129,9 +129,10 @@ export async function onRequest(context) {
             ? existingOrder.address_details.numericTotal
             : (parseFloat(String(existingOrder.total || 0).replace(/[^0-9.]/g, '')) || 0);
           const orderTotal = Math.round(rawNumericTotal);
-          if (orderTotal > 0) {
-            verifiedAmount = orderTotal;
+          if (!(orderTotal > 0)) {
+            return jsonResponse({ error: 'Invalid Order Total', message: 'Order does not have a valid payable amount.' }, 400, Object.fromEntries(corsHeaders.entries()));
           }
+          verifiedAmount = orderTotal;
           if (existingOrder.customer_name) {
             targetCustomerName = existingOrder.customer_name;
           }

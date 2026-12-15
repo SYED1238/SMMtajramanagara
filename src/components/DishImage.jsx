@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { UtensilsCrossed } from 'lucide-react';
+import { sanitizeHrefOrSrc } from '../../securityUtils';
 
 export function DishImage({
   src = '',
@@ -13,7 +14,7 @@ export function DishImage({
   labelText = 'Photo coming soon',
   loading = 'lazy',
 }) {
-  const cleanSrc = String(src || '').trim();
+  const cleanSrc = sanitizeHrefOrSrc(String(src || ''), '', { allowDataImage: true });
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

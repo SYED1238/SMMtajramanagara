@@ -28,20 +28,24 @@ function parseCookies(cookieHeader) {
   return cookies;
 }
 
-function getRateLimitRecord(req, clientIp) {
+function getRateLimitRecord(req, clientIp, env = null) {
   const now = Date.now();
   // 1. In-memory check
   let memRecord = FAILED_ATTEMPTS.get(clientIp);
-  if (memRecord && now - memRecord.firstAttempt > LOCKOUT_WINDOW_MS) {
+  if (memRecord && (now - memRecord.firstAttempt > LOCKOUT_WINDOW_MS) && !(memRecord.lockedUntil && now < memRecord.lockedUntil)) {
     FAILED_ATTEMPTS.delete(clientIp);
     memRecord = null;
   }
 
   // 2. Signed cryptographic cookie check (persists across serverless container restarts)
   const cookies = parseCookies(req.headers?.cookie);
-  const cookiePayload = verifySignedPayload(cookies[COOKIE_NAME]);
+  const cookiePayload = verifySignedPayload(cookies[COOKIE_NAME], env);
   let cookieRecord = null;
-  if (cookiePayload && cookiePayload.ip === clientIp && (now - cookiePayload.firstAttempt < LOCKOUT_WINDOW_MS)) {
+  if (
+    cookiePayload &&
+    cookiePayload.ip === clientIp &&
+    ((now - cookiePayload.firstAttempt < LOCKOUT_WINDOW_MS) || (cookiePayload.lockedUntil && now < cookiePayload.lockedUntil))
+  ) {
     cookieRecord = cookiePayload;
   }
 
@@ -59,36 +63,47 @@ function isRateLimited(record) {
   return record.count >= MAX_ATTEMPTS;
 }
 
-function setRateLimitCookie(res, clientIp, newCount, firstAttempt, lockedUntil) {
+function setRateLimitCookie(res, clientIp, newCount, firstAttempt, lockedUntil, env = null) {
   const maxAge = Math.ceil(LOCKOUT_WINDOW_MS / 1000);
-  const signed = signPayload({ ip: clientIp, count: newCount, firstAttempt, lockedUntil });
-  const isProd = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
+  const signed = signPayload({ ip: clientIp, count: newCount, firstAttempt, lockedUntil }, env);
+  const isProd = Boolean(
+    env?.NODE_ENV === 'production' ||
+    env?.ENVIRONMENT === 'production' ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.ENVIRONMENT === 'production'
+  );
   const secureFlag = isProd ? '; Secure' : '';
   res.setHeader('Set-Cookie', `${COOKIE_NAME}=${signed}; HttpOnly; SameSite=Strict${secureFlag}; Path=/api/admin-auth; Max-Age=${maxAge}`);
 }
 
-function clearRateLimitCookie(res) {
-  const isProd = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
+function clearRateLimitCookie(res, env = null) {
+  const isProd = Boolean(
+    env?.NODE_ENV === 'production' ||
+    env?.ENVIRONMENT === 'production' ||
+    process.env.NODE_ENV === 'production' ||
+    process.env.ENVIRONMENT === 'production'
+  );
   const secureFlag = isProd ? '; Secure' : '';
   res.setHeader('Set-Cookie', `${COOKIE_NAME}=; HttpOnly; SameSite=Strict${secureFlag}; Path=/api/admin-auth; Max-Age=0`);
 }
 
-function recordFailedAttempt(res, clientIp, rateRecord) {
+function recordFailedAttempt(res, clientIp, rateRecord, env = null) {
   const newCount = (rateRecord?.count || 0) + 1;
   const now = Date.now();
   const firstAttempt = rateRecord?.count > 0 ? rateRecord.firstAttempt : now;
   const lockedUntil = newCount >= MAX_ATTEMPTS ? now + LOCKOUT_WINDOW_MS : 0;
 
   FAILED_ATTEMPTS.set(clientIp, { count: newCount, firstAttempt, lockedUntil });
-  setRateLimitCookie(res, clientIp, newCount, firstAttempt, lockedUntil);
+  setRateLimitCookie(res, clientIp, newCount, firstAttempt, lockedUntil, env);
   return { newCount, remainingAttempts: Math.max(0, MAX_ATTEMPTS - newCount), lockedOut: newCount >= MAX_ATTEMPTS };
 }
 
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const env = req.__testEnv || process.env;
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -104,13 +119,18 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const rawIp = req.headers['x-vercel-forwarded-for'] || req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.socket?.remoteAddress || 'unknown';
+  const rawIp = req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.headers['x-vercel-forwarded-for'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
   const clientIp = typeof rawIp === 'string' ? rawIp.split(',')[0].trim() : 'unknown';
 
-  const rateRecord = getRateLimitRecord(req, clientIp);
+  const rateRecord = getRateLimitRecord(req, clientIp, env);
   if (isRateLimited(rateRecord)) {
+    const now = Date.now();
+    const remainingSecs = Math.max(1, Math.ceil(((rateRecord.lockedUntil || (rateRecord.firstAttempt || now) + LOCKOUT_WINDOW_MS) - now) / 1000));
+    res.setHeader('Retry-After', String(remainingSecs));
     return res.status(429).json({
-      error: 'Too many failed passcode attempts. Please try again in 15 minutes.'
+      error: `Too many failed login attempts. Temporarily locked out. Please try again in ${Math.ceil(remainingSecs / 60)} minutes.`,
+      lockedOut: true,
+      retryAfterSeconds: remainingSecs
     });
   }
 
@@ -125,14 +145,14 @@ export default async function handler(req, res) {
 
   const isRefresh = body?.action === 'refresh' || Boolean(body?.refreshToken);
   if (isRefresh) {
-    const isProdEnv = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
-    const isTestMode = !isProdEnv && process.env.NODE_ENV === 'test';
+    const isProdEnv = env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production';
+    const isTestMode = !isProdEnv && env.NODE_ENV === 'test';
     const rawToken = body?.token || body?.refreshToken || (req.headers['authorization']?.startsWith('Bearer ') ? req.headers['authorization'].slice(7) : null) || (typeof req.headers['x-admin-token'] === 'string' ? req.headers['x-admin-token'] : null);
     if (rawToken && typeof rawToken === 'string' && rawToken.includes('.')) {
       const parts = rawToken.split('.');
       if (parts.length === 2) {
         const [payloadB64, signature] = parts;
-        const expectedSignature = signData(payloadB64);
+        const expectedSignature = signData(payloadB64, env);
         if (safeEqual(signature, expectedSignature)) {
           let payload = null;
           try {
@@ -154,11 +174,11 @@ export default async function handler(req, res) {
             ) {
               if (payload.role === 'rider') {
                 if (!payload.riderPin) {
-                  recordFailedAttempt(res, clientIp, rateRecord);
+                  recordFailedAttempt(res, clientIp, rateRecord, env);
                   return res.status(401).json({ error: 'Rider session missing rider scope' });
                 }
-                const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-                const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+                const supabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL;
+                const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
                 if (supabaseUrl && serviceKey) {
                   try {
                     const { createClient } = await import('@supabase/supabase-js');
@@ -172,7 +192,7 @@ export default async function handler(req, res) {
                       return res.status(503).json({ error: 'Authentication service temporarily unavailable' });
                     }
                     if (!dbRider || dbRider.status === 'inactive') {
-                      recordFailedAttempt(res, clientIp, rateRecord);
+                      recordFailedAttempt(res, clientIp, rateRecord, env);
                       return res.status(401).json({ error: 'Rider account is deactivated or no longer exists' });
                     }
                   } catch {
@@ -181,7 +201,7 @@ export default async function handler(req, res) {
                 } else if (!isProdEnv && isTestMode && Array.isArray(body?.simulateDynamicRiders)) {
                   const matched = body.simulateDynamicRiders.find(r => r && String(r.pin).trim() === String(payload.riderPin).trim());
                   if (!matched || matched.status === 'inactive') {
-                    recordFailedAttempt(res, clientIp, rateRecord);
+                    recordFailedAttempt(res, clientIp, rateRecord, env);
                     return res.status(401).json({ error: 'Rider account is deactivated or no longer exists' });
                   }
                 } else if (isProdEnv) {
@@ -191,11 +211,11 @@ export default async function handler(req, res) {
               let refreshedCorner = null;
               if (payload.role === 'corner') {
                 if (!payload.cornerId) {
-                  recordFailedAttempt(res, clientIp, rateRecord);
+                  recordFailedAttempt(res, clientIp, rateRecord, env);
                   return res.status(401).json({ error: 'Corner session missing corner scope' });
                 }
-                const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-                const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+                const supabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL;
+                const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
                 const cornerCheck = await verifyCornerSessionActive(payload.cornerId, {
                   supabaseUrl,
                   serviceKey,
@@ -205,7 +225,7 @@ export default async function handler(req, res) {
                   return res.status(503).json({ error: 'Authentication service temporarily unavailable' });
                 }
                 if (!cornerCheck.valid) {
-                  recordFailedAttempt(res, clientIp, rateRecord);
+                  recordFailedAttempt(res, clientIp, rateRecord, env);
                   return res.status(401).json({ error: 'Corner counter is deactivated or no longer exists' });
                 }
                 refreshedCorner = cornerCheck.corner;
@@ -215,7 +235,7 @@ export default async function handler(req, res) {
                 ...(payload.role === 'rider' && payload.riderPin ? { riderPin: payload.riderPin } : {}),
                 ...(payload.role === 'corner' && payload.cornerId ? { cornerId: payload.cornerId } : {})
               };
-              const refreshedToken = createAdminToken(undefined, payload.role, null, extraPayload);
+              const refreshedToken = createAdminToken(undefined, payload.role, env, extraPayload);
               return res.status(200).json({
                 success: true,
                 token: refreshedToken,
@@ -229,7 +249,7 @@ export default async function handler(req, res) {
         }
       }
     }
-    recordFailedAttempt(res, clientIp, rateRecord);
+    recordFailedAttempt(res, clientIp, rateRecord, env);
     return res.status(401).json({ error: 'Invalid or expired session. Please re-authenticate.' });
   }
 
@@ -242,18 +262,18 @@ export default async function handler(req, res) {
 
   const portalHint = String(body?.portal || '').trim().toLowerCase();
   const requestedCornerId = body?.cornerId ? String(body.cornerId).trim().toLowerCase() : null;
-  const isProdEnv = process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production';
-  const isTestEnv = !isProdEnv && process.env.NODE_ENV === 'test';
+  const isProdEnv = env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production';
+  const isTestEnv = !isProdEnv && env.NODE_ENV === 'test';
 
-  let role = portalHint === 'corner' ? null : getPinRole(pin);
+  let role = portalHint === 'corner' ? null : getPinRole(pin, env);
   let dynamicRiderRecord = null;
   let dynamicCornerRecord = null;
 
   // Always query Supabase public.riders when (portalHint !== 'corner' && (!role || role === 'rider')) so full rider profile is hydrated
   if (portalHint !== 'corner') {
     if (!role || role === 'rider') {
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const supabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL;
+    const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
 
     if (supabaseUrl && serviceKey) {
       try {
@@ -270,7 +290,7 @@ export default async function handler(req, res) {
             return res.status(503).json({ error: 'Unable to verify rider account right now' });
           }
         } else if (dbRider && dbRider.status === 'inactive') {
-          recordFailedAttempt(res, clientIp, rateRecord);
+          recordFailedAttempt(res, clientIp, rateRecord, env);
           return res.status(401).json({
             error: 'Account is deactivated. Please contact restaurant management.',
             inactive: true
@@ -290,7 +310,7 @@ export default async function handler(req, res) {
       const matched = Array.isArray(dynamicList) ? dynamicList.find(r => String(r.pin).trim() === String(pin).trim()) : null;
       if (matched) {
         if (matched.status === 'inactive') {
-          recordFailedAttempt(res, clientIp, rateRecord);
+          recordFailedAttempt(res, clientIp, rateRecord, env);
           return res.status(401).json({
             error: 'Account is deactivated. Please contact restaurant management.',
             inactive: true
@@ -305,8 +325,8 @@ export default async function handler(req, res) {
 
   // Authenticate Outside Corner PINs when portalHint === 'corner' or no admin/owner/rider matched
   if (portalHint === 'corner' || !role) {
-    const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const supabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL;
+    const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY;
     const cornerAuth = await authenticateCornerPin(pin, {
       cornerId: requestedCornerId,
       supabaseUrl,
@@ -320,17 +340,24 @@ export default async function handler(req, res) {
   }
 
   if (!role) {
-    recordFailedAttempt(res, clientIp, rateRecord);
+    const { remainingAttempts, lockedOut } = recordFailedAttempt(res, clientIp, rateRecord, env);
+    const errorMsg = remainingAttempts > 0
+      ? `Invalid passcode. ${remainingAttempts} attempt${remainingAttempts === 1 ? '' : 's'} remaining.`
+      : 'Passcode limit reached. Access temporarily locked for 15 minutes.';
 
-    return res.status(401).json({ error: 'Invalid manager passcode' });
+    return res.status(401).json({
+      error: errorMsg,
+      remainingAttempts,
+      lockedOut
+    });
   }
 
   FAILED_ATTEMPTS.delete(clientIp);
-  clearRateLimitCookie(res);
+  clearRateLimitCookie(res, env);
   const extraPayload = role === 'rider'
     ? { riderPin: String(pin).trim() }
     : (role === 'corner' && dynamicCornerRecord?.id ? { cornerId: dynamicCornerRecord.id } : {});
-  const token = createAdminToken(undefined, role, null, extraPayload);
+  const token = createAdminToken(undefined, role, env, extraPayload);
   let safeRiderProfile = null;
   if (role === 'rider') {
     const cleanPinStr = String(pin).trim();

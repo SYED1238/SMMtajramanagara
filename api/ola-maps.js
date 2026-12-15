@@ -10,9 +10,7 @@
  */
 import { isOriginAllowed } from './_auth.js';
 
-const OLA_API_KEY = process.env.OLA_MAPS_API_KEY || '';
-const STORE_LAT = process.env.STORE_LAT || '12.7214574';
-const STORE_LNG = process.env.STORE_LNG || '77.2829333';
+const MAX_RATE_LIMIT_MAP_SIZE = 5000;
 
 // In-memory rate limiting against automated scrapers / spam
 const RATE_LIMIT_MAP = new Map();
@@ -21,6 +19,16 @@ const MAX_REQUESTS_PER_WINDOW = 40;
 
 function isRateLimited(ip) {
   const now = Date.now();
+  if (RATE_LIMIT_MAP.size > MAX_RATE_LIMIT_MAP_SIZE) {
+    for (const [k, v] of RATE_LIMIT_MAP.entries()) {
+      if (now > v.resetTime) {
+        RATE_LIMIT_MAP.delete(k);
+      }
+    }
+    if (RATE_LIMIT_MAP.size > MAX_RATE_LIMIT_MAP_SIZE) {
+      RATE_LIMIT_MAP.clear();
+    }
+  }
   const entry = RATE_LIMIT_MAP.get(ip) || { count: 0, resetTime: now + RATE_LIMIT_WINDOW_MS };
   if (now > entry.resetTime) {
     entry.count = 1;
@@ -34,8 +42,13 @@ function isRateLimited(ip) {
 }
 
 export default async function handler(req, res) {
+  const env = req.__testEnv || process.env;
+  const OLA_API_KEY = env.OLA_MAPS_API_KEY || '';
+  const STORE_LAT = env.STORE_LAT || '12.7214574';
+  const STORE_LNG = env.STORE_LNG || '77.2829333';
+
   const origin = req.headers.origin || '';
-  const allowed = isOriginAllowed(origin, req.__testEnv || process.env);
+  const allowed = isOriginAllowed(origin, env);
 
   if (allowed && origin) {
     res.setHeader('Access-Control-Allow-Origin', origin);
@@ -54,7 +67,7 @@ export default async function handler(req, res) {
 
   const { action, lat, lng, input, z, x, y } = req.query;
 
-  const rawIp = req.headers['x-real-ip'] || req.headers['x-vercel-forwarded-for'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+  const rawIp = req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.headers['x-vercel-forwarded-for'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
   const clientIp = typeof rawIp === 'string' ? rawIp.split(',')[0].trim() : 'unknown';
   if (action !== 'tile' && isRateLimited(clientIp)) {
     return res.status(429).json({ error: 'Too many requests. Please slow down.' });
@@ -148,7 +161,8 @@ export default async function handler(req, res) {
 
       const url = `https://api.olamaps.io/places/v1/autocomplete?input=${encodeURIComponent(cleanInput)}&location=${STORE_LAT},${STORE_LNG}&api_key=${encodeURIComponent(OLA_API_KEY)}`;
       const response = await fetch(url, {
-        headers: { 'Accept': 'application/json' }
+        headers: { 'Accept': 'application/json' },
+        signal: AbortSignal.timeout(6000)
       });
 
       if (!response.ok) {

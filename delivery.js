@@ -291,8 +291,8 @@ const initDeliveryApp = () => {
           riderLiveLocation.lng = Number(parsed.lng);
           riderLiveLocation.accuracy = Math.round(Number(parsed.accuracy) || 15);
           riderLiveLocation.hasGps = true;
-          // Keep restored fix valid while background watchPosition acquires a fresh satellite lock
-          riderLiveLocation.lastUpdated = Date.now();
+          // Preserve true fix age so restored restaurant coords do not appear freshly locked
+          riderLiveLocation.lastUpdated = savedTime;
           return true;
         }
       }
@@ -2469,12 +2469,22 @@ const initDeliveryApp = () => {
       const cb = pendingGpsSyncCallback;
       pendingGpsSyncCallback = null;
 
-      // Accept explicit user sync even if coarse up to 1000m, preferring handleGpsPosition when accurate
+      // Accept explicit user sync up to 1000m, without overwriting a fresh <=150m GPS lock with a coarse network fix
       if (pos?.coords) {
-        if (!pos.coords.accuracy || pos.coords.accuracy <= 150) {
+        const rawAcc = Number(pos.coords.accuracy || 0);
+        const prevAcc = Number(riderLiveLocation.accuracy || 0);
+        const hasFreshAccurateFix =
+          riderLiveLocation.hasGps &&
+          prevAcc > 0 &&
+          prevAcc <= 150 &&
+          isRiderGpsSyncedAndFresh() &&
+          ((Date.now() - (Number(riderLiveLocation.lastUpdated) || 0)) <= 120000);
+        if (!rawAcc || rawAcc <= 150) {
           handleGpsPosition(pos);
-        } else if (pos.coords.accuracy <= 1000) {
-          commitCoarseRiderLocation(pos, pos.coords.accuracy);
+        } else if (hasFreshAccurateFix) {
+          updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+        } else if (rawAcc <= 1000) {
+          commitCoarseRiderLocation(pos, rawAcc);
         } else {
           ensureRiderGpsWatch();
           applyGpsFailureState('acquiring');
@@ -2817,7 +2827,10 @@ const initDeliveryApp = () => {
       const targetConfirmId = normOrdId(activeConfirmOrder.id);
       const freshConfirm = orders.find(o => o && normOrdId(o.id) === targetConfirmId);
       const assignedPin = String(freshConfirm?.assignedRiderPin || freshConfirm?.assigned_rider_pin || '').trim();
-      if (!freshConfirm || ['delivered', 'undelivered', 'cancelled'].includes(freshConfirm.status) || (assignedPin && assignedPin !== String(currentRider.pin || '').trim())) {
+      const resolvedRemotely = !freshConfirm ||
+        (['delivered', 'undelivered', 'cancelled'].includes(freshConfirm.status) && !freshConfirm.pendingStatusSync) ||
+        (assignedPin && assignedPin !== String(currentRider.pin || '').trim());
+      if (resolvedRemotely) {
         closeConfirmModal();
         if (freshConfirm && freshConfirm.status === 'delivered') {
           showToast(`✅ Order #${targetConfirmId} was already completed.`, 'info');
@@ -4638,14 +4651,18 @@ const initDeliveryApp = () => {
         }
       } catch (actionErr) {
         isSubmittingDelivery = false;
-        if (btnSubmitDelivered) {
-          btnSubmitDelivered.innerHTML = '<i class="fa-solid fa-check-double"></i> Mark Order Delivered';
-          btnSubmitDelivered.style.background = '';
-          btnSubmitDelivered.disabled = false;
+        if (updateResult && updateResult.pendingStatusSync) {
+          showToast('📶 Weak/offline connection — Delivery recorded offline and will auto-sync cleanly.', 'warning');
+        } else {
+          if (btnSubmitDelivered) {
+            btnSubmitDelivered.innerHTML = '<i class="fa-solid fa-check-double"></i> Mark Order Delivered';
+            btnSubmitDelivered.style.background = '';
+            btnSubmitDelivered.disabled = false;
+          }
+          showToast(`❌ Could not complete delivery: ${actionErr?.message || 'Server error'}`, 'error');
+          renderPortal();
+          return;
         }
-        showToast(`❌ Could not complete delivery: ${actionErr?.message || 'Server error'}`, 'error');
-        renderPortal();
-        return;
       }
       isSubmittingDelivery = false;
 
@@ -4930,9 +4947,10 @@ const initDeliveryApp = () => {
     const dropCoords = getOrderDropCoordinates(order);
     const hasCustomerCoords = Boolean(dropCoords.hasCustomerCoords && dropCoords.lat && dropCoords.lng);
     if (!existingStart && hasCustomerCoords) {
-      if (!riderLiveLocation.hasGps || (Date.now() - (riderLiveLocation.lastUpdated || 0) > 180000)) {
-        showToast('📍 Live GPS required: Please wait for a GPS signal to verify you are at the customer doorstep.', 'warning');
+      if (!isRiderGpsSyncedAndFresh()) {
+        triggerNativeSingleLocationFix();
         initRiderLiveGeolocation(true);
+        showToast('📍 Live GPS required: Please wait for a GPS signal to verify you are at the customer doorstep.', 'warning');
         return;
       }
       const distMeters = calculateStraightDistanceMeters(
@@ -4944,6 +4962,14 @@ const initDeliveryApp = () => {
       if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
         const distDisplay = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} km` : `${distMeters}m`;
         showToast(`📍 Geofence Alert: You are ${distDisplay} away from customer doorstep. The 7-minute waiting protocol can only be started when you have arrived at the customer doorstep (within 500m).`, 'error');
+        triggerNativeSingleLocationFix();
+        if ('geolocation' in navigator) {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => acceptPositionFix(pos),
+            () => {},
+            { enableHighAccuracy: true, timeout: 3000, maximumAge: 0 }
+          );
+        }
         return;
       }
     }
@@ -4966,6 +4992,7 @@ const initDeliveryApp = () => {
       });
       if (waitRes && waitRes.serverPromise) {
         waitRes.serverPromise.catch((err) => {
+          try { localStorage.removeItem(timerStorageKey); } catch {}
           if (activeCnrOrder && String(activeCnrOrder.id || '').trim().replace(/^#/, '') === cleanId) {
             closeUnreachableModal();
           }
@@ -6973,10 +7000,11 @@ const initDeliveryApp = () => {
       return list.map(item => {
         const url = getRiderR2AvatarUrl(item.url || item.key);
         const isSelected = pickerAvatarUrl === url;
+        const safeAvatarUrl = sanitizeUrl(url, '/avatars/rider-1.svg');
         return `
-          <div class="avatar-option-card ${isSelected ? 'selected' : ''}" data-url="${escapeHtml(url)}" data-gender="${gender}" data-name="${escapeHtml(item.name)}" role="button" tabindex="0">
+          <div class="avatar-option-card ${isSelected ? 'selected' : ''}" data-url="${safeAvatarUrl}" data-gender="${gender}" data-name="${escapeHtml(item.name)}" role="button" tabindex="0">
             <div class="avatar-thumb-wrap">
-              <img src="${url}" alt="${escapeHtml(item.name)}" class="avatar-thumb-img" loading="eager" decoding="async" onerror="this.onerror=null; this.src='/avatars/rider-1.svg';" />
+              <img src="${safeAvatarUrl}" alt="${escapeHtml(item.name)}" class="avatar-thumb-img" loading="eager" decoding="async" onerror="this.onerror=null; this.src='/avatars/rider-1.svg';" />
             </div>
             <span class="avatar-option-name">${escapeHtml(item.name)}</span>
             ${item.isDefault ? '<span class="avatar-default-tag">Default</span>' : ''}

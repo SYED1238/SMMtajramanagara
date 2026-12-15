@@ -53,6 +53,14 @@ export async function verifyTurnstileToken(token, clientIp = '', customSecret = 
     return { success: true, bypassed: true };
   }
 
+  const isProdMode = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+
+  if (isProdMode && (secret === CLOUDFLARE_TEST_SECRET_KEY_PASS || secret === CLOUDFLARE_TEST_SECRET_KEY_BLOCK)) {
+    console.error('[Turnstile] CRITICAL: Cloudflare dummy test secret key configured in production. Blocking request.');
+    return { success: false, error: 'Security bot verification is misconfigured in production.', unconfigured: true };
+  }
+
   if (secret === CLOUDFLARE_TEST_SECRET_KEY_PASS) {
     if (token === 'BLOCK_TOKEN' || token === 'invalid-token-test') {
       return { success: false, errorCodes: ['invalid-input-response'], error: 'Bot verification failed.' };

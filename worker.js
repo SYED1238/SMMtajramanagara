@@ -115,17 +115,67 @@ export default {
     }
 
     if (url.pathname.startsWith('/menu/')) {
+      let decodedPath = null;
+      try {
+        decodedPath = decodeURIComponent(url.pathname);
+      } catch {
+        decodedPath = null;
+      }
+      const rel = decodedPath && decodedPath.startsWith('/menu/') ? decodedPath.slice('/menu/'.length) : '';
+      const isValidMenuPath = Boolean(
+        decodedPath &&
+        rel &&
+        rel.length <= 256 &&
+        !url.pathname.includes('\0') &&
+        !decodedPath.includes('\0') &&
+        !url.pathname.includes('\\') &&
+        !decodedPath.includes('\\') &&
+        !url.pathname.includes('..') &&
+        !decodedPath.includes('..') &&
+        !rel.includes('%') &&
+        !rel.includes('//') &&
+        !decodedPath.includes('/./') &&
+        /^[a-zA-Z0-9_\-./() ]+$/.test(rel) &&
+        !rel.startsWith('/') &&
+        !rel.endsWith('/') &&
+        /\.(?:svg|html?|xhtml|xml|js|mjs)$/i.test(rel) === false
+      );
+      if (!isValidMenuPath) {
+        return new Response(JSON.stringify({ error: 'Invalid menu asset path' }), {
+          status: 400,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'no-store'
+          }
+        });
+      }
+      const encodedRel = rel.split('/').map(encodeURIComponent).join('/');
       const r2Base = String(env?.VITE_R2_PUBLIC_URL || env?.R2_PUBLIC_URL || 'https://pub-b0b0f422540f4cb688789661718a9dd5.r2.dev').replace(/\/+$/, '');
-      const r2Res = await fetch(`${r2Base}${url.pathname}${url.search}`, {
+      const r2Res = await fetch(`${r2Base}/menu/${encodedRel}`, {
         headers: { 'User-Agent': 'SMMTajWorker/1.0' }
       }).catch(() => null);
       if (r2Res && r2Res.ok) {
-        return new Response(r2Res.body, r2Res);
+        const ct = String(r2Res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (ct && /(?:html|svg|xml|javascript|ecmascript)/.test(ct)) {
+          return new Response(JSON.stringify({ error: 'Unsupported asset content type' }), {
+            status: 415,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'no-store'
+            }
+          });
+        }
+        const safeHeaders = new Headers(r2Res.headers);
+        safeHeaders.set('X-Content-Type-Options', 'nosniff');
+        safeHeaders.set('Content-Security-Policy', "default-src 'none'; sandbox");
+        return new Response(r2Res.body, { status: r2Res.status, headers: safeHeaders });
       }
       if (env && env.ASSETS) {
-        const assetUrl = new URL(url.toString());
-        assetUrl.pathname = `/images/${url.pathname.slice('/menu/'.length)}`;
-        const localAssetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+        const assetUrl = new URL(url.origin);
+        assetUrl.pathname = `/images/${encodedRel}`;
+        const localAssetRes = await env.ASSETS.fetch(new Request(assetUrl.toString(), { method: request.method }));
         if (localAssetRes.ok) return localAssetRes;
       }
     }

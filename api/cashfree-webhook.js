@@ -107,6 +107,7 @@ export default async function handler(req, res) {
       const cfPaymentId = String(eventData.payment?.cf_payment_id || '');
       const paymentAmount = Number(eventData.payment?.payment_amount || 0);
       const paymentStatus = String(eventData.payment?.payment_status || '').toUpperCase();
+      const paymentCurrency = String(eventData.payment?.payment_currency || eventData.order?.order_currency || '').trim().toUpperCase();
       const paymentMethod = eventData.payment?.payment_group || 'upi';
 
       if (paymentStatus && paymentStatus !== 'SUCCESS') {
@@ -114,6 +115,14 @@ export default async function handler(req, res) {
           success: false,
           error: 'Payment not successful',
           message: `Payment status is ${paymentStatus}`
+        });
+      }
+
+      if (paymentCurrency && paymentCurrency !== 'INR') {
+        return res.status(400).json({
+          success: false,
+          error: 'Unsupported Currency',
+          message: `Expected INR currency, received ${paymentCurrency}`
         });
       }
 

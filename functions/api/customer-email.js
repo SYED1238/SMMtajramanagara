@@ -30,7 +30,7 @@ async function verifySupabaseCustomerSession(accessToken, env = null) {
     return { valid: false, error: 'Missing or invalid Bearer token' };
   }
 
-  const isTest = isResendTestEnv();
+  const isTest = isResendTestEnv(env);
   if (isTest && typeof env?.__testVerifySupabaseUser === 'function') {
     return env.__testVerifySupabaseUser(token);
   }
@@ -89,10 +89,14 @@ export async function onRequest(context) {
   try {
     let body = {};
     try {
-      body = await request.json();
+      const rawText = await request.text();
+      if (rawText && rawText.trim()) {
+        body = JSON.parse(rawText);
+      }
     } catch {
-      body = {};
+      return jsonResponse({ error: 'Malformed JSON payload' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
+    body = body && typeof body === 'object' ? body : {};
 
     const action = String(body?.action || 'send_welcome').trim();
 

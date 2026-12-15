@@ -20,7 +20,7 @@ const DEFAULT_APP_URL = 'https://smmtaj-ramanagara.foodbliz.in';
 const PLACEHOLDER_EMAILS = new Set([
   'customer@smmtajimperia.com',
   'customer@smmtaj.com',
-  'customer@saveraparadise.com',
+  'guest@smmtajimperia.foodbliz.in',
   'foodie.google@gmail.com'
 ]);
 
@@ -38,10 +38,44 @@ export function getTestEmailOutbox() {
   return [...testEmailOutbox];
 }
 
-export function isResendTestEnv() {
-  if (typeof process === 'undefined' || !process.env) return false;
-  if (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production') return false;
-  return process.env.NODE_ENV === 'test';
+function sanitizeEmailHeader(str) {
+  let out = '';
+  let prevSpace = false;
+  for (const ch of String(str || '')) {
+    const code = ch.charCodeAt(0);
+    if (code <= 31 || code === 127) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+    } else {
+      out += ch;
+      prevSpace = false;
+    }
+  }
+  return out.trim();
+}
+
+function sanitizeHttpAppUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return DEFAULT_APP_URL;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return trimmed;
+    }
+  } catch {}
+  return DEFAULT_APP_URL;
+}
+
+export function isResendTestEnv(env = null) {
+  const isProd = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  if (isProd) return false;
+  return Boolean(
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
+  );
 }
 
 export function getResendConfig(env = null) {
@@ -50,22 +84,22 @@ export function getResendConfig(env = null) {
     (typeof process !== 'undefined' && process.env && process.env.RESEND_API_KEY) ||
     ''
   ).trim();
-  const fromEmail = String(
+  const fromEmail = sanitizeEmailHeader(
     (env && env.RESEND_FROM_EMAIL) ||
     (typeof process !== 'undefined' && process.env && process.env.RESEND_FROM_EMAIL) ||
     DEFAULT_FROM_EMAIL
-  ).trim() || DEFAULT_FROM_EMAIL;
-  const replyTo = String(
+  ) || DEFAULT_FROM_EMAIL;
+  const replyTo = sanitizeEmailHeader(
     (env && (env.RESEND_REPLY_TO || env.SUPPORT_EMAIL)) ||
     (typeof process !== 'undefined' && process.env && (process.env.RESEND_REPLY_TO || process.env.SUPPORT_EMAIL)) ||
     DEFAULT_REPLY_TO
-  ).trim() || DEFAULT_REPLY_TO;
+  ) || DEFAULT_REPLY_TO;
   const rawAppUrl = String(
     (env && env.PUBLIC_APP_URL) ||
     (typeof process !== 'undefined' && process.env && process.env.PUBLIC_APP_URL) ||
     DEFAULT_APP_URL
   ).trim() || DEFAULT_APP_URL;
-  const appUrl = rawAppUrl.replace(/\/+$/, '');
+  const appUrl = sanitizeHttpAppUrl(rawAppUrl);
 
   return {
     apiKey,
@@ -346,7 +380,7 @@ function buildFinancialSummaryHtml(fin, { totalLabel = 'Order Total', totalAmoun
 }
 
 function wrapBrandLayout({ title, preheader, badgeText, badgeBg = '#fff7ed', badgeColor = '#c2410c', bodyHtml, appUrl = DEFAULT_APP_URL }) {
-  const safeUrl = escapeHtml(appUrl || DEFAULT_APP_URL);
+  const safeUrl = escapeHtml(sanitizeHttpAppUrl(appUrl));
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -408,7 +442,7 @@ function wrapBrandLayout({ title, preheader, badgeText, badgeBg = '#fff7ed', bad
 export function buildWelcomeEmail({ customerName = 'Foodie', recipientEmail = '', appUrl = DEFAULT_APP_URL } = {}) {
   const cleanName = String(customerName || '').trim() || 'Foodie';
   const firstName = cleanName.split(/\s+/)[0] || 'Foodie';
-  const safeAppUrl = String(appUrl || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const safeAppUrl = sanitizeHttpAppUrl(appUrl);
   const subject = `Welcome to SMM Taj Imperia, ${firstName}!`;
 
   const bodyHtml = `
@@ -447,7 +481,7 @@ export function buildWelcomeEmail({ customerName = 'Foodie', recipientEmail = ''
 }
 
 export function buildOrderConfirmedEmail({ order = {}, appUrl = DEFAULT_APP_URL, isCashfreePaidReceipt = false } = {}) {
-  const safeAppUrl = String(appUrl || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const safeAppUrl = sanitizeHttpAppUrl(appUrl);
   const orderId = normalizeOrderIdDisplay(order.id);
   const customerName = String(order.customer_name || order.customerName || 'Valued Customer').trim();
   const eta = String(order.eta || '25 - 35 Minutes').trim();
@@ -555,7 +589,7 @@ export function buildOrderConfirmedEmail({ order = {}, appUrl = DEFAULT_APP_URL,
 }
 
 export function buildPaymentReceiptEmail({ order = {}, appUrl = DEFAULT_APP_URL } = {}) {
-  const safeAppUrl = String(appUrl || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const safeAppUrl = sanitizeHttpAppUrl(appUrl);
   const orderId = normalizeOrderIdDisplay(order.id);
   const customerName = String(order.customer_name || order.customerName || 'Valued Customer').trim();
   const fin = extractOrderFinancials(order);
@@ -613,7 +647,7 @@ export function buildPaymentReceiptEmail({ order = {}, appUrl = DEFAULT_APP_URL 
 }
 
 export function buildDeliveredInvoiceEmail({ order = {}, appUrl = DEFAULT_APP_URL } = {}) {
-  const safeAppUrl = String(appUrl || DEFAULT_APP_URL).replace(/\/+$/, '');
+  const safeAppUrl = sanitizeHttpAppUrl(appUrl);
   const orderId = normalizeOrderIdDisplay(order.id);
   const cleanKey = normalizeOrderIdKey(order.id) || 'ORDER';
   const invoiceNo = `INV-${cleanKey}`;
@@ -936,7 +970,8 @@ export async function sendViaResend({
   }
 
   const cfg = getResendConfig(env);
-  const isTest = isResendTestEnv();
+  const isTest = isResendTestEnv(env);
+  const safeSubject = sanitizeEmailHeader(subject).slice(0, 200) || 'SMM Taj Imperia Notification';
 
   if (isTest && typeof fetchFn !== 'function' && !allowTestSend) {
     const mockId = `mock_resend_${Date.now()}_${testEmailOutbox.length + 1}`;
@@ -944,7 +979,7 @@ export async function sendViaResend({
       id: mockId,
       from: cfg.fromEmail,
       to: cleanTo,
-      subject,
+      subject: safeSubject,
       html,
       text,
       idempotencyKey,
@@ -964,13 +999,13 @@ export async function sendViaResend({
     'Content-Type': 'application/json'
   };
   if (idempotencyKey) {
-    headers['Idempotency-Key'] = String(idempotencyKey).slice(0, 256);
+    headers['Idempotency-Key'] = sanitizeEmailHeader(idempotencyKey).slice(0, 256);
   }
 
   const payload = {
     from: cfg.fromEmail,
     to: [cleanTo],
-    subject: String(subject || '').slice(0, 200),
+    subject: safeSubject,
     html: String(html || ''),
     ...(text ? { text: String(text) } : {}),
     ...(cfg.replyTo ? { reply_to: cfg.replyTo } : {}),

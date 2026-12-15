@@ -46,8 +46,24 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'Image key is required' }, 400, Object.fromEntries(corsHeaders.entries()));
   }
 
-  const cleanKey = rawKey.trim().replace(/^\/+/, '');
-  if ((!cleanKey.startsWith('menu/') && !cleanKey.startsWith('dishes/') && !cleanKey.startsWith('categories/') && !cleanKey.startsWith('corners/')) || cleanKey.includes('..')) {
+  let decodedKey = '';
+  try {
+    decodedKey = decodeURIComponent(rawKey.trim());
+  } catch {
+    return jsonResponse({ error: 'Invalid key encoding' }, 400, Object.fromEntries(corsHeaders.entries()));
+  }
+
+  const cleanKey = decodedKey.replace(/^\/+/, '');
+  const hasAllowedFolder = cleanKey.startsWith('menu/') || cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/');
+  if (
+    !hasAllowedFolder ||
+    rawKey.includes('\0') || decodedKey.includes('\0') ||
+    rawKey.includes('\\') || decodedKey.includes('\\') ||
+    rawKey.includes('..') || cleanKey.includes('..') ||
+    cleanKey.includes('%') || cleanKey.includes('//') || cleanKey.includes('/./') ||
+    cleanKey.endsWith('/') || cleanKey.endsWith('.') ||
+    !/^[a-zA-Z0-9_\-./() ]+$/.test(cleanKey)
+  ) {
     return jsonResponse({ error: 'Invalid key: deletion restricted strictly to menu/, dishes/, categories/, and corners/' }, 400, Object.fromEntries(corsHeaders.entries()));
   }
 

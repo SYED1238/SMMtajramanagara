@@ -323,18 +323,39 @@ function resolveSafeSiteOrigin(reqOrHeaders, requestUrl, env = null) {
   return DEFAULT_SITE_URL;
 }
 
+function sanitizeEmailHeader(str) {
+  let out = '';
+  let prevSpace = false;
+  for (const ch of String(str || '')) {
+    const code = ch.charCodeAt(0);
+    if (code <= 31 || code === 127) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+    } else {
+      out += ch;
+      prevSpace = false;
+    }
+  }
+  return out.trim();
+}
+
 async function sendTransactionalEmail({ to, subject, html, text, env = null, meta = {} }) {
+  const safeSubject = sanitizeEmailHeader(subject).slice(0, 200) || 'SMM Taj Imperia Notification';
+  const safeTo = Array.isArray(to) ? to.map(sanitizeEmailHeader).filter(Boolean) : sanitizeEmailHeader(to);
   if (isTestEnv(env) && typeof globalThis.__TEST_ACCOUNT_DELETION_EMAIL_SENDER__ === 'function') {
-    await globalThis.__TEST_ACCOUNT_DELETION_EMAIL_SENDER__({ to, subject, html, text, meta });
+    await globalThis.__TEST_ACCOUNT_DELETION_EMAIL_SENDER__({ to: safeTo, subject: safeSubject, html, text, meta });
     return { sent: true, provider: 'test_hook' };
   }
 
-  const supportEmail = getEnvValue(env, 'SUPPORT_EMAIL') || DEFAULT_SUPPORT_EMAIL;
+  const supportEmail = sanitizeEmailHeader(getEnvValue(env, 'SUPPORT_EMAIL') || DEFAULT_SUPPORT_EMAIL) || DEFAULT_SUPPORT_EMAIL;
   const resendKey = getEnvValue(env, 'RESEND_API_KEY');
-  const fromEmail =
+  const fromEmail = sanitizeEmailHeader(
     getEnvValue(env, 'RESEND_FROM_EMAIL') ||
     getEnvValue(env, 'EMAIL_FROM') ||
-    `SMM Taj Imperia <${supportEmail}>`;
+    `SMM Taj Imperia <${supportEmail}>`
+  );
 
   if (resendKey) {
     try {
@@ -346,8 +367,8 @@ async function sendTransactionalEmail({ to, subject, html, text, env = null, met
         },
         body: JSON.stringify({
           from: fromEmail,
-          to: Array.isArray(to) ? to : [to],
-          subject,
+          to: Array.isArray(safeTo) ? safeTo : [safeTo],
+          subject: safeSubject,
           html,
           text,
           reply_to: supportEmail
@@ -617,7 +638,7 @@ async function executeVerifiedAccountDeletion({
   verifyTokenHash = null
 }) {
   const effectiveUserId = user?.id || userId || null;
-  const effectiveEmail = String(user?.email || userEmail || '').trim().toLowerCase() || null;
+  const effectiveEmail = String(userEmail || '').trim().toLowerCase() || null;
 
   // 1. Delete saved delivery addresses linked to this user
   const deletedAddressesCount = await deleteUserAddresses(sb, {
@@ -785,10 +806,17 @@ export async function handleAccountDeletionRequest({
       }
 
       const verifiedPhone = user.phone_confirmed_at && user.phone ? user.phone : null;
+      const isEmailConfirmed = Boolean(
+        (typeof user.email_confirmed_at === 'string' && user.email_confirmed_at.trim().length > 0) ||
+        user.email_confirmed_at === true ||
+        (typeof user.confirmed_at === 'string' && user.confirmed_at.trim().length > 0) ||
+        user.confirmed_at === true
+      );
+      const verifiedEmail = isEmailConfirmed && user.email ? user.email : '';
       const result = await executeVerifiedAccountDeletion({
         sb,
         user,
-        userEmail: user.email,
+        userEmail: verifiedEmail,
         userId: user.id,
         verifiedPhone,
         accessToken: bearerToken,

@@ -47,6 +47,10 @@ export async function onRequest(context) {
   const mimeType = rawMime;
 
   const MAX_SIZE = 10 * 1024 * 1024;
+  const contentLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_SIZE) {
+    return jsonResponse({ error: 'Payload too large. Maximum file size is 10MB.' }, 413, Object.fromEntries(corsHeaders.entries()));
+  }
   let arrayBuffer;
   try {
     arrayBuffer = await request.arrayBuffer();
@@ -84,11 +88,27 @@ export async function onRequest(context) {
   }
 
   const rawKey = String(request.headers.get('x-key') || `dishes/dish_${Date.now()}.jpg`).trim();
-  const folder = rawKey.startsWith('menu/')
+  let decodedKey = rawKey;
+  try {
+    decodedKey = decodeURIComponent(rawKey);
+  } catch {
+    return jsonResponse({ error: 'Invalid upload key encoding' }, 400, Object.fromEntries(corsHeaders.entries()));
+  }
+  if (
+    rawKey.includes('\0') || decodedKey.includes('\0') ||
+    rawKey.includes('\\') || decodedKey.includes('\\') ||
+    rawKey.includes('..') || decodedKey.includes('..') ||
+    decodedKey.includes('%')
+  ) {
+    return jsonResponse({ error: 'Invalid upload key: path traversal detected' }, 400, Object.fromEntries(corsHeaders.entries()));
+  }
+  const normalizedRawKey = decodedKey.replace(/^\/+/, '');
+  const folder = normalizedRawKey.startsWith('menu/')
     ? 'menu'
-    : (rawKey.startsWith('corners/') ? 'corners' : (rawKey.startsWith('categories/') ? 'categories' : 'dishes'));
-  const sanitizedFilename = rawKey.split('/').pop().replace(/[^a-zA-Z0-9._-]/g, '_');
-  const key = `${folder}/${sanitizedFilename || `${folder}_${Date.now()}.jpg`}`;
+    : (normalizedRawKey.startsWith('corners/') ? 'corners' : (normalizedRawKey.startsWith('categories/') ? 'categories' : 'dishes'));
+  const rawSegment = (normalizedRawKey.split('/').pop() || '').replace(/^\.+/, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const sanitizedFilename = (rawSegment && rawSegment !== '.' && rawSegment !== '..') ? rawSegment : `${folder}_${Date.now()}.jpg`;
+  const key = `${folder}/${sanitizedFilename}`;
 
   const canonicalUri = `/${r2Cfg.BUCKET_NAME}/${awsUriEncode(key)}`;
   const payloadHash = sha256Hex(buffer);

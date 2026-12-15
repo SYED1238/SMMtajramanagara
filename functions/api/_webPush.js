@@ -1078,7 +1078,14 @@ export async function verifyPushCustomerSession(accessToken, env = null, fetchFn
   if (!token || token.length < 16 || token.split('.').length !== 3) {
     return { valid: false, error: 'Missing or invalid customer Bearer token' };
   }
-  if (env && env.__testSupabaseUser && typeof env.__testSupabaseUser === 'object') {
+  const isProdEnv =
+    (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  const isTestEnv = !isProdEnv && (
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
+  );
+  if (isTestEnv && env && env.__testSupabaseUser && typeof env.__testSupabaseUser === 'object') {
     return { valid: true, user: env.__testSupabaseUser };
   }
 
@@ -1123,7 +1130,7 @@ async function findOrderForPushAuth(cleanOrderId, { env = null, sb = null, fetch
     try {
       const { data, error } = await sb
         .from('orders')
-        .select('id,tracking_token,customer_phone,customer_email,address_details')
+        .select('id,user_id,tracking_token,customer_phone,customer_email,address_details')
         .or(`id.eq.${safeId},id.eq.#${safeId}`)
         .maybeSingle();
       if (error) return { ok: false, error: error.message || 'Database error' };
@@ -1135,7 +1142,7 @@ async function findOrderForPushAuth(cleanOrderId, { env = null, sb = null, fetch
   const rest = await supabaseRestRequest({
     env,
     fetchFn,
-    path: `orders?select=id,tracking_token,customer_phone,customer_email,address_details&or=(id.eq.${encodeURIComponent(safeId)},id.eq.${encodeURIComponent('#' + safeId)})&limit=1`,
+    path: `orders?select=id,user_id,tracking_token,customer_phone,customer_email,address_details&or=(id.eq.${encodeURIComponent(safeId)},id.eq.${encodeURIComponent('#' + safeId)})&limit=1`,
     method: 'GET'
   });
   if (rest.skipped) {
@@ -1156,7 +1163,7 @@ async function findOrdersByPhoneForPushAuth(phoneVariants, { env = null, sb = nu
     try {
       const base = sb
         .from('orders')
-        .select('id,customer_phone,customer_email,address_details');
+        .select('id,user_id,customer_phone,customer_email,address_details');
       const query = typeof base.in === 'function'
         ? base.in('customer_phone', phoneVariants)
         : base.eq('customer_phone', phoneVariants[0]);
@@ -1171,7 +1178,7 @@ async function findOrdersByPhoneForPushAuth(phoneVariants, { env = null, sb = nu
   const rest = await supabaseRestRequest({
     env,
     fetchFn,
-    path: `orders?select=id,customer_phone,customer_email,address_details&customer_phone=in.(${encodedVals})&limit=20`,
+    path: `orders?select=id,user_id,customer_phone,customer_email,address_details&customer_phone=in.(${encodedVals})&limit=20`,
     method: 'GET'
   });
   if (rest.skipped) {
@@ -1183,19 +1190,25 @@ async function findOrdersByPhoneForPushAuth(phoneVariants, { env = null, sb = nu
   return { ok: true, orders: Array.isArray(rest.data) ? rest.data : [] };
 }
 
+function isSupabaseEmailConfirmed(user) {
+  const confirmedAt = user?.email_confirmed_at;
+  if (typeof confirmedAt === 'string') return confirmedAt.trim().length > 0;
+  return confirmedAt === true;
+}
+
 function doesJwtOwnOrder(user, order) {
   if (!user || !order) return false;
   const uid = String(user.id || '').trim();
-  const emailConfirmed = user.email_confirmed_at !== null;
+  const emailConfirmed = isSupabaseEmailConfirmed(user);
   const userEmail = emailConfirmed ? String(user.email || '').trim().toLowerCase() : '';
   const verifiedPhone10 = normalizeCustomerPhone(user.phone || '');
-  const orderUserId = String(order.address_details?.userId || '').trim();
+  const orderUserId = String(order.user_id || order.userId || order.address_details?.userId || '').trim();
   const orderEmail = String(order.customer_email || '').trim().toLowerCase();
   const orderPhone10 = normalizeCustomerPhone(order.customer_phone || '');
 
   if (uid && orderUserId && timingSafeStringEqual(uid, orderUserId)) return true;
   if (verifiedPhone10 && orderPhone10 && timingSafeStringEqual(verifiedPhone10, orderPhone10)) return true;
-  if (userEmail && orderEmail && userEmail === orderEmail) return true;
+  if (userEmail && orderEmail && timingSafeStringEqual(userEmail, orderEmail)) return true;
   return false;
 }
 

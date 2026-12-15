@@ -5670,7 +5670,7 @@ const initAdminApp = () => {
   // ========================================================
   // CLOUDFLARE R2 OBJECT STORAGE STATUS & SYNC
   // ========================================================
-  console.log('[Cloudflare R2] Active Bucket: cryspychiken | Endpoint: https://ac8ec178ff831995f9cc03213674c306.r2.cloudflarestorage.com');
+  console.log('[Cloudflare R2] Media proxy active via /api/r2-*');
 
   // ========================================================
   // 4. LIVE ORDERS MANAGEMENT & TRACKING
@@ -5857,14 +5857,17 @@ const initAdminApp = () => {
     }
 
     if (btnOverdueQuickAccept) {
+      btnOverdueQuickAccept.disabled = false;
       btnOverdueQuickAccept.onclick = (e) => {
         e.stopPropagation();
+        if (btnOverdueQuickAccept.disabled) return;
         const isDirectDispatch = dataService.isDirectDispatchOnPrep
           ? dataService.isDirectDispatchOnPrep()
           : Boolean(dataService.getSettings()?.directDispatchOnPrep === true);
         const nextTarget = first.status === 'pending'
           ? 'accepted'
           : (isDirectDispatch ? 'ready_for_pickup' : 'cooking');
+        btnOverdueQuickAccept.disabled = true;
         const updated = dataService.updateOrderStatus(first.id, nextTarget);
         if (updated) {
           if (isKitchenAlarmRinging) {
@@ -5881,8 +5884,14 @@ const initAdminApp = () => {
               showToast(`⚠️ Could not update order ${firstDisplayId}: ${err?.message || 'Server rejected transition'}`, 'error');
               renderOrders();
               checkOverduePendingOrders();
+            }).finally(() => {
+              btnOverdueQuickAccept.disabled = false;
             });
+          } else {
+            btnOverdueQuickAccept.disabled = false;
           }
+        } else {
+          btnOverdueQuickAccept.disabled = false;
         }
       };
     }
@@ -6771,6 +6780,7 @@ const initAdminApp = () => {
       if (btn.classList.contains('btn-cancel-rejected-corner')) return;
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (btn.disabled) return;
         const id = btn.getAttribute('data-id');
         const next = btn.getAttribute('data-next');
         if (id && next) {
@@ -6778,6 +6788,11 @@ const initAdminApp = () => {
             showToast('🛵 Rider Privilege: Only the assigned Delivery Partner can pick up and deliver orders!', 'warning');
             return;
           }
+          const cleanOrderKey = String(id).trim().replace(/^#/, '');
+          const inFlightMap = renderOrders._inFlightAdvance || (renderOrders._inFlightAdvance = new Set());
+          if (inFlightMap.has(cleanOrderKey)) return;
+          inFlightMap.add(cleanOrderKey);
+          btn.disabled = true;
           const updated = dataService.updateOrderStatus(id, next);
           if (updated) {
             if (next !== 'pending' && isKitchenAlarmRinging) {
@@ -6791,13 +6806,21 @@ const initAdminApp = () => {
               updated.serverPromise.then(
                 resOrder => reconcileServerAdvanceUI(id, next, resOrder),
                 () => {}
-              );
+              ).finally(() => {
+                inFlightMap.delete(cleanOrderKey);
+              });
               updated.serverPromise.catch(err => {
                 showToast(`⚠️ Could not advance order ${dispId}: ${err?.message || 'Server rejected transition'}`, 'error');
                 renderOrders();
                 checkOverduePendingOrders();
               });
+            } else {
+              inFlightMap.delete(cleanOrderKey);
+              btn.disabled = false;
             }
+          } else {
+            inFlightMap.delete(cleanOrderKey);
+            btn.disabled = false;
           }
         }
       });
@@ -11366,7 +11389,10 @@ const initAdminApp = () => {
     const currentDiscount = offerType === 'flat' ? (settings.offerDiscountAmount || 100) : (settings.offerDiscountPercent || 20);
     if (inputOfferDiscount && document.activeElement !== inputOfferDiscount) inputOfferDiscount.value = currentDiscount;
     if (inputOfferMinOrder && document.activeElement !== inputOfferMinOrder) inputOfferMinOrder.value = settings.offerMinOrder !== undefined ? settings.offerMinOrder : 300;
-    if (inputOfferTitle && document.activeElement !== inputOfferTitle) inputOfferTitle.value = (settings.offerTitle || 'Craving SMM Taj Imperia? Get 20% OFF Today!').replace(/SMM Taj|SMM/gi, 'Savera');
+    if (inputOfferTitle && document.activeElement !== inputOfferTitle) {
+      const rawOfferTitle = String(settings.offerTitle || 'Craving SMM Taj Imperia? Get 20% OFF Today!');
+      inputOfferTitle.value = rawOfferTitle.replace(/Savera(?:\s+(?:Paradise|Imperia))?/gi, 'SMM Taj Imperia');
+    }
     if (inputOfferSubtext && document.activeElement !== inputOfferSubtext) inputOfferSubtext.value = settings.offerSubtext || 'Use coupon code at checkout for special discount.';
     if (inputOfferFreeDelivery && document.activeElement !== inputOfferFreeDelivery) inputOfferFreeDelivery.checked = settings.offerFreeDelivery !== false;
 

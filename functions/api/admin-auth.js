@@ -84,7 +84,7 @@ export async function onRequest(context) {
     memRecord = null;
   }
 
-  const cookieRecord = (cookiePayload && cookiePayload.ip === clientIp && (now - cookiePayload.firstAttempt < LOCKOUT_WINDOW_MS)) ? cookiePayload : null;
+  const cookieRecord = (cookiePayload && cookiePayload.ip === clientIp && ((now - cookiePayload.firstAttempt < LOCKOUT_WINDOW_MS) || (cookiePayload.lockedUntil && now < cookiePayload.lockedUntil))) ? cookiePayload : null;
   const currentCount = Math.max(memRecord?.count || 0, cookieRecord?.count || 0);
   const lockedUntil = Math.max(memRecord?.lockedUntil || 0, cookieRecord?.lockedUntil || 0);
 

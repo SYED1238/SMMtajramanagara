@@ -246,6 +246,14 @@ export async function verifyPgOrderPayment({ cfOrderId, env = null }) {
     const list = Array.isArray(payments) ? payments : (Array.isArray(payments?.data) ? payments.data : []);
     const successTx = list.find(p => String(p?.payment_status || '').toUpperCase() === 'SUCCESS');
     if (successTx) {
+      const txCurrency = String(successTx.payment_currency || '').trim().toUpperCase();
+      if (txCurrency && txCurrency !== 'INR') {
+        return {
+          success: false,
+          paid: false,
+          error: `Unsupported payment currency: ${txCurrency}`
+        };
+      }
       return {
         success: true,
         paid: true,
@@ -384,7 +392,7 @@ export async function recordVerifiedCashfreePayment({
     (!cfPaymentId || existingOrder.cf_payment_id !== String(cfPaymentId))
   );
 
-  if ((existingTerminalClosed || existingPaidViaAnotherTx) && (isMidDeliveryOrder || isDoorstepOrder)) {
+  if (existingTerminalClosed || existingPaidViaAnotherTx) {
     const conflictReason = existingPaidViaAnotherTx
       ? 'Order was already paid via another transaction. Automatic refund initiated for this duplicate payment.'
       : (existingDeliveredWithCash
@@ -764,7 +772,6 @@ function safeCompare(a, b) {
 
 export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env = null) {
   const cfg = getCashfreeConfig(env);
-  const isProd = (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'production') || cfg.isProd;
 
   const candidateSecrets = Array.from(new Set([
     cfg.webhookSecret,
@@ -774,10 +781,7 @@ export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, en
   ].filter(Boolean)));
 
   if (candidateSecrets.length === 0 || !signature || !timestamp || !rawBody) {
-    if (isProd || candidateSecrets.length > 0 || cfg.isConfigured || cfg.isPayoutConfigured) {
-      return false;
-    }
-    return true;
+    return false;
   }
 
   // Replay Protection: Require valid numeric Unix epoch (> 1000000000) and reject webhooks outside 5-minute window

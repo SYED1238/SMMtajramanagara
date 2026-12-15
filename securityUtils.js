@@ -32,8 +32,46 @@ export function escapeHtml(str) {
   return str.replace(/[&<>"'`]/g, char => HTML_ENTITY_MAP[char] || char);
 }
 
+function stripControlCharsAndWhitespace(str) {
+  let out = '';
+  for (const ch of String(str || '')) {
+    const code = ch.charCodeAt(0);
+    if (code > 32 && code !== 127) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Validates URLs for safe React/DOM attribute assignment without HTML-entity encoding '&'.
+ * Strictly permits http(s):, relative '/' paths, '#' anchors, or safe raster data:image/*;base64,.
+ * @param {string} url
+ * @param {string} fallback Safe fallback value
+ * @param {{ allowDataImage?: boolean }} [opts]
+ * @returns {string}
+ */
+export function sanitizeHrefOrSrc(url, fallback = '#', { allowDataImage = false } = {}) {
+  if (!url || typeof url !== 'string') return fallback;
+  const trimmed = url.trim();
+  if (!trimmed) return fallback;
+  const normalized = stripControlCharsAndWhitespace(trimmed);
+  if (/^(javascript|vbscript):/i.test(normalized)) return fallback;
+  if (/^data:/i.test(normalized)) {
+    if (allowDataImage && /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(normalized)) {
+      return trimmed;
+    }
+    return fallback;
+  }
+  if (/^https?:\/\//i.test(normalized) || (normalized.startsWith('/') && !normalized.startsWith('//')) || normalized === '#') {
+    return trimmed;
+  }
+  return fallback;
+}
+
 /**
  * Validates and sanitizes URLs to prevent javascript:, vbscript:, and SVG data: XSS schemes.
+ * Returns an HTML-escaped string safe for raw HTML template interpolation.
  * @param {string} url
  * @param {string} fallback Safe fallback URL
  * @returns {string} Sanitized URL
@@ -42,7 +80,7 @@ export function sanitizeUrl(url, fallback = '#') {
   if (!url || typeof url !== 'string') return fallback;
   const trimmed = url.trim();
   // Strip control characters, null bytes, and non-printable whitespace before validating protocol
-  const normalized = trimmed.replace(/[\u0000-\u0020\u007F]+/g, '');
+  const normalized = stripControlCharsAndWhitespace(trimmed);
   // Disallow javascript:, vbscript:, and non-raster data: schemes
   if (/^(javascript|vbscript):/i.test(normalized)) return fallback;
   if (/^data:/i.test(normalized)) {

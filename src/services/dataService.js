@@ -919,8 +919,10 @@ export async function getCashfreeStatus() {
 }
 
 export async function createCashfreeOrder(payload) {
+  const headers = await getCustomerAuthHeaders();
   return apiRequest('/api/cashfree-create-order', {
     method: 'POST',
+    headers,
     body: { action: 'create', ...payload }
   });
 }

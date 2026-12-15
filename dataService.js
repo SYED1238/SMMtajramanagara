@@ -8134,7 +8134,7 @@ class QuickBiteDataService {
         } catch (actionErr) {
           console.warn('[DataService] updateOrderStatus server sync error:', actionErr?.message || actionErr);
           const httpStatus = Number(actionErr?.status || actionErr?.data?.status);
-          const isAuthoritativeRejection = [400, 401, 403, 404, 409].includes(httpStatus);
+          const isAuthoritativeRejection = Number.isFinite(httpStatus) && httpStatus >= 400;
           if (isAuthoritativeRejection) {
             delete order.pendingStatusSync;
             delete order._pendingSyncRiderCoords;
@@ -8172,7 +8172,7 @@ class QuickBiteDataService {
 
       const serverPromise = doUpdate(orderId).catch((err) => {
         const httpStatus = Number(err?.status || err?.data?.status);
-        if (![400, 401, 403, 404, 409].includes(httpStatus)) {
+        if (!(Number.isFinite(httpStatus) && httpStatus >= 400)) {
           order.pendingStatusSync = true;
           this.saveOrders(list);
         }

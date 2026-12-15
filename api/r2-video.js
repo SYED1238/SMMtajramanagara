@@ -1,13 +1,14 @@
 import crypto from 'crypto';
 import https from 'https';
 
-function getR2Config() {
+function getR2Config(env = process.env) {
+  const accountId = env.R2_ACCOUNT_ID || '';
   return {
-    HOST: process.env.R2_HOST || '',
-    BUCKET_NAME: process.env.R2_BUCKET_NAME || '',
-    ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
-    SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',
-    REGION: process.env.R2_REGION || 'auto',
+    HOST: env.R2_HOST || (accountId ? `${accountId}.r2.cloudflarestorage.com` : ''),
+    BUCKET_NAME: env.R2_BUCKET_NAME || '',
+    ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID || '',
+    SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY || '',
+    REGION: env.R2_REGION || 'auto',
     SERVICE: 's3'
   };
 }
@@ -67,8 +68,15 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing video key parameter' });
   }
   
-  // 1. Block directory traversal or dangerous path characters
-  if (cleanKey.includes('..') || cleanKey.includes('\\')) {
+  // 1. Block directory traversal, null-byte, or dangerous path characters
+  if (
+    cleanKey.includes('\0') ||
+    cleanKey.includes('%') ||
+    cleanKey.includes('..') ||
+    cleanKey.includes('\\') ||
+    cleanKey.includes('//') ||
+    cleanKey.includes('/./')
+  ) {
     return res.status(400).json({ error: 'Invalid video key: path traversal detected' });
   }
 
@@ -89,7 +97,8 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Invalid video key: videos must reside in videos/ folder or be the default video' });
   }
 
-  const R2_CONFIG = getR2Config();
+  const env = req.__testEnv || process.env;
+  const R2_CONFIG = getR2Config(env);
   if (!R2_CONFIG.ACCESS_KEY_ID || !R2_CONFIG.SECRET_ACCESS_KEY || !R2_CONFIG.HOST || !R2_CONFIG.BUCKET_NAME) {
     return res.status(503).json({ error: 'Storage credentials not configured' });
   }
@@ -149,8 +158,12 @@ export default async function handler(req, res) {
       const status = r2Res.statusCode;
       if (status === 200 || status === 206) {
         if (!res.headersSent) {
-          res.setHeader('Content-Type', r2Res.headers['content-type'] || 'video/mp4');
+          const rawCt = String(r2Res.headers['content-type'] || '').toLowerCase();
+          const fallbackCt = cleanKey.endsWith('.webm') ? 'video/webm' : 'video/mp4';
+          const safeCt = rawCt.startsWith('video/') ? r2Res.headers['content-type'] : fallbackCt;
+          res.setHeader('Content-Type', safeCt);
           res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
           res.setHeader('Accept-Ranges', 'bytes');
           if (r2Res.headers['content-range']) {
             res.setHeader('Content-Range', r2Res.headers['content-range']);

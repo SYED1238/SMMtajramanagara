@@ -50,7 +50,7 @@ export async function onRequest(context) {
   if (!cleanKey) {
     return jsonResponse({ error: 'Missing audio key parameter' }, 400);
   }
-  if (cleanKey.includes('..') || cleanKey.includes('\\')) {
+  if (cleanKey.includes('\0') || cleanKey.includes('..') || cleanKey.includes('\\') || cleanKey.includes('%') || cleanKey.includes('//') || cleanKey.includes('/./')) {
     return jsonResponse({ error: 'Invalid audio key: path traversal detected' }, 400);
   }
 
@@ -94,8 +94,10 @@ export async function onRequest(context) {
     const status = r2Res.status;
     if (status === 200 || status === 206) {
       const responseHeaders = new Headers();
-      responseHeaders.set('Content-Type', r2Res.headers.get('content-type') || getAudioContentType(cleanKey));
+      const upstreamCt = String(r2Res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      responseHeaders.set('Content-Type', upstreamCt.startsWith('audio/') ? upstreamCt : getAudioContentType(cleanKey));
       responseHeaders.set('X-Content-Type-Options', 'nosniff');
+      responseHeaders.set('Content-Security-Policy', "default-src 'none'; sandbox");
       responseHeaders.set('Accept-Ranges', 'bytes');
       responseHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
       responseHeaders.set('Access-Control-Allow-Origin', '*');

@@ -11,10 +11,47 @@ import {
   getCashfreeConfig
 } from './_cashfree.js';
 import { purgeKitchenPollEdgeCache, purgePendingCashfreeSweepCache, invalidateOrderActionMemoryCache } from './order-action.js';
-import { verifySignedPayload, verifyAdminToken } from './_auth.js';
+import { verifySignedPayload, verifyAdminToken, safeEqual } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
 import { resolveServerMaintenanceState, isRunningInNodeTestRunner } from './_maintenance.js';
+
+const ALLOWED_CUSTOMER_ADDRESS_KEYS = new Set([
+  'branch',
+  'lat',
+  'lng',
+  'flatNo',
+  'floor',
+  'building',
+  'street',
+  'area',
+  'landmark',
+  'city',
+  'pincode',
+  'tag',
+  'label',
+  'fulfillmentType',
+  'instructions',
+  'deliveryNote',
+  'includeCutlery',
+  'safeDrop',
+  'safeDropNote',
+  'phone',
+  'customerPhone',
+  'distanceOriginType',
+  'distanceOriginName'
+]);
+
+function sanitizeCustomerAddressDetails(rawAddr) {
+  if (!rawAddr || typeof rawAddr !== 'object' || Array.isArray(rawAddr)) return {};
+  const clean = {};
+  for (const key of ALLOWED_CUSTOMER_ADDRESS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(rawAddr, key) && rawAddr[key] !== undefined) {
+      clean[key] = rawAddr[key];
+    }
+  }
+  return clean;
+}
 
 function parseAddrObj(raw) {
   if (!raw) return {};
@@ -35,7 +72,17 @@ async function resolveSupabaseJwtUserId(request, env, supabaseUrl, serviceKey) {
     const authHeader = request.headers.get('authorization') || request.headers.get('Authorization') || '';
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     const token = match ? match[1].trim() : '';
-    if (!token || token.split('.').length !== 3 || !supabaseUrl) return null;
+    if (!token || token.split('.').length !== 3) return null;
+    const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+      (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+    const isTestEnv = !isProdEnv && Boolean(
+      env?.NODE_ENV === 'test' ||
+      (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
+    );
+    if (isTestEnv && env?.__testSupabaseUser?.id) {
+      return String(env.__testSupabaseUser.id).trim();
+    }
+    if (!supabaseUrl) return null;
     const apiKey = (env && (env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY)) ||
       (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY)) ||
       serviceKey;
@@ -49,7 +96,7 @@ async function resolveSupabaseJwtUserId(request, env, supabaseUrl, serviceKey) {
     });
     if (!resp.ok) return null;
     const user = await resp.json().catch(() => null);
-    return user && user.id ? String(user.id) : null;
+    return user && user.id ? String(user.id).trim() : null;
   } catch {
     return null;
   }
@@ -167,13 +214,14 @@ export async function onRequest(context) {
       }
 
       const orderToken = String(existingOrder.tracking_token || existingOrder.trackingToken || '').trim();
+      const tokenMatches = safeEqual(providedToken, orderToken);
       let authedUserId = null;
-      if (!isStaff && !(providedToken && orderToken && providedToken === orderToken)) {
+      if (!isStaff && !tokenMatches) {
         authedUserId = await resolveSupabaseJwtUserId(request, env, supabaseUrl, serviceKey);
       }
       const isAuthorized = Boolean(
         isStaff ||
-        (providedToken && orderToken && providedToken === orderToken) ||
+        tokenMatches ||
         (authedUserId && existingOrder.user_id && authedUserId === String(existingOrder.user_id))
       );
       if (!isAuthorized) {
@@ -319,9 +367,10 @@ export async function onRequest(context) {
         const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
         const orderToken = String(conflictOrder?.tracking_token || conflictOrder?.trackingToken || '').trim();
         const staffAuth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+        const tokenMatches = safeEqual(providedToken, orderToken);
         const isAuthorized = Boolean(
           !conflictOrder ||
-          (providedToken && orderToken && providedToken === orderToken) ||
+          tokenMatches ||
           (staffAuth && staffAuth.valid)
         );
         return jsonResponse({
@@ -364,14 +413,15 @@ export async function onRequest(context) {
       const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
       const orderToken = String(updatedOrder?.tracking_token || updatedOrder?.trackingToken || '').trim();
       const staffAuth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+      const tokenMatches = safeEqual(providedToken, orderToken);
       let authedUserId = null;
-      if (updatedOrder && !(providedToken && orderToken && providedToken === orderToken) && !(staffAuth && staffAuth.valid)) {
+      if (updatedOrder && !tokenMatches && !(staffAuth && staffAuth.valid)) {
         const { supabaseUrl: vSbUrl, serviceKey: vSvcKey } = getSupabaseServiceCreds(env);
         authedUserId = await resolveSupabaseJwtUserId(request, env, vSbUrl, vSvcKey);
       }
       const isAuthorized = Boolean(
         !updatedOrder ||
-        (providedToken && orderToken && providedToken === orderToken) ||
+        tokenMatches ||
         (staffAuth && staffAuth.valid) ||
         (authedUserId && updatedOrder.user_id && authedUserId === String(updatedOrder.user_id))
       );
@@ -425,29 +475,39 @@ export async function onRequest(context) {
 
     // Anti-price tampering: cryptographically verify signed payload and 15m TTL
     const decodedPayload = verifySignedPayload(checkoutToken, env);
-    if (!decodedPayload || typeof decodedPayload.numericTotal !== 'number' || decodedPayload.numericTotal <= 0) {
+    if (!decodedPayload || typeof decodedPayload.numericTotal !== 'number' || !Number.isFinite(decodedPayload.numericTotal) || decodedPayload.numericTotal <= 0) {
       return jsonResponse({ error: 'Invalid Token', message: 'Checkout token verification failed' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
-    const tokenTime = decodedPayload.verifiedAt || decodedPayload.timestamp || 0;
-    if (tokenTime && Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
-      return jsonResponse({ error: 'Expired Token', message: 'Checkout token has expired (15m limit)' }, 400, Object.fromEntries(corsHeaders.entries()));
+    const tokenTime = Number(decodedPayload.verifiedAt || decodedPayload.timestamp || 0);
+    if (!Number.isFinite(tokenTime) || tokenTime <= 0 || Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
+      return jsonResponse({ error: 'Expired Token', message: 'Checkout token has expired (15m limit) or is missing timestamp' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     if (!orderId) {
       return jsonResponse({ error: 'Bad Request', message: 'orderId is required' }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
+    if (orderDraft && (!Array.isArray(decodedPayload.items) || decodedPayload.items.length === 0)) {
+      return jsonResponse({ error: 'Invalid Token Items', message: 'Checkout token does not contain verified items. Order creation rejected.' }, 400, Object.fromEntries(corsHeaders.entries()));
+    }
+
+    const isTestCreate = !isProdEnv && Boolean(
+      env?.NODE_ENV === 'test' ||
+      (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
+    );
     const finalAmount = Number(decodedPayload.numericTotal);
     const rawClean = String(orderId).trim().replace(/^#+/, '').replace(/[^a-zA-Z0-9_-]/g, '');
     let cleanId = rawClean ? `#${rawClean}` : `#TAJ-${Math.floor(1000 + Math.random() * 9000)}`;
     const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
-    let sb = null;
+    let sb = (orderDraft && isTestCreate && context?.sb) ? context.sb : null;
 
-    if (orderDraft && supabaseUrl && serviceKey) {
+    if (orderDraft && (sb || (supabaseUrl && serviceKey))) {
       try {
-        const { createClient } = await import('@supabase/supabase-js');
-        sb = createClient(supabaseUrl, serviceKey);
+        if (!sb) {
+          const { createClient } = await import('@supabase/supabase-js');
+          sb = createClient(supabaseUrl, serviceKey);
+        }
         const noHash = cleanId.replace(/^#/, '');
         const { data: existing } = await sb
           .from('orders')
@@ -486,9 +546,8 @@ export async function onRequest(context) {
         trackingToken = crypto.randomUUID();
         const digits = cleanId.replace(/\D/g, '');
         const pickupCode = orderDraft.pickupCode || orderDraft.pickup_code || (digits.length >= 4 ? digits.slice(-4) : '1001');
-        const enforcedItems = (Array.isArray(decodedPayload.items) && decodedPayload.items.length > 0)
-          ? decodedPayload.items
-          : (Array.isArray(orderDraft.items) ? orderDraft.items : []);
+        const verifiedCustomerUserId = await resolveSupabaseJwtUserId(request, env, supabaseUrl, serviceKey);
+        const enforcedItems = decodedPayload.items;
         const itemsSummary = enforcedItems.length > 0
           ? enforcedItems.map(i => {
               const custom = [];
@@ -497,9 +556,7 @@ export async function onRequest(context) {
               return `${i.quantity || 1}x ${i.name}${custom.length ? ` (${custom.join(', ')})` : ''}`;
             }).join(', ')
           : (orderDraft.itemsSummary || orderDraft.items_summary || '');
-        const addressDetails = (orderDraft.addressDetails || orderDraft.address_details)
-          ? { ...(orderDraft.addressDetails || orderDraft.address_details) }
-          : {};
+        const addressDetails = sanitizeCustomerAddressDetails(orderDraft.addressDetails || orderDraft.address_details);
         if (decodedPayload.subtotal !== undefined) addressDetails.subtotal = decodedPayload.subtotal;
         if (decodedPayload.discount !== undefined) addressDetails.discount = decodedPayload.discount;
         if (decodedPayload.discountType) addressDetails.discountType = decodedPayload.discountType;
@@ -521,7 +578,7 @@ export async function onRequest(context) {
           customer_name: orderDraft.customerName || orderDraft.customer_name || customerName || 'Online Guest',
           customer_phone: orderDraft.customerPhone || orderDraft.customer_phone || customerPhone || null,
           customer_email: orderDraft.customerEmail || orderDraft.customer_email || customerEmail || null,
-          user_id: orderDraft.userId || orderDraft.user_id || null,
+          user_id: verifiedCustomerUserId,
           delivery_address: orderDraft.deliveryAddress || orderDraft.delivery_address || 'Express Delivery',
           pickup_code: pickupCode,
           payment_method: 'Online',
@@ -539,8 +596,8 @@ export async function onRequest(context) {
           items_summary: itemsSummary,
           items: enforcedItems,
           total: `₹${Math.round(finalAmount)}`,
-          lat: (orderDraft.lat !== undefined && !isNaN(Number(orderDraft.lat))) ? Number(orderDraft.lat) : (addressDetails.lat ? Number(addressDetails.lat) : null),
-          lng: (orderDraft.lng !== undefined && !isNaN(Number(orderDraft.lng))) ? Number(orderDraft.lng) : (addressDetails.lng ? Number(addressDetails.lng) : null),
+          lat: (orderDraft.lat !== undefined && Number.isFinite(Number(orderDraft.lat))) ? Number(orderDraft.lat) : (Number.isFinite(Number(addressDetails.lat)) ? Number(addressDetails.lat) : null),
+          lng: (orderDraft.lng !== undefined && Number.isFinite(Number(orderDraft.lng))) ? Number(orderDraft.lng) : (Number.isFinite(Number(addressDetails.lng)) ? Number(addressDetails.lng) : null),
           address_details: Object.keys(addressDetails).length > 0 ? addressDetails : null,
           tracking_token: trackingToken,
           order_scope: decodedPayload.routing?.orderScope || decodedPayload.orderScope || 'main_only',

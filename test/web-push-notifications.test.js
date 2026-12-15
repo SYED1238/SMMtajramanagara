@@ -1310,6 +1310,62 @@ test('WEB PUSH LIVE LOCK-SCREEN ORDER TRACKING SUITE (SMM Taj Imperia)', async (
       assert.equal(cfJwt.status, 200);
     }
 
+    // 9c-ii. Unconfirmed email (email_confirmed_at omitted/undefined or empty) must NOT bind via customer_email
+    for (const unconfirmedUser of [
+      { id: 'other-user-9999', email: 'subscriber@example.com' },
+      { id: 'other-user-9999', email: 'subscriber@example.com', email_confirmed_at: '' },
+      { id: 'other-user-9999', email: 'subscriber@example.com', email_confirmed_at: null }
+    ]) {
+      const unconfEnv = { ...validEnv, __testSupabaseUser: unconfirmedUser };
+      const unconfPost = { subscription: subBundle.subscription, orderId: '#TAJ-9910' };
+      const { res: nRes, state: nState } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.25', authorization: 'Bearer header.payload.signature' },
+          body: unconfPost,
+          __testEnv: unconfEnv,
+          __testSupabaseClient: sbNode
+        },
+        nRes
+      );
+      assert.equal(nState.statusCode, 403, 'Node must reject order push binding when email_confirmed_at is missing/unconfirmed');
+
+      const cfUnconf = await cfPushSubscribeHandler({
+        request: new Request('https://smmtaj-ramanagara.foodbliz.in/api/push-subscribe', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'cf-connecting-ip': '203.0.113.26',
+            Authorization: 'Bearer header.payload.signature'
+          },
+          body: JSON.stringify(unconfPost)
+        }),
+        env: { ...unconfEnv, __testSupabaseClient: sbCf }
+      });
+      assert.equal(cfUnconf.status, 403, 'CF must reject order push binding when email_confirmed_at is missing/unconfirmed');
+    }
+
+    {
+      const confirmedEmailEnv = {
+        ...validEnv,
+        __testSupabaseUser: { id: 'other-user-9999', email: 'subscriber@example.com', email_confirmed_at: '2026-01-01T00:00:00Z' }
+      };
+      const confPost = { subscription: subBundle.subscription, orderId: '#TAJ-9910' };
+      const { res: cRes, state: cState } = createNodeMockRes();
+      await nodePushSubscribeHandler(
+        {
+          method: 'POST',
+          headers: { 'x-forwarded-for': '203.0.113.27', authorization: 'Bearer header.payload.signature' },
+          body: confPost,
+          __testEnv: confirmedEmailEnv,
+          __testSupabaseClient: sbNode
+        },
+        cRes
+      );
+      assert.equal(cState.statusCode, 200);
+    }
+
     {
       const barePost = { subscription: subBundle.subscription };
       const { res, state } = createNodeMockRes();

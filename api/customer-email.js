@@ -29,7 +29,7 @@ async function verifySupabaseCustomerSession(accessToken, env = null) {
     return { valid: false, error: 'Missing or invalid Bearer token' };
   }
 
-  const isTest = isResendTestEnv();
+  const isTest = isResendTestEnv(env);
   if (isTest && typeof env?.__testVerifySupabaseUser === 'function') {
     return env.__testVerifySupabaseUser(token);
   }
@@ -84,13 +84,20 @@ export default async function handler(req, res) {
   }
 
   try {
-    const body = typeof req.body === 'string'
-      ? JSON.parse(req.body || '{}')
-      : (req.body || {});
+    let body = {};
+    if (typeof req.body === 'string') {
+      try {
+        body = req.body.trim() ? JSON.parse(req.body) : {};
+      } catch {
+        return res.status(400).json({ error: 'Malformed JSON payload' });
+      }
+    } else if (req.body && typeof req.body === 'object') {
+      body = req.body;
+    }
     const action = String(body.action || 'send_welcome').trim();
 
     if (action === 'send_test') {
-      const ownerAuth = verifyAdminToken(req, ['owner']);
+      const ownerAuth = verifyAdminToken(req, req.__testEnv || process.env, ['owner']);
       if (!ownerAuth.valid) {
         return res.status(403).json({ error: ownerAuth.error || 'Owner authentication required for test email dispatch' });
       }

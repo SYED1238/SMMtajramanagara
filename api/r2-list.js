@@ -2,15 +2,27 @@ import crypto from 'crypto';
 import https from 'https';
 import { verifyAdminToken, isOriginAllowed } from './_auth.js';
 
-const R2_CONFIG = {
-  HOST: process.env.R2_HOST || '',
-  BUCKET_NAME: process.env.R2_BUCKET_NAME || '',
-  ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
-  SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',
-  PUBLIC_DOMAIN: (process.env.VITE_R2_PUBLIC_DOMAIN || process.env.R2_PUBLIC_DOMAIN || '').replace(/\/$/, ''),
-  REGION: process.env.R2_REGION || 'auto',
-  SERVICE: 's3'
-};
+const ALLOWED_LIST_PREFIXES = ['menu/', 'dishes/', 'categories/', 'corners/', 'profile/', 'homepage/', 'audio/', 'sounds/', 'videos/'];
+
+function getR2Config(env = null) {
+  const e = env || (typeof process !== 'undefined' ? process.env : {});
+  const ACCOUNT_ID = e?.R2_ACCOUNT_ID || '';
+  const HOST = e?.R2_HOST || (ACCOUNT_ID ? `${ACCOUNT_ID}.r2.cloudflarestorage.com` : '');
+  const BUCKET_NAME = e?.R2_BUCKET_NAME || '';
+  const ACCESS_KEY_ID = e?.R2_ACCESS_KEY_ID || '';
+  const SECRET_ACCESS_KEY = e?.R2_SECRET_ACCESS_KEY || '';
+  const PUBLIC_DOMAIN = (e?.VITE_R2_PUBLIC_URL || e?.R2_PUBLIC_URL || e?.VITE_R2_PUBLIC_DOMAIN || e?.R2_PUBLIC_DOMAIN || '').replace(/\/$/, '');
+  const REGION = e?.R2_REGION || 'auto';
+  return {
+    HOST,
+    BUCKET_NAME,
+    ACCESS_KEY_ID,
+    SECRET_ACCESS_KEY,
+    PUBLIC_DOMAIN,
+    REGION,
+    SERVICE: 's3'
+  };
+}
 
 function hmac(key, string) {
   return crypto.createHmac('sha256', key).update(string).digest();
@@ -32,9 +44,9 @@ function awsUriEncode(str) {
   return encodeURIComponent(str).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 }
 
-function generatePresignedGetUrl(key) {
-  if (R2_CONFIG.PUBLIC_DOMAIN) {
-    return `${R2_CONFIG.PUBLIC_DOMAIN}/${awsUriEncode(key).replace(/%2F/g, '/')}`;
+function generatePresignedGetUrl(key, r2Config) {
+  if (r2Config.PUBLIC_DOMAIN) {
+    return `${r2Config.PUBLIC_DOMAIN}/${awsUriEncode(key).replace(/%2F/g, '/')}`;
   }
   return `/api/r2-image?key=${encodeURIComponent(key)}`;
 }
@@ -42,8 +54,9 @@ function generatePresignedGetUrl(key) {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const env = req.__testEnv || process.env;
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin, req.__testEnv || process.env)) {
+  if (origin && isOriginAllowed(origin, env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
   }
@@ -60,26 +73,34 @@ export default async function handler(req, res) {
   }
 
   // Verify cryptographically signed admin session token
-  const auth = verifyAdminToken(req);
+  const auth = verifyAdminToken(req, env);
   if (!auth.valid) {
     return res.status(401).json({ error: auth.error || 'Unauthorized: Admin session required to list storage objects' });
   }
 
+  const R2_CONFIG = getR2Config(env);
   if (!R2_CONFIG.ACCESS_KEY_ID || !R2_CONFIG.SECRET_ACCESS_KEY || !R2_CONFIG.HOST || !R2_CONFIG.BUCKET_NAME) {
     return res.status(503).json({ error: 'R2 storage credentials not configured on server', files: [] });
   }
 
   try {
     // Extract and sanitize folder prefix query parameter (defaults to 'dishes/')
-    let requestedPrefix = (req.query && typeof req.query.prefix === 'string' ? req.query.prefix : '') ||
+    const requestedPrefix = (req.query && typeof req.query.prefix === 'string' ? req.query.prefix : '') ||
       (req.url && req.url.includes('?') ? (new URL(req.url, 'http://localhost')).searchParams.get('prefix') : '') ||
       'dishes/';
 
-    let sanitizedPrefix = String(requestedPrefix).trim().replace(/[^a-zA-Z0-9_\-\/]/g, '').replace(/^\/+/, '');
+    const trimmedPrefix = String(requestedPrefix).trim().replace(/^\/+/, '');
+    if (trimmedPrefix.includes('..') || trimmedPrefix.includes('\\') || trimmedPrefix.includes('\0') || trimmedPrefix.includes('%')) {
+      return res.status(400).json({ error: 'Invalid prefix: path traversal detected', files: [] });
+    }
+    let sanitizedPrefix = trimmedPrefix.replace(/[^a-zA-Z0-9_\-/]/g, '').replace(/\/+/g, '/');
     if (!sanitizedPrefix) {
       sanitizedPrefix = 'dishes/';
     } else if (!sanitizedPrefix.endsWith('/')) {
       sanitizedPrefix += '/';
+    }
+    if (!ALLOWED_LIST_PREFIXES.some(p => sanitizedPrefix.startsWith(p))) {
+      return res.status(400).json({ error: 'Invalid prefix: listing restricted to media asset folders', files: [] });
     }
 
     const date = new Date();
@@ -144,8 +165,8 @@ export default async function handler(req, res) {
           const files = keys.map(k => ({
             name: k.split('/').pop(),
             key: k,
-            url: generatePresignedGetUrl(k),
-            directUrl: generatePresignedGetUrl(k)
+            url: generatePresignedGetUrl(k, R2_CONFIG),
+            directUrl: generatePresignedGetUrl(k, R2_CONFIG)
           }));
 
           res.setHeader('Content-Type', 'application/json');

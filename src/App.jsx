@@ -151,7 +151,7 @@ async function triggerWeeklyWelcomeEmail(session) {
       email === 'foodie.google@gmail.com' ||
       email === 'customer@smmtajimperia.com' ||
       email === 'customer@smmtaj.com' ||
-      email === 'customer@saveraparadise.com'
+      email === 'guest@smmtajimperia.foodbliz.in'
     ) {
       return;
     }

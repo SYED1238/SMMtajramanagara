@@ -1,14 +1,23 @@
 import crypto from 'crypto';
 import https from 'https';
 
-const R2_CONFIG = {
-  HOST: process.env.R2_HOST || '',
-  BUCKET_NAME: process.env.R2_BUCKET_NAME || '',
-  ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID || '',
-  SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY || '',
-  REGION: process.env.R2_REGION || 'auto',
-  SERVICE: 's3'
-};
+function getR2Config(env = null) {
+  const e = env || (typeof process !== 'undefined' ? process.env : {});
+  const ACCOUNT_ID = e?.R2_ACCOUNT_ID || '';
+  const HOST = e?.R2_HOST || (ACCOUNT_ID ? `${ACCOUNT_ID}.r2.cloudflarestorage.com` : '');
+  const BUCKET_NAME = e?.R2_BUCKET_NAME || '';
+  const ACCESS_KEY_ID = e?.R2_ACCESS_KEY_ID || '';
+  const SECRET_ACCESS_KEY = e?.R2_SECRET_ACCESS_KEY || '';
+  const REGION = e?.R2_REGION || 'auto';
+  return {
+    HOST,
+    BUCKET_NAME,
+    ACCESS_KEY_ID,
+    SECRET_ACCESS_KEY,
+    REGION,
+    SERVICE: 's3'
+  };
+}
 
 const ALLOWED_EXPLICIT_KEYS = new Set([]);
 
@@ -54,14 +63,31 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing image key parameter' });
   }
 
+  let decodedKey = '';
+  try {
+    decodedKey = decodeURIComponent(key.trim());
+  } catch {
+    return res.status(400).json({ error: 'Invalid image key encoding' });
+  }
+
   // Security: Prevent directory traversal or URI manipulation - only serve public dish, category, corner, profile, homepage & explicitly allowlisted images
-  const cleanKey = key.replace(/^\/+/, '');
+  const cleanKey = decodedKey.replace(/^\/+/, '');
   const isAllowedFolder = cleanKey.startsWith('menu/') || cleanKey.startsWith('dishes/') || cleanKey.startsWith('categories/') || cleanKey.startsWith('corners/') || cleanKey.startsWith('profile/') || cleanKey.startsWith('homepage/');
   const isAllowedExplicit = ALLOWED_EXPLICIT_KEYS.has(cleanKey);
-  if ((!isAllowedFolder && !isAllowedExplicit) || cleanKey.includes('..') || !/^[a-zA-Z0-9_\-./() %]+$/.test(cleanKey)) {
+  if (
+    (!isAllowedFolder && !isAllowedExplicit) ||
+    key.includes('\0') || decodedKey.includes('\0') ||
+    key.includes('\\') || decodedKey.includes('\\') ||
+    key.includes('..') || cleanKey.includes('..') ||
+    cleanKey.includes('%') || cleanKey.includes('//') || cleanKey.includes('/./') ||
+    cleanKey.endsWith('/') ||
+    /\.(svg|html?|xhtml|xml|js|mjs)$/i.test(cleanKey) ||
+    !/^[a-zA-Z0-9_\-./() ]+$/.test(cleanKey)
+  ) {
     return res.status(400).json({ error: 'Invalid image key' });
   }
 
+  const R2_CONFIG = getR2Config(req.__testEnv || process.env);
   if (!R2_CONFIG.ACCESS_KEY_ID || !R2_CONFIG.SECRET_ACCESS_KEY || !R2_CONFIG.HOST || !R2_CONFIG.BUCKET_NAME) {
     return res.status(503).json({ error: 'Storage credentials not configured' });
   }
@@ -101,10 +127,20 @@ export default async function handler(req, res) {
   return new Promise((resolve) => {
     const r2Req = https.request(options, (r2Res) => {
       if (r2Res.statusCode >= 200 && r2Res.statusCode < 300) {
+        const upstreamCt = String(r2Res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (upstreamCt && /(?:html|svg|xml|javascript|ecmascript)/.test(upstreamCt)) {
+          r2Res.resume();
+          if (!res.headersSent) {
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+            res.status(415).json({ error: 'Unsupported image content type' });
+          }
+          return resolve();
+        }
+        const safeContentType = upstreamCt.startsWith('image/') ? upstreamCt : 'image/jpeg';
         if (!res.headersSent) {
-          res.setHeader('Content-Type', r2Res.headers['content-type'] || 'image/jpeg');
+          res.setHeader('Content-Type', safeContentType);
           res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+          res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
           res.setHeader('Access-Control-Allow-Origin', '*');
           if (r2Res.headers['content-length']) {
             res.setHeader('Content-Length', r2Res.headers['content-length']);
