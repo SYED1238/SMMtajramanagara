@@ -105,6 +105,12 @@
     linear-gradient(155deg, #171226 0%, #0E0B18 100%);
 }
 
+.taj-hero-surface.is-kitchen-closed.closed-mode-maintenance {
+  background: radial-gradient(ellipse 68% 58% at 24% 40%, rgba(245, 158, 11, 0.22), rgba(251, 191, 36, 0.08) 44%, transparent 72%),
+    radial-gradient(circle at 82% 24%, rgba(251, 146, 60, 0.14), transparent 48%),
+    linear-gradient(155deg, #2A160B 0%, #160C07 100%);
+}
+
 .hero-closed-showcase {
   display: flex;
   flex-direction: column;
@@ -135,6 +141,13 @@
   color: transparent;
 }
 
+.closed-mode-maintenance .closed-title-accent {
+  background: linear-gradient(135deg, #FEF3C7 0%, #FBBF24 55%, #F59E0B 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
 .hero-closed-card {
   display: inline-flex;
   align-items: center;
@@ -150,6 +163,11 @@
 .closed-mode-night .hero-closed-card {
   background: rgba(16, 14, 24, 0.78);
   border-color: rgba(196, 181, 253, 0.28);
+}
+
+.closed-mode-maintenance .hero-closed-card {
+  background: rgba(28, 16, 8, 0.8);
+  border-color: rgba(251, 191, 36, 0.36);
 }
 
 .hero-closed-icon-badge {
@@ -169,6 +187,12 @@
   background: linear-gradient(135deg, rgba(167, 139, 250, 0.24), rgba(251, 191, 36, 0.1));
   border-color: rgba(196, 181, 253, 0.34);
   color: #DDD6FE;
+}
+
+.closed-mode-maintenance .hero-closed-icon-badge {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.28), rgba(251, 191, 36, 0.14));
+  border-color: rgba(251, 191, 36, 0.42);
+  color: #FBBF24;
 }
 
 .menu-closed-strip {

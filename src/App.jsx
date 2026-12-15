@@ -10,6 +10,7 @@ import {
   isCornerOwnedDish,
   resolveStoreStatusMode,
   getStoreClosedDisplayInfo,
+  getMaintenanceState,
   resolveStoreBranch,
   resolveOrderDistanceAndRules,
   normalizeCornerRecord,
@@ -233,7 +234,7 @@ export default function App({ onNavigatePath }) {
   const [toastMessage, setToastMessage] = useState('');
 
   // Kitchen Working Status state: 'open' | 'rush' | 'closed'
-  const [statusMode, setStatusMode] = useState('open');
+  const [statusMode, setStatusMode] = useState(() => (getMaintenanceState().active ? 'closed' : 'open'));
   const [rushRemainingSeconds, setRushRemainingSeconds] = useState(0);
   const [closedTickMs, setClosedTickMs] = useState(() => Date.now());
 
@@ -1420,6 +1421,13 @@ export default function App({ onNavigatePath }) {
   // Keep storefront open/closed/rush synced continuously with IST clock & Admin kitchen timings
   useEffect(() => {
     const syncClock = () => {
+      if (typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.classList.toggle('smm-maintenance-active', getMaintenanceState().active);
+      }
+      if (getMaintenanceState().active) {
+        setStatusMode('closed');
+        return;
+      }
       if (storeSettings && Object.keys(storeSettings).length > 0) {
         const liveMode = resolveStoreStatusMode(storeSettings);
         const normalized = liveMode === 'busy' ? 'rush' : liveMode;
@@ -1486,17 +1494,24 @@ export default function App({ onNavigatePath }) {
 
   const handleRefreshKitchenStatus = async () => {
     const cfg = (await refreshLiveSettings()) || storeSettings;
-    const liveMode = cfg && Object.keys(cfg).length > 0 ? resolveStoreStatusMode(cfg) : statusMode;
+    const liveMode = getMaintenanceState().active
+      ? 'closed'
+      : (cfg && Object.keys(cfg).length > 0 ? resolveStoreStatusMode(cfg) : statusMode);
     const openStr = cfg?.openTime || cfg?.storeOpenTime || effectiveOpenTime;
     const closeStr = cfg?.closeTime || cfg?.storeCloseTime || effectiveCloseTime;
     if (liveMode === 'rush' || liveMode === 'busy') {
       showToast(`⚡ High Kitchen Rush • Hours: ${openStr} – ${closeStr}`);
     } else if (liveMode === 'closed') {
-      showToast(
-        cfg?.storeOpen === false
-          ? `🌙 Store Closed by Kitchen • Reopens ${openStr}`
-          : `🕒 Kitchen Closed • Hours: ${openStr} – ${closeStr}`
-      );
+      if (getMaintenanceState().active) {
+        const maintInfo = getStoreClosedDisplayInfo(cfg);
+        showToast(maintInfo.toastText || '🛠️ We are under maintenance. Please do not order till 12:30 PM.');
+      } else {
+        showToast(
+          cfg?.storeOpen === false
+            ? `🌙 Store Closed by Kitchen • Reopens ${openStr}`
+            : `🕒 Kitchen Closed • Hours: ${openStr} – ${closeStr}`
+        );
+      }
     } else {
       showToast(`🟢 Kitchen Open Now • ${openStr} – ${closeStr}`);
     }
@@ -1941,6 +1956,7 @@ export default function App({ onNavigatePath }) {
         closeTime={effectiveCloseTime}
         closedReason={storeSettings.storeClosedReason}
         pauseReason={storeSettings.pauseReason}
+        closedInfo={closedDisplayInfo}
       />
 
       {/* Top Navigation Bar */}
@@ -1976,6 +1992,7 @@ export default function App({ onNavigatePath }) {
         rushRemainingSeconds={rushRemainingSeconds}
         openTime={effectiveOpenTime}
         closeTime={effectiveCloseTime}
+        closedInfo={closedDisplayInfo}
         onCycleStatusMode={handleRefreshKitchenStatus}
         onSignOut={handleSignOut}
         onSignIn={handleSignIn}
@@ -2009,12 +2026,19 @@ export default function App({ onNavigatePath }) {
                   .getElementById('home-menu-section')
                   ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 if (statusMode === 'closed' && closedDisplayInfo) {
-                  const reopenHint = closedDisplayInfo.closedMode === 'opening_soon'
-                    ? `when we open at ${closedDisplayInfo.openTimeStr}`
-                    : (closedDisplayInfo.closedMode === 'closed_night'
-                      ? `when we reopen tomorrow at ${closedDisplayInfo.openTimeStr}`
-                      : 'for when orders resume');
-                  showToast(`🍽️ Browsing Menu — save your favorites to basket ${reopenHint}!`);
+                  if (closedDisplayInfo.closedMode === 'maintenance') {
+                    showToast(
+                      closedDisplayInfo.toastText ||
+                        `🛠️ We are under maintenance — please do not order till ${closedDisplayInfo.openTimeStr}.`
+                    );
+                  } else {
+                    const reopenHint = closedDisplayInfo.closedMode === 'opening_soon'
+                      ? `when we open at ${closedDisplayInfo.openTimeStr}`
+                      : (closedDisplayInfo.closedMode === 'closed_night'
+                        ? `when we reopen tomorrow at ${closedDisplayInfo.openTimeStr}`
+                        : 'for when orders resume');
+                    showToast(`🍽️ Browsing Menu — save your favorites to basket ${reopenHint}!`);
+                  }
                 } else if (statusMode === 'rush') {
                   showToast('⚡ High kitchen rush — browse the menu and save your basket while we catch up!');
                 }
@@ -2134,6 +2158,7 @@ export default function App({ onNavigatePath }) {
             statusMode={statusMode}
             rushRemainingSeconds={rushRemainingSeconds}
             openTime={effectiveOpenTime}
+            closedInfo={closedDisplayInfo}
             onUpdateQty={handleUpdateQty}
             onRemoveItem={handleRemoveItem}
             onQuickAdd={handleQuickAdd}

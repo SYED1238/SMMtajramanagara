@@ -14,6 +14,7 @@ import { purgeKitchenPollEdgeCache, purgePendingCashfreeSweepCache, invalidateOr
 import { verifySignedPayload, verifyAdminToken } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
 import { hydrateEnv, isOriginAllowed, jsonResponse } from './_adapter.js';
+import { resolveServerMaintenanceState, isRunningInNodeTestRunner } from './_maintenance.js';
 
 function parseAddrObj(raw) {
   if (!raw) return {};
@@ -60,7 +61,7 @@ export async function onRequest(context) {
   const origin = request.headers.get('origin');
 
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, cf-turnstile-response');
@@ -105,9 +106,11 @@ export async function onRequest(context) {
       const staffAuth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
       const isStaff = Boolean(staffAuth && staffAuth.valid);
       const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
-      const isTestEnv = Boolean(
-        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test'))))) ||
-        env?.NODE_ENV === 'test'
+      const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+      const isTestEnv = !isProdEnv && Boolean(
+        env?.NODE_ENV === 'test' ||
+        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
       );
 
       let sb = (isTestEnv && context?.sb) ? context.sb : null;
@@ -280,9 +283,11 @@ export async function onRequest(context) {
         }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
-      const isTestVerify = Boolean(
-        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test'))))) ||
-        env?.NODE_ENV === 'test'
+      const isProdVerify = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+      const isTestVerify = !isProdVerify && Boolean(
+        env?.NODE_ENV === 'test' ||
+        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
       );
 
       let recorded = null;
@@ -398,6 +403,20 @@ export async function onRequest(context) {
       if (!turnstileRes.success) {
         return jsonResponse({ error: 'Forbidden', message: 'Security check failed. Bot activity suspected.', botBlocked: true }, 403, Object.fromEntries(corsHeaders.entries()));
       }
+    }
+
+    const isProdEnv = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+      (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+    const allowMaintOverride = isRunningInNodeTestRunner() && !isProdEnv;
+    const maintenanceState = resolveServerMaintenanceState(body, allowMaintOverride);
+    if (maintenanceState.active) {
+      return jsonResponse({
+        error: 'Under Maintenance',
+        message: maintenanceState.message,
+        storeClosed: true,
+        maintenanceMode: true,
+        maintenanceUntil: maintenanceState.untilIso
+      }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     if (!checkoutToken) {

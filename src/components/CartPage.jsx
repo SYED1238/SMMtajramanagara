@@ -69,6 +69,7 @@ export function CartPage({
   statusMode,
   rushRemainingSeconds,
   openTime,
+  closedInfo = null,
   onUpdateQty,
   onRemoveItem,
   onQuickAdd,
@@ -1447,10 +1448,14 @@ export function CartPage({
                   <p className="font-extrabold">
                     {statusMode === 'rush'
                       ? `High Kitchen Rush — Resumes in ${mins}m ${secs}s`
+                      : closedInfo?.closedMode === 'maintenance'
+                      ? `Scheduled Maintenance — Do Not Order Till ${closedInfo.openTimeStr || '12:30 PM'}`
                       : `Kitchen Currently Closed (Opens ${openTime})`}
                   </p>
                   <p className="opacity-90 mt-0.5">
-                    Your basket stays saved. Checkout unlocks automatically once kitchen resumes.
+                    {closedInfo?.closedMode === 'maintenance'
+                      ? `${closedInfo.heroHintText || 'We are upgrading our kitchen ordering system.'} Your basket stays saved.`
+                      : 'Your basket stays saved. Checkout unlocks automatically once kitchen resumes.'}
                   </p>
                 </div>
               </div>
@@ -1470,7 +1475,9 @@ export function CartPage({
                 {statusMode === 'rush'
                   ? `⏸️ Rush Paused (${mins}m ${String(secs).padStart(2, '0')}s left)`
                   : statusMode === 'closed'
-                  ? `🌙 Reopens at ${openTime}`
+                  ? (closedInfo?.closedMode === 'maintenance'
+                      ? (closedInfo.buttonText || `🛠️ Maintenance — Do Not Order Till ${closedInfo.openTimeStr || '12:30 PM'}`)
+                      : `🌙 Reopens at ${openTime}`)
                   : hasUnavailableCartItems
                   ? 'Remove Unavailable Items'
                   : `Proceed to Checkout • ₹${displayTotal.toFixed(0)}`}

@@ -51,6 +51,7 @@ export function TopBar({
   rushRemainingSeconds,
   openTime = '11:00 AM',
   closeTime = '11:30 PM',
+  closedInfo = null,
   onCycleStatusMode,
   onSignOut,
   onSignIn,
@@ -72,6 +73,7 @@ export function TopBar({
 
   const mins = Math.floor(Math.max(0, rushRemainingSeconds) / 60);
   const secs = Math.max(0, rushRemainingSeconds) % 60;
+  const isMaintenance = statusMode === 'closed' && closedInfo?.closedMode === 'maintenance';
 
   const statusMeta =
     statusMode === 'open'
@@ -87,6 +89,13 @@ export function TopBar({
           pill: 'bg-[#FFFBEB] text-[#92400E] border-[#D97706]/30',
           shortLabel: `Rush ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
           fullLabel: `Rush Pause (${mins}m ${secs}s)`,
+        }
+      : isMaintenance
+      ? {
+          dot: 'bg-[#D97706] animate-pulse',
+          pill: 'bg-[#FFFBEB] text-[#92400E] border-[#D97706]/35',
+          shortLabel: 'Maintenance',
+          fullLabel: `Maintenance • Resumes ${closedInfo?.openTimeStr || '12:30 PM'}`,
         }
       : {
           dot: 'bg-[#64748B]',

@@ -4,7 +4,7 @@
  * Validates order item prices, enforces store Minimum Order Value (MOV),
  * clamps quantities, and issues an HMAC signature for authoritative orders.
  */
-import { signPayload } from './_auth.js';
+import { signPayload, isOriginAllowed } from './_auth.js';
 import { verifyTurnstileToken, getClientIp, checkOrderVelocity, recordOrderVelocity } from './_turnstile.js';
 import {
   resolveEffectiveDishInStock,
@@ -24,43 +24,13 @@ import {
   resolveDishPortion
 } from './_portions.js';
 import { isWebPushConfigured } from './_webPush.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
-
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
+function isCheckoutTestEnv(env = null) {
+  const e = env || (typeof process !== 'undefined' ? process.env : {});
+  const isProd = e?.NODE_ENV === 'production' || e?.ENVIRONMENT === 'production';
+  return !isProd && e?.NODE_ENV === 'test';
 }
-
-const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
 
 function getSupabaseCreds(preferServiceRole = false) {
   const supabaseUrl = (typeof process !== 'undefined' && process.env && (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL)) || '';
@@ -366,8 +336,9 @@ async function fetchAuthoritativeDishes() {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const isTestEnv = isCheckoutTestEnv(req.__testEnv || process.env);
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, req.__testEnv || process.env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, cf-turnstile-response');
@@ -681,6 +652,18 @@ export default async function handler(req, res) {
       ...(safeSauce ? { sauce: safeSauce } : {}),
       ...(safeInstructions ? { instructions: safeInstructions } : {}),
       ...(safeComboItems.length > 0 ? { comboItems: safeComboItems } : {})
+    });
+  }
+
+  // Authoritative Maintenance Window Check
+  const maintenanceState = resolveServerMaintenanceState(body, allowTestOverrides);
+  if (maintenanceState.active) {
+    return res.status(400).json({
+      error: 'Under Maintenance',
+      message: maintenanceState.message,
+      storeClosed: true,
+      maintenanceMode: true,
+      maintenanceUntil: maintenanceState.untilIso
     });
   }
 

@@ -23,8 +23,17 @@ import {
   resolveDishPortion
 } from './_portions.js';
 import { isWebPushConfigured } from './_webPush.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
-const isTestEnv = Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+function isCheckoutTestEnv(env = null) {
+  const isProd = (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
+    (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'));
+  if (isProd) return false;
+  return Boolean(
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
+  );
+}
 
 function getSupabaseCreds(env = null, preferServiceRole = false) {
   const supabaseUrl = (env && (env.VITE_SUPABASE_URL || env.SUPABASE_URL)) ||
@@ -340,9 +349,10 @@ export async function onRequest(context) {
   hydrateEnv(context);
   const { request, env } = context;
   const origin = request.headers.get('origin');
+  const isTestEnv = isCheckoutTestEnv(env);
 
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, cf-turnstile-response');
@@ -675,6 +685,18 @@ export async function onRequest(context) {
         ...(safeInstructions ? { instructions: safeInstructions } : {}),
         ...(safeComboItems.length > 0 ? { comboItems: safeComboItems } : {})
       });
+    }
+
+    // Authoritative Maintenance Window Check
+    const maintenanceState = resolveServerMaintenanceState(body, allowTestOverrides);
+    if (maintenanceState.active) {
+      return jsonResponse({
+        error: 'Under Maintenance',
+        message: maintenanceState.message,
+        storeClosed: true,
+        maintenanceMode: true,
+        maintenanceUntil: maintenanceState.untilIso
+      }, 400, Object.fromEntries(corsHeaders.entries()));
     }
 
     // Authoritative Kitchen Availability Verification

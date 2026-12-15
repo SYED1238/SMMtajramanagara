@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, ArrowRight, Sparkles, Clock, Sunrise, MoonStar, PauseCircle } from 'lucide-react';
+import { ArrowUpRight, ArrowRight, Sparkles, Clock, Sunrise, MoonStar, PauseCircle, Wrench } from 'lucide-react';
 import { DishImage } from './DishImage';
 import { getStoreClosedDisplayInfo } from '../services/dataService';
 
@@ -15,6 +15,7 @@ function splitHeadline(name) {
 }
 
 function renderClosedModeIcon(mode) {
+  if (mode === 'maintenance') return <Wrench className="w-4 h-4" />;
   if (mode === 'closed_night') return <MoonStar className="w-4 h-4" />;
   if (mode === 'manual_paused') return <PauseCircle className="w-4 h-4" />;
   return <Sunrise className="w-4 h-4" />;
@@ -104,6 +105,7 @@ export function HeroBanner({
     [isClosed, closedInfoProp, storeSettings]
   );
   const isNightClosed = Boolean(isClosed && closedInfo?.closedMode === 'closed_night');
+  const isMaintenanceClosed = Boolean(isClosed && closedInfo?.closedMode === 'maintenance');
 
   const statusTag =
     statusMode === 'open'
@@ -134,7 +136,7 @@ export function HeroBanner({
       id="hero-section"
       className={`hero-section max-w-[1260px] mx-auto w-full px-3.5 md:px-6 pt-2 md:pt-4 pb-2 ${
         isClosed ? 'is-kitchen-closed' : ''
-      } ${isNightClosed ? 'closed-mode-night' : ''}`}
+      } ${isNightClosed ? 'closed-mode-night' : ''} ${isMaintenanceClosed ? 'closed-mode-maintenance' : ''}`}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
     >
@@ -142,7 +144,7 @@ export function HeroBanner({
         <div
           className={`taj-hero-surface relative text-white px-4 pt-4 pb-10 md:px-10 md:pt-8 md:pb-14 ${
             isClosed ? 'is-kitchen-closed' : ''
-          } ${isNightClosed ? 'closed-mode-night' : ''}`}
+          } ${isNightClosed ? 'closed-mode-night' : ''} ${isMaintenanceClosed ? 'closed-mode-maintenance' : ''}`}
         >
           {loading && !slide ? (
             <div className="grid grid-cols-12 gap-4 items-center py-6 relative z-10 animate-pulse">

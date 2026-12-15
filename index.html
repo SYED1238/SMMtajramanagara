@@ -42,6 +42,15 @@
         if (t === 'cream' || t === 'sage' || t === 'plum') {
           document.documentElement.setAttribute('data-theme', t);
         }
+        // Synchronous pre-paint maintenance check (auto-expires 12:30 PM IST on Dec 13, 2026)
+        var maintStartMs = Date.UTC(2026, 11, 13, 5, 0, 0);
+        var maintEndMs = Date.UTC(2026, 11, 13, 7, 0, 0);
+        var maintNowMs = Date.now();
+        if (maintNowMs >= maintStartMs && maintNowMs < maintEndMs) {
+          document.documentElement.classList.add('smm-maintenance-active');
+        } else {
+          document.documentElement.classList.remove('smm-maintenance-active');
+        }
       } catch (e) {}
     </script>
     <style>

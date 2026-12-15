@@ -11,9 +11,10 @@ import {
   recordVerifiedCashfreePayment,
   getCashfreeConfig
 } from './_cashfree.js';
-import { verifySignedPayload, verifyAdminToken } from './_auth.js';
+import { verifySignedPayload, verifyAdminToken, isOriginAllowed } from './_auth.js';
 import { verifyTurnstileToken, getClientIp } from './_turnstile.js';
 import { invalidatePendingCashfreeSweepMemoryCache, invalidateOrderActionMemoryCache } from './order-action.js';
+import { resolveServerMaintenanceState, isRunningInNodeTestRunner } from './_maintenance.js';
 
 function parseAddrObj(raw) {
   if (!raw) return {};
@@ -52,46 +53,12 @@ async function resolveSupabaseJwtUserId(req, supabaseUrl, serviceKey) {
   }
 }
 
-const ALLOWED_ORIGINS = [
-  'https://smmtaj-ramanagara.foodbliz.in',
-  'https://smmtaj-ramanagara.pages.dev',
-  'https://smm-taj.foodbliz01.workers.dev',
-  'https://smmtaj-ramanagara.motionauralis.workers.dev',
-  'http://localhost:5173',
-  'http://127.0.0.1:5173',
-  'http://localhost:4173',
-  'http://127.0.0.1:4173',
-  'http://localhost:3000',
-  'http://localhost:8788',
-  'http://127.0.0.1:8788'
-];
-
-function isOriginAllowed(origin) {
-  if (!origin) return false;
-  if (ALLOWED_ORIGINS.includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    const host = url.hostname.toLowerCase();
-    if (
-      host === 'smmtaj-ramanagara.foodbliz.in' ||
-      host === 'smmtaj-ramanagara.pages.dev' ||
-      host.endsWith('.smmtaj-ramanagara.pages.dev') ||
-      host === 'smm-taj.foodbliz01.workers.dev' ||
-      host === 'smmtaj-ramanagara.motionauralis.workers.dev' ||
-      host === 'localhost' ||
-      host === '127.0.0.1'
-    ) {
-      return true;
-    }
-  } catch {}
-  return false;
-}
-
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 
+  const env = req.__testEnv || process.env;
   const origin = req.headers.origin;
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, cf-turnstile-response');
@@ -136,12 +103,9 @@ export default async function handler(req, res) {
       const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
       const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
       const isStaff = Boolean(staffAuth && staffAuth.valid);
-      const { supabaseUrl, serviceKey } = getSupabaseServiceCreds();
-      const isTestEnv = Boolean(
-        process.env.NODE_ENV === 'test' ||
-        process.env.npm_lifecycle_event === 'test' ||
-        (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-      );
+      const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
+      const isProdEnv = env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production';
+      const isTestEnv = !isProdEnv && env?.NODE_ENV === 'test';
 
       let sb = (isTestEnv && req?.sb) ? req.sb : null;
       if (!sb && supabaseUrl && serviceKey) {
@@ -311,11 +275,8 @@ export default async function handler(req, res) {
         });
       }
 
-      const isTestVerify = Boolean(
-        process.env.NODE_ENV === 'test' ||
-        process.env.npm_lifecycle_event === 'test' ||
-        (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))
-      );
+      const isTestVerify = !((req.__testEnv || process.env)?.NODE_ENV === 'production' || (req.__testEnv || process.env)?.ENVIRONMENT === 'production') &&
+        ((req.__testEnv || process.env)?.NODE_ENV === 'test');
 
       let recorded = null;
       try {
@@ -427,6 +388,18 @@ export default async function handler(req, res) {
       if (!turnstileRes.success) {
         return res.status(403).json({ error: 'Forbidden', message: 'Security check failed. Bot activity suspected.', botBlocked: true });
       }
+    }
+
+    const allowMaintOverride = isRunningInNodeTestRunner() && process.env.NODE_ENV !== 'production' && process.env.ENVIRONMENT !== 'production';
+    const maintenanceState = resolveServerMaintenanceState(body, allowMaintOverride);
+    if (maintenanceState.active) {
+      return res.status(400).json({
+        error: 'Under Maintenance',
+        message: maintenanceState.message,
+        storeClosed: true,
+        maintenanceMode: true,
+        maintenanceUntil: maintenanceState.untilIso
+      });
     }
 
     if (!checkoutToken) {

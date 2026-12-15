@@ -43,8 +43,14 @@ import {
   normalizeDetailOptions,
   resolveDishDetailPresentation
 } from '../../functions/api/_dishDetails.js';
+import {
+  MAINTENANCE_WINDOW,
+  getMaintenanceState
+} from '../../functions/api/_maintenance.js';
 
 export {
+  MAINTENANCE_WINDOW,
+  getMaintenanceState,
   RESTAURANT_ANCHOR,
   getOperationalDayKey,
   resolveEffectiveDishInStock,
@@ -566,14 +572,21 @@ function parseHourMinute(str, fallback) {
   return h * 60 + min;
 }
 
+export function isUnderMaintenance(nowInput = null, options = {}) {
+  return Boolean(getMaintenanceState(nowInput, options).active);
+}
+
 /**
  * Computes effective kitchen status mode ('open', 'rush', 'closed') and IST schedule state.
  */
-export function resolveStoreStatusMode(settings = null) {
+export function resolveStoreStatusMode(settings = null, nowInput = null) {
+  if (getMaintenanceState(nowInput).active) return 'closed';
   if (!settings || typeof settings !== 'object') return 'open';
   if (settings.storeOpen === false) return 'closed';
 
-  const now = new Date();
+  const now = nowInput instanceof Date
+    ? nowInput
+    : (typeof nowInput === 'number' ? new Date(nowInput) : new Date());
   const istDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   const minsNow = istDate.getHours() * 60 + istDate.getMinutes();
 
@@ -613,6 +626,37 @@ function formatTime12hLabel(str, fallback = '11:00 AM') {
  */
 export function getStoreClosedDisplayInfo(settings = null, nowInput = null) {
   const s = (settings && typeof settings === 'object') ? settings : {};
+  const activeMaint = getMaintenanceState(nowInput);
+  if (activeMaint && activeMaint.active) {
+    const untilLabel = activeMaint.untilLabel || '12:30 PM';
+    const humanStr = activeMaint.humanStr || '0m 0s';
+    const humanShort = activeMaint.humanShort || '0m';
+    const clockStr = activeMaint.clockStr || untilLabel;
+    const rawClose = s.closeTime ?? s.storeCloseTime ?? '11:30 PM';
+    return {
+      closedMode: 'maintenance',
+      headline: activeMaint.headline || 'We Are Under Maintenance',
+      pillLead: 'Under Maintenance',
+      pillCountdown: `Resumes ${untilLabel} (${humanStr})`,
+      heroTitleLine1: activeMaint.heroTitleLine1 || 'We Are Under',
+      heroTitleLine2: activeMaint.heroTitleLine2 || 'Maintenance',
+      heroHoursText: activeMaint.shortNotice || `Do not order till ${untilLabel}`,
+      heroHintText: activeMaint.subtext || `You can browse our menu freely. Ordering resumes automatically at ${untilLabel} IST.`,
+      menuStripSub: `${activeMaint.shortNotice || `Do not order till ${untilLabel}`} • Save items to your basket`,
+      menuBadgeText: `Opens ${untilLabel} (${humanShort})`,
+      buttonText: `🛠️ Maintenance — Do Not Order Till ${untilLabel}`,
+      toastText: `🛠️ ${activeMaint.message || `We are under maintenance. Please do not order till ${untilLabel}.`}`,
+      openTimeStr: untilLabel,
+      closeTimeStr: formatTime12hLabel(rawClose, '11:30 PM'),
+      hasTimer: activeMaint.remainingSeconds > 0,
+      remainingSeconds: activeMaint.remainingSeconds,
+      clockStr,
+      humanStr,
+      humanShort,
+      maintenanceInfo: activeMaint,
+    };
+  }
+
   const now = nowInput instanceof Date ? nowInput : new Date();
   const istDate = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
   const hoursNow = istDate.getHours();
@@ -1134,9 +1178,11 @@ export async function launchCashfreeMidDeliveryCheckout({ paymentSessionId, cash
 }
 
 export async function placeCustomerOrder({ order, checkoutToken, turnstileToken = null }, role = null) {
+  const headers = role ? {} : await getCustomerAuthHeaders();
   return apiRequest('/api/order-action', {
     method: 'POST',
     role,
+    headers,
     body: {
       action: 'create_order',
       order,
