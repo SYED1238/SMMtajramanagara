@@ -1,0 +1,97 @@
+plugins {
+    id 'com.android.application'
+}
+
+def envKeystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+def releaseKeystoreFile = (envKeystorePath != null && !envKeystorePath.trim().isEmpty())
+        ? file(envKeystorePath.trim())
+        : file("release.jks")
+def releaseKeystorePassword = (System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: (project.findProperty("ANDROID_KEYSTORE_PASSWORD") as String) ?: "").trim()
+def releaseKeyAlias = ((System.getenv("ANDROID_KEY_ALIAS") ?: System.getenv("ANDROID_KEYSTORE_ALIAS") ?: (project.findProperty("ANDROID_KEY_ALIAS") as String)) ?: "").trim()
+def releaseKeyPassword = ((System.getenv("ANDROID_KEY_PASSWORD") ?: (project.findProperty("ANDROID_KEY_PASSWORD") as String) ?: releaseKeystorePassword) ?: "").trim()
+def hasReleaseSigning = releaseKeystoreFile.exists() &&
+        releaseKeystorePassword.length() > 0 &&
+        releaseKeyAlias.length() > 0
+
+android {
+    namespace 'com.smmtaj.portal'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 24
+        targetSdk 36
+        versionCode 1
+        versionName "1.0.0"
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile releaseKeystoreFile
+                storePassword releaseKeystorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    flavorDimensions "portal"
+    productFlavors {
+        owner {
+            dimension "portal"
+            applicationId "com.smmtaj.owner"
+            resValue "string", "app_name", "SMM Taj Owner"
+            resValue "string", "portal_url", "https://smmtaj-ramanagara.foodbliz.in/owner"
+            resValue "color", "theme_color", "#0B0F17"
+        }
+        admin {
+            dimension "portal"
+            applicationId "com.smmtaj.kitchen"
+            resValue "string", "app_name", "SMM Taj Kitchen"
+            resValue "string", "portal_url", "https://smmtaj-ramanagara.foodbliz.in/admin"
+            resValue "color", "theme_color", "#0F172A"
+        }
+        corner {
+            dimension "portal"
+            applicationId "com.smmtaj.corner"
+            resValue "string", "app_name", "SMM Taj Corner"
+            resValue "string", "portal_url", "https://smmtaj-ramanagara.foodbliz.in/corner"
+            resValue "color", "theme_color", "#0F172A"
+        }
+        rider {
+            dimension "portal"
+            applicationId "com.smmtaj.rider"
+            resValue "string", "app_name", "SMM Taj Rider"
+            resValue "string", "portal_url", "https://smmtaj-ramanagara.foodbliz.in/delivery"
+            resValue "color", "theme_color", "#E66B50"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'com.google.android.material:material:1.11.0'
+    implementation 'androidx.coordinatorlayout:coordinatorlayout:1.2.0'
+    implementation 'androidx.webkit:webkit:1.10.0'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'com.google.android.gms:play-services-location:21.2.0'
+    implementation 'com.google.android.play:app-update:2.1.0'
+}

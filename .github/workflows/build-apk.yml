@@ -1,0 +1,175 @@
+name: Build SMM Taj Imperia Android APKs & Play Bundles (Admin, Rider, Owner & Corner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Publish direct download links in GitHub Releases?'
+        required: true
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-apks:
+    name: Build Native Android APKs & AABs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode or Generate Production Release Keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android/app
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Decoding production release keystore from secrets..."
+            if [ -z "$SECRET_KS_PASS" ] || [ -z "$SECRET_KEY_PASS" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD secrets must be configured when ANDROID_KEYSTORE_BASE64 is set."
+              exit 1
+            fi
+            python3 -c "import os, base64; raw = base64.b64decode(os.environ.get('KEYSTORE_BASE64', '').strip()); open('release.jks', 'wb').write(raw); print(f'Successfully decoded release.jks ({len(raw)} bytes).')" || {
+              echo "Python decode fallback: using coreutils base64..."
+              printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode --ignore-garbage > release.jks
+            }
+          else
+            if [ "${GITHUB_REF:-}" = "refs/heads/main" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_BASE64 secret is required on main/release Play Store builds. Refusing to fall back to an ephemeral keystore."
+              exit 1
+            fi
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret is unset on non-release ref (${GITHUB_REF:-unknown}). Generating ephemeral release keystore for CI verification."
+            EPHEMERAL_PASS="$(openssl rand -hex 24)"
+            ALIAS_NAME="${SECRET_KEY_ALIAS:-smmtaj-ci}"
+            keytool -genkey -v -keystore release.jks -alias "$ALIAS_NAME" -keyalg RSA -keysize 2048 -validity 365 -storepass "$EPHEMERAL_PASS" -keypass "$EPHEMERAL_PASS" -dname "CN=SMM Taj Imperia, OU=Mobile, O=FoodBliz, L=Ramanagara, ST=Karnataka, C=IN"
+            {
+              echo "ANDROID_KEYSTORE_PASSWORD=$EPHEMERAL_PASS"
+              echo "ANDROID_KEY_ALIAS=$ALIAS_NAME"
+              echo "ANDROID_KEY_PASSWORD=$EPHEMERAL_PASS"
+            } >> "$GITHUB_ENV"
+          fi
+          if [ ! -s release.jks ]; then
+            echo "ERROR: release.jks was not generated or is empty!"
+            exit 1
+          fi
+
+      - name: Ensure Gradle Wrapper
+        run: |
+          cd android
+          if [ ! -f "./gradlew" ]; then
+            gradle wrapper
+          fi
+          chmod +x gradlew
+
+      - name: Build Admin, Rider, Owner & Corner APKs
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ env.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ env.ANDROID_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || 'smmtaj-ci' }}
+          ANDROID_KEY_PASSWORD: ${{ env.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          ./gradlew assembleAdminRelease assembleRiderRelease assembleOwnerRelease assembleCornerRelease --no-daemon --stacktrace
+
+      - name: Build Play Store AAB Bundles (Rider, Kitchen, Corner & Owner)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ env.ANDROID_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ env.ANDROID_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || 'smmtaj-ci' }}
+          ANDROID_KEY_PASSWORD: ${{ env.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          ./gradlew bundleRiderRelease bundleAdminRelease bundleCornerRelease bundleOwnerRelease --no-daemon --stacktrace
+
+      - name: Upload Rider Play Store AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smm-taj-rider-playstore-aab
+          path: android/app/build/outputs/bundle/riderRelease/*.aab
+          retention-days: 30
+
+      - name: Upload Kitchen Admin Play Store AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smm-taj-kitchen-playstore-aab
+          path: android/app/build/outputs/bundle/adminRelease/*.aab
+          retention-days: 30
+
+      - name: Upload Corner Play Store AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smm-taj-corner-playstore-aab
+          path: android/app/build/outputs/bundle/cornerRelease/*.aab
+          retention-days: 30
+
+      - name: Upload Owner Play Store AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smm-taj-owner-playstore-aab
+          path: android/app/build/outputs/bundle/ownerRelease/*.aab
+          retention-days: 30
+
+      - name: Organize APK Artifacts
+        run: |
+          mkdir -p dist-apks
+          find android/app/build/outputs/apk/admin/release -name "*.apk" -exec cp {} dist-apks/SMM-Taj-Kitchen-Admin.apk \;
+          find android/app/build/outputs/apk/rider/release -name "*.apk" -exec cp {} dist-apks/SMM-Taj-Rider.apk \;
+          find android/app/build/outputs/apk/owner/release -name "*.apk" -exec cp {} dist-apks/SMM-Taj-Owner.apk \;
+          find android/app/build/outputs/apk/corner/release -name "*.apk" -exec cp {} dist-apks/SMM-Taj-Corner.apk \;
+          ls -la dist-apks/
+
+      - name: Upload APKs as Workflow Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SMM-Taj-Imperia-Android-APKs
+          path: dist-apks/*.apk
+          retention-days: 30
+
+      - name: Create or Update GitHub Release with Direct APK Downloads
+        if: (github.event_name == 'workflow_dispatch' && inputs.create_release == true) || github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: "SMM Taj Imperia Android APKs (Admin, Rider, Owner & Corner)"
+          body: |
+            ### 📱 Official Android APK Downloads for SMM Taj Imperia
+
+            These standalone native Android APKs run dedicated portals without browser address bars, keep the screen awake during service hours, and prevent tab sleep:
+
+            * 👨‍🍳 **[Download SMM Taj Kitchen Admin APK](https://github.com/${{ github.repository }}/releases/download/latest-apk/SMM-Taj-Kitchen-Admin.apk)**
+              * Kitchen order display, loud incoming order beeper sirens, menu 86/stock toggle, and rush setter.
+            * 🏍️ **[Download SMM Taj Rider APK](https://github.com/${{ github.repository }}/releases/download/latest-apk/SMM-Taj-Rider.apk)**
+              * Delivery fleet dispatch, live FusedLocation doorstep navigation, 7-min customer unreachable return flow, and cash-on-delivery tracking.
+            * 👑 **[Download SMM Taj Owner APK](https://github.com/${{ github.repository }}/releases/download/latest-apk/SMM-Taj-Owner.apk)**
+              * Executive owner command center, sales analytics, store settings, UPI settlements, and audit logs.
+            * 🍽️ **[Download SMM Taj Corner APK](https://github.com/${{ github.repository }}/releases/download/latest-apk/SMM-Taj-Corner.apk)**
+              * Counter/corner partner display, order prep readiness, and live settlement tracking.
+
+            ---
+            *Built automatically via GitHub Actions.*
+          files: |
+            dist-apks/SMM-Taj-Kitchen-Admin.apk
+            dist-apks/SMM-Taj-Rider.apk
+            dist-apks/SMM-Taj-Owner.apk
+            dist-apks/SMM-Taj-Corner.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
