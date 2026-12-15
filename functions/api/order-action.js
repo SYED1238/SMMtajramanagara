@@ -40,6 +40,7 @@ import {
   verifyPushCustomerSession,
   normalizeCustomerPhone
 } from './_webPush.js';
+import { resolveServerMaintenanceState } from './_maintenance.js';
 
 const KITCHEN_POLL_CACHE_TTL_MS = 25000;
 const KITCHEN_POLL_CACHE_HEADER = 'public, s-maxage=25, max-age=15';
@@ -80,7 +81,7 @@ let codCornersCachedAt = 0;
 let lastActiveOrderSeenAt = 0;
 const syncOrdersCacheByKey = new Map();
 const UNSETTLED_RIDER_ORDER_COLUMNS = 'id,created_at,delivered_at,claimed_at,rider_assigned_at,status,status_label,step_index,eta,customer_name,customer_phone,user_id,delivery_address,pickup_code,lat,lng,address_details,total,payment_method,payment_status,is_paid_online,doorstep_upi,cash_collected,cf_order_id,cf_payment_id,cf_payment_status,assigned_rider_pin,assigned_rider_name,assigned_rider_phone,assigned_rider_vehicle,rider_notes,cancellation_reason,order_scope,corner_statuses,pickup_location_type,pickup_corner_id,settled_corners';
-const SYNC_ORDERS_COLUMNS = `${UNSETTLED_RIDER_ORDER_COLUMNS},items,items_summary,customer_email,tracking_token`;
+const SYNC_ORDERS_COLUMNS = `${UNSETTLED_RIDER_ORDER_COLUMNS},items,items_summary,customer_email`;
 const UNSETTLED_ORDERS_MAX_LOOKBACK_MS = 180 * 24 * 60 * 60 * 1000;
 const OWNER_UNSETTLED_SETTLEMENT_STALE_MS = 46 * 60 * 60 * 1000;
 const UNSETTLED_ORDERS_CACHE_TTL_MS = 120000;
@@ -444,19 +445,192 @@ async function isAuthenticatedRiderOffDuty(sb, auth, simulateRiderStatus = null,
   return fallback ? fallback.status === 'offline' : false;
 }
 
+const ALLOWED_CUSTOMER_ADDRESS_KEYS = new Set([
+  'branch',
+  'lat',
+  'lng',
+  'flatNo',
+  'floor',
+  'building',
+  'street',
+  'area',
+  'landmark',
+  'city',
+  'pincode',
+  'tag',
+  'label',
+  'fulfillmentType',
+  'instructions',
+  'deliveryNote',
+  'includeCutlery',
+  'safeDrop',
+  'safeDropNote',
+  'phone',
+  'customerPhone',
+  'distanceOriginType',
+  'distanceOriginName'
+]);
+
+function sanitizeCustomerAddressDetails(rawAddr) {
+  if (!rawAddr || typeof rawAddr !== 'object' || Array.isArray(rawAddr)) return {};
+  const clean = {};
+  for (const key of ALLOWED_CUSTOMER_ADDRESS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(rawAddr, key) && rawAddr[key] !== undefined) {
+      clean[key] = rawAddr[key];
+    }
+  }
+  return clean;
+}
+
+async function resolveVerifiedCustomerUserId(headersObj, env = null, fetchFn = null) {
+  let authHeader = null;
+  if (headersObj && typeof headersObj.get === 'function') {
+    authHeader = headersObj.get('authorization') || headersObj.get('x-customer-token');
+  } else if (headersObj) {
+    authHeader = headersObj.authorization || headersObj.Authorization || headersObj['x-customer-token'];
+  }
+  if (!authHeader || typeof authHeader !== 'string') return null;
+  let token = authHeader.trim();
+  if (token.toLowerCase().startsWith('bearer ')) {
+    token = token.slice(7).trim();
+  }
+  if (!token || token.split('.').length !== 3) return null;
+  const sessionRes = await verifyPushCustomerSession(token, env, fetchFn);
+  if (sessionRes?.valid && sessionRes.user?.id) {
+    return String(sessionRes.user.id).trim();
+  }
+  return null;
+}
+
+async function verifyRiderActive(sb, riderPin, { simulateRiders = null, simulateStatus = null, isTestMode = false } = {}) {
+  const cleanPin = String(riderPin || '').trim();
+  if (!cleanPin) {
+    return { active: false, status: 401, error: 'Unauthorized: Rider PIN missing from session' };
+  }
+  if (String(simulateStatus || '').trim().toLowerCase() === 'inactive') {
+    return { active: false, status: 403, error: 'Forbidden: Rider account is deactivated' };
+  }
+  if (!sb) {
+    if (Array.isArray(simulateRiders)) {
+      const matched = simulateRiders.find(r => r && String(r.pin).trim() === cleanPin);
+      if (!matched || String(matched.status || '').toLowerCase() === 'inactive') {
+        return { active: false, status: 403, error: 'Forbidden: Rider account is deactivated' };
+      }
+    }
+    return { active: true };
+  }
+  try {
+    const query = sb.from('riders').select('pin, status');
+    if (!query || typeof query.eq !== 'function') {
+      return { active: true };
+    }
+    const { data, error } = await query.eq('pin', cleanPin).maybeSingle();
+    if (error) {
+      return { active: false, status: 503, error: 'Unable to verify rider account status' };
+    }
+    if (data && String(data.status || '').toLowerCase() === 'inactive') {
+      return { active: false, status: 403, error: 'Forbidden: Rider account is deactivated' };
+    }
+    if (!data && !isTestMode) {
+      return { active: false, status: 403, error: 'Forbidden: Rider account not found' };
+    }
+    return { active: true };
+  } catch {
+    return { active: false, status: 503, error: 'Unable to verify rider account status' };
+  }
+}
+
+async function verifyCornerActiveInDb(sb, cornerId, { simulateCorners = null, isTestMode = false } = {}) {
+  const cleanCid = String(cornerId || '').trim().toLowerCase();
+  if (!cleanCid) {
+    return { active: false, status: 403, error: 'Forbidden: Corner scope missing' };
+  }
+  if (!sb) {
+    if (Array.isArray(simulateCorners)) {
+      const matched = simulateCorners.find(c => c && String(c.id).trim().toLowerCase() === cleanCid);
+      if (!matched || (matched.is_enabled_by_kitchen ?? matched.isEnabledByKitchen) === false || (matched.corner_type ?? matched.cornerType) === 'personal') {
+        return { active: false, status: 403, error: 'Forbidden: Corner counter is deactivated or unavailable' };
+      }
+    }
+    return { active: true };
+  }
+  try {
+    const query = sb.from('corners').select('id, is_enabled_by_kitchen, corner_type');
+    if (!query || typeof query.eq !== 'function') {
+      return { active: true };
+    }
+    const { data, error } = await query.eq('id', cleanCid).maybeSingle();
+    if (error) {
+      return { active: false, status: 503, error: 'Unable to verify corner counter status' };
+    }
+    if (data && (data.is_enabled_by_kitchen === false || data.corner_type === 'personal')) {
+      return { active: false, status: 403, error: 'Forbidden: Corner counter is deactivated or unavailable' };
+    }
+    if (!data && !isTestMode) {
+      return { active: false, status: 403, error: 'Forbidden: Corner counter not found' };
+    }
+    return { active: true };
+  } catch {
+    return { active: false, status: 503, error: 'Unable to verify corner counter status' };
+  }
+}
+
+function redactUnassignedOrderPiiForRider(order) {
+  if (!order || typeof order !== 'object') return order;
+  const copy = { ...order };
+  delete copy.tracking_token;
+  delete copy.trackingToken;
+  delete copy.customer_phone;
+  delete copy.customerPhone;
+  delete copy.customer_email;
+  delete copy.customerEmail;
+  delete copy.delivery_address;
+  delete copy.deliveryAddress;
+  delete copy.lat;
+  delete copy.lng;
+  delete copy.user_id;
+  delete copy.userId;
+  delete copy.pickup_code;
+  delete copy.pickupCode;
+  const rawAddr = copy.address_details || copy.addressDetails;
+  if (rawAddr && typeof rawAddr === 'object') {
+    const safeAddr = {};
+    for (const k of ['area', 'city', 'distanceKm', 'distanceOriginType', 'distanceOriginName', 'fulfillmentType', 'pickupLocationType', 'pickupCornerId', 'orderScope', 'cornerStatuses', 'cornerAccounting', 'kitchenPrepMinMins', 'kitchenPrepMaxMins']) {
+      if (rawAddr[k] !== undefined) safeAddr[k] = rawAddr[k];
+    }
+    copy.address_details = safeAddr;
+    if (copy.addressDetails !== undefined) copy.addressDetails = safeAddr;
+  }
+  return copy;
+}
+
+function stripOrderTrackingTokens(orders) {
+  return (orders || []).map(o => {
+    if (!o || typeof o !== 'object') return o;
+    const copy = { ...o };
+    delete copy.tracking_token;
+    delete copy.trackingToken;
+    return copy;
+  });
+}
+
 function filterOrdersForRider(orders, riderPin) {
   const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
+  const cleanPin = String(riderPin || '').trim();
   return (orders || [])
     .filter(o => {
       if (!o) return false;
       const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
       if (assigned) {
-        return Boolean(riderPin && assigned === riderPin);
+        return Boolean(cleanPin && assigned === cleanPin);
       }
       return claimableStatuses.includes(o.status);
     })
     .map(o => {
-      const copy = { ...o };
+      const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
+      const copy = (!assigned && o.status !== 'on_the_way')
+        ? redactUnassignedOrderPiiForRider(o)
+        : { ...o };
       delete copy.tracking_token;
       delete copy.trackingToken;
       return copy;
@@ -1246,18 +1420,31 @@ async function getCachedKitchenStoreSettings(sb, now = Date.now(), request = nul
     return kitchenPollStoreSettingsCache;
   }
   try {
-    const { data, error } = await sb
+    const q = sb
       .from('store_settings')
-      .select('settings')
-      .eq('id', 'restaurant_config')
-      .maybeSingle();
-    if (!error && data?.settings && typeof data.settings === 'object') {
-      kitchenPollStoreSettingsCache = data.settings;
+      .select('id, settings');
+    const { data, error } = typeof q.in === 'function'
+      ? await q.in('id', ['restaurant_config', 'owner_private_settings'])
+      : await q.eq('id', 'restaurant_config').maybeSingle();
+    const rows = Array.isArray(data) ? data : (data ? [data] : []);
+    const pubRow = rows.find(r => r && r.id === 'restaurant_config') || rows[0];
+    const privRow = rows.find(r => r && r.id === 'owner_private_settings');
+    if (!error && pubRow?.settings && typeof pubRow.settings === 'object') {
+      const merged = { ...pubRow.settings };
+      if (privRow?.settings && typeof privRow.settings === 'object') {
+        if (privRow.settings.payoutConfig !== undefined && merged.payoutConfig === undefined) {
+          merged.payoutConfig = privRow.settings.payoutConfig;
+        }
+        if (privRow.settings.kmPayoutRate !== undefined && merged.kmPayoutRate === undefined) {
+          merged.kmPayoutRate = privRow.settings.kmPayoutRate;
+        }
+      }
+      kitchenPollStoreSettingsCache = merged;
       kitchenPollStoreSettingsCachedAt = now;
       if (request && typeof caches !== 'undefined' && caches.default) {
         try {
           const cacheReq = getKitchenStoreSettingsCacheRequest(request);
-          const cacheRes = new Response(JSON.stringify(data.settings), {
+          const cacheRes = new Response(JSON.stringify(merged), {
             status: 200,
             headers: {
               'Content-Type': 'application/json',
@@ -1370,6 +1557,104 @@ async function evaluateCodDistanceBlock({ items = [], lat = null, lng = null, co
 
 const RESTAURANT_COORDINATES = { lat: 12.7214574, lng: 77.2829333 };
 const MAX_RIDER_PICKUP_RADIUS_KM = 3.0;
+const DOORSTEP_WAIT_SECONDS = 420; // 7 minutes
+const DOORSTEP_WAIT_MS = DOORSTEP_WAIT_SECONDS * 1000;
+const MAX_DOORSTEP_GEOFENCE_METERS = 500;
+
+function validateRiderDoorstepAction(existing, status, body = {}) {
+  const cancellationReason = body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason;
+  const bodyWaitTs = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
+  const hasDoorstepWaitMarker = Boolean(
+    bodyWaitTs || (cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))
+  );
+  const isDoorstepWaitStart = Boolean(status === 'on_the_way' && hasDoorstepWaitMarker);
+  const existingAddr = existing?.address_details || existing?.addressDetails || {};
+  const existingWaitTs = Number(existingAddr.waitingStartedAt || existing?.waitingStartedAt || 0);
+
+  const custLat = Number(existing?.lat ?? existingAddr.lat);
+  const custLng = Number(existing?.lng ?? existingAddr.lng);
+  const hasCustomerCoords = Number.isFinite(custLat) && Number.isFinite(custLng) && !(custLat === 0 && custLng === 0);
+
+  const rawRiderLat = body.riderLat ?? body.rider_lat ?? body.lat;
+  const rawRiderLng = body.riderLng ?? body.rider_lng ?? body.lng;
+  const riderLat = rawRiderLat !== undefined && rawRiderLat !== null && rawRiderLat !== '' ? Number(rawRiderLat) : NaN;
+  const riderLng = rawRiderLng !== undefined && rawRiderLng !== null && rawRiderLng !== '' ? Number(rawRiderLng) : NaN;
+  const hasRiderCoords = Number.isFinite(riderLat) && Number.isFinite(riderLng) && !(riderLat === 0 && riderLng === 0);
+
+  if (isDoorstepWaitStart && hasCustomerCoords) {
+    if (!hasRiderCoords) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Live GPS coordinates required to start the 7-minute doorstep waiting timer within 500m.',
+        code: 'MISSING_GPS_COORDINATES'
+      };
+    }
+    const distKm = calculateStraightDistanceKm(riderLat, riderLng, custLat, custLng);
+    const distMeters = distKm !== null ? Math.round(distKm * 1000) : Infinity;
+    if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: `Doorstep Geofence: You are ${distMeters}m away from customer doorstep. Please reach within ${MAX_DOORSTEP_GEOFENCE_METERS}m before tapping "No Customer Response".`,
+        code: 'OUTSIDE_DOORSTEP_GEOFENCE',
+        distanceMeters: distMeters,
+        maxMeters: MAX_DOORSTEP_GEOFENCE_METERS
+      };
+    }
+  }
+
+  if (status === 'delivered' && hasCustomerCoords) {
+    if (!hasRiderCoords) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Live GPS coordinates required within 500m of customer doorstep to complete delivery.',
+        code: 'MISSING_GPS_COORDINATES'
+      };
+    }
+    const distKm = calculateStraightDistanceKm(riderLat, riderLng, custLat, custLng);
+    const distMeters = distKm !== null ? Math.round(distKm * 1000) : Infinity;
+    if (distMeters > MAX_DOORSTEP_GEOFENCE_METERS) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: `Delivery Blocked: You are ${distMeters}m away from customer doorstep (outside ${MAX_DOORSTEP_GEOFENCE_METERS}m geofence).`,
+        code: 'OUTSIDE_DOORSTEP_GEOFENCE',
+        distanceMeters: distMeters,
+        maxMeters: MAX_DOORSTEP_GEOFENCE_METERS
+      };
+    }
+  }
+
+  if (status === 'undelivered') {
+    if (!Number.isFinite(existingWaitTs) || existingWaitTs <= 0) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Please tap "No Customer Response" at the customer doorstep first and wait the full 7 minutes before returning.',
+        code: 'DOORSTEP_WAIT_NOT_STARTED'
+      };
+    }
+    const elapsedMs = Date.now() - existingWaitTs;
+    if (elapsedMs < DOORSTEP_WAIT_MS) {
+      const remainingSeconds = Math.max(1, Math.ceil((DOORSTEP_WAIT_MS - elapsedMs) / 1000));
+      return {
+        ok: false,
+        statusCode: 400,
+        error: `7-minute doorstep waiting timer is still active (${remainingSeconds}s remaining). Order will auto-return to kitchen when the timer finishes.`,
+        code: 'DOORSTEP_WAIT_ACTIVE',
+        remainingSeconds
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    isDoorstepWaitStart,
+    resolvedWaitingStartedAt: isDoorstepWaitStart ? (existingWaitTs > 0 ? existingWaitTs : Date.now()) : undefined
+  };
+}
 
 function calculateStraightDistanceKm(lat1, lng1, lat2, lng2) {
   const aLat = Number(lat1);
@@ -1600,7 +1885,7 @@ export async function onRequest(context) {
 
   const origin = request.headers.get('origin');
   const corsHeaders = new Headers();
-  if (origin && isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin, env)) {
     corsHeaders.set('Access-Control-Allow-Origin', origin);
     corsHeaders.set('Access-Control-Allow-Methods', 'POST, GET, OPTIONS');
     corsHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-admin-token');
@@ -1643,7 +1928,10 @@ export async function onRequest(context) {
     (env && (env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production')) ||
     (typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'production' || process.env.ENVIRONMENT === 'production'))
   );
-  const isTestEnv = !isExplicitProd && Boolean(typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || process.env.npm_lifecycle_event === 'test' || (Array.isArray(process.argv) && process.argv.some(a => a.includes('test')))));
+  const isTestEnv = !isExplicitProd && Boolean(
+    (env && env.NODE_ENV === 'test') ||
+    (typeof process !== 'undefined' && process.env && process.env.NODE_ENV === 'test')
+  );
 
   // 1. Role Gate: Enforce authentication for staff-restricted actions
   if (action === 'sync_orders') {
@@ -1661,7 +1949,15 @@ export async function onRequest(context) {
     if (!auth || !auth.valid) {
       return jsonResponse({ error: auth?.error || 'Unauthorized: Kitchen Admin or Owner session required' }, 401, Object.fromEntries(corsHeaders.entries()));
     }
-  } else if (['sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
+  } else if (action === 'request_cash_handover') {
+    const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Owner or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    }
+    if (!['owner', 'rider'].includes(auth.payload?.role)) {
+      return jsonResponse({ error: 'Forbidden: Only Owner or Rider can request cash handover' }, 403, Object.fromEntries(corsHeaders.entries()));
+    }
+  } else if (['sync_rider_profile', 'update_status', 'assign_order', 'claim_order', 'release_rider', 'rider_drop_order', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
     const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
     if (!auth || !auth.valid) {
       return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
@@ -1678,10 +1974,10 @@ export async function onRequest(context) {
     }
   }
 
-  // 2b. Kitchen Poll Gate: Fail closed in production; require staff/rider session or KITCHEN_POLL_SECRET
+  // 2b. Kitchen Poll Gate: Fail closed in production; require staff/rider session or x-kitchen-poll-key header
   if (action === 'kitchen_poll') {
     const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
-    const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+    const providedKey = request.headers.get('x-kitchen-poll-key');
     const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
     const isStaff = Boolean(auth && auth.valid);
     const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
@@ -1691,13 +1987,9 @@ export async function onRequest(context) {
   }
 
   if (action === 'corner_poll') {
-    const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
-    const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
     const auth = verifyAdminToken(request, env, ['corner', 'admin', 'owner']);
-    const isStaff = Boolean(auth && auth.valid);
-    const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
-    if (!isStaff && !isKeyValid && !isTestEnv) {
-      return jsonResponse({ error: 'Unauthorized: Corner session or poll key required' }, 401, Object.fromEntries(corsHeaders.entries()));
+    if (!auth || !auth.valid) {
+      return jsonResponse({ error: auth?.error || 'Unauthorized: Authenticated corner or staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
     }
   }
 
@@ -1705,6 +1997,18 @@ export async function onRequest(context) {
   if (action === 'create_order') {
     const auth = verifyAdminToken(request, env, ['admin', 'owner']);
     const isStaff = auth && auth.valid;
+    if (!isStaff) {
+      const maintenanceState = resolveServerMaintenanceState(body, isTestEnv);
+      if (maintenanceState.active) {
+        return jsonResponse({
+          error: 'Under Maintenance',
+          message: maintenanceState.message,
+          storeClosed: true,
+          maintenanceMode: true,
+          maintenanceUntil: maintenanceState.untilIso
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
+    }
     const checkoutToken = body?.checkoutToken || body?.checkoutSignature;
     if (!isStaff && !checkoutToken) {
       return jsonResponse({
@@ -1720,11 +2024,11 @@ export async function onRequest(context) {
           message: 'Checkout token verification failed. Order price integrity check rejected.'
         }, 400, Object.fromEntries(corsHeaders.entries()));
       }
-      const tokenTime = decoded.verifiedAt || decoded.timestamp || 0;
-      if (tokenTime && Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
+      const tokenTime = Number(decoded.verifiedAt || decoded.timestamp || 0);
+      if (!Number.isFinite(tokenTime) || tokenTime <= 0 || Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
         return jsonResponse({
           error: 'Expired Token',
-          message: 'Checkout token has expired (15m limit). Please review your cart.'
+          message: 'Checkout token has expired (15m limit) or is missing timestamp. Please review your cart.'
         }, 400, Object.fromEntries(corsHeaders.entries()));
       }
       if (!Array.isArray(decoded.items) || decoded.items.length === 0) {
@@ -1852,7 +2156,7 @@ export async function onRequest(context) {
       if (body.simulateDuplicateKey) {
         const callerProvidedToken = body.trackingToken || orderData.trackingToken || orderData.tracking_token;
         const victimToken = 'victim-secret-token-12345';
-        if (callerProvidedToken === victimToken) {
+        if (callerProvidedToken && safeEqual(String(callerProvidedToken), victimToken)) {
           return jsonResponse({
             success: true,
             orderId: cleanId,
@@ -1872,6 +2176,9 @@ export async function onRequest(context) {
       }
       const auth = verifyAdminToken(request, env, ['admin', 'owner']);
       const isStaff = auth && auth.valid;
+      const verifiedCustomerUserId = isStaff
+        ? (orderData.user_id || orderData.userId || null)
+        : await resolveVerifiedCustomerUserId(request.headers, env, env?.__testFetchFn || null);
 
       if (!isStaff) {
         const codDisabledGlobal = Boolean(
@@ -1890,8 +2197,7 @@ export async function onRequest(context) {
           }, 403, Object.fromEntries(corsHeaders.entries()));
         }
         const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
-        const orderUserId = orderData.user_id || orderData.userId || '';
-        const codCheck = await checkCustomerCodBlocked(null, { phone: orderPhone, userId: orderUserId, isTestEnv: true });
+        const codCheck = await checkCustomerCodBlocked(null, { phone: orderPhone, userId: verifiedCustomerUserId || '', isTestEnv: true });
         if (decoded?.codBlocked || codCheck.blocked) {
           const blockReason = codCheck.entry?.reason || decoded?.codBlockedReason || 'COD disabled for this customer';
           return jsonResponse({
@@ -1940,7 +2246,9 @@ export async function onRequest(context) {
         isPaidOnline = Boolean(orderData.is_paid_online || orderData.isPaidOnline);
       }
 
-      const trackingToken = orderData.tracking_token || orderData.trackingToken || crypto.randomUUID();
+      const trackingToken = isStaff
+        ? (orderData.tracking_token || orderData.trackingToken || crypto.randomUUID())
+        : crypto.randomUUID();
       const rawNum = typeof decoded?.numericTotal === 'number'
         ? decoded.numericTotal
         : (typeof decoded?.total === 'number'
@@ -1953,17 +2261,43 @@ export async function onRequest(context) {
         ? decoded.items
         : (orderData.items || []);
       const routing = decoded?.routing || buildOrderCornerRouting(enforcedItems, new Map(), {});
-      const targetStatus = routing.orderScope === 'outside_only'
-        ? 'pending'
-        : ((orderData.status && ['accepted', 'pending'].includes(orderData.status)) ? orderData.status : 'accepted');
+      const defaultInitialStatus = routing.orderScope === 'outside_only' ? 'pending' : 'accepted';
+      const targetStatus = (isStaff && orderData.status && ['accepted', 'pending'].includes(orderData.status))
+        ? orderData.status
+        : defaultInitialStatus;
       const itemsSummary = formatOrderItemsSummary(enforcedItems, orderData.items_summary || orderData.itemsSummary || '');
+      const rawAddr = orderData.address_details || orderData.addressDetails || {};
+      const safeAddr = isStaff ? { ...rawAddr } : sanitizeCustomerAddressDetails(rawAddr);
+      if (typeof decoded?.discount === 'number' && decoded.discount > 0) safeAddr.discount = decoded.discount;
+      if (typeof decoded?.deliveryFee === 'number' && decoded.deliveryFee > 0) safeAddr.deliveryFee = decoded.deliveryFee;
+      if (typeof decoded?.platformFee === 'number' && decoded.platformFee > 0) safeAddr.platformFee = decoded.platformFee;
+      if (decoded?.cornerAccounting && Object.keys(decoded.cornerAccounting).length > 0) {
+        safeAddr.cornerAccounting = decoded.cornerAccounting;
+      }
+      safeAddr.orderScope = routing.orderScope;
+      safeAddr.cornerStatuses = routing.cornerStatuses;
+      safeAddr.pickupLocationType = routing.pickupLocationType;
+      safeAddr.pickupCornerId = routing.pickupCornerId;
+
+      const baseOrderResponse = isStaff
+        ? { ...orderData }
+        : {
+            customer_name: orderData.customer_name || orderData.customerName || 'Guest',
+            customer_phone: orderData.customer_phone || orderData.customerPhone || orderData.phone || '',
+            customer_email: orderData.customer_email || orderData.customerEmail || null,
+            delivery_address: orderData.delivery_address || orderData.deliveryAddress || '',
+            lat: orderData.lat ?? safeAddr.lat ?? null,
+            lng: orderData.lng ?? safeAddr.lng ?? null
+          };
+
       return jsonResponse({
         success: true,
         orderId: cleanId,
         trackingToken,
         order: {
-          ...orderData,
+          ...baseOrderResponse,
           id: cleanId,
+          user_id: verifiedCustomerUserId,
           status: targetStatus,
           payment_method: paymentMethod,
           payment_status: paymentStatus,
@@ -1971,6 +2305,7 @@ export async function onRequest(context) {
           total: enforcedTotal,
           items: enforcedItems,
           items_summary: itemsSummary,
+          address_details: Object.keys(safeAddr).length > 0 ? safeAddr : null,
           order_scope: routing.orderScope,
           corner_statuses: routing.cornerStatuses,
           pickup_location_type: routing.pickupLocationType,
@@ -2010,7 +2345,7 @@ export async function onRequest(context) {
       }
 
       const effectiveExpectedToken = existing.tracking_token || existing.trackingToken || ('secret-tok-' + cleanId);
-      const isCustomerWithToken = Boolean(trackingToken && effectiveExpectedToken && trackingToken === effectiveExpectedToken);
+      const isCustomerWithToken = Boolean(trackingToken && effectiveExpectedToken && safeEqual(String(trackingToken), String(effectiveExpectedToken)));
 
       if (!isStaff && !isCustomerWithToken) {
         return jsonResponse({ error: 'Forbidden: Valid cancellation token or staff session required' }, 403, Object.fromEntries(corsHeaders.entries()));
@@ -2103,7 +2438,7 @@ export async function onRequest(context) {
       const isStaff = Boolean(auth && auth.valid);
       const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
       const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
-      const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+      const providedKey = request.headers.get('x-kitchen-poll-key');
       const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
       const hasAuth = isStaff || isKeyValid || isTestEnv;
       const simStatus = body?.simulateRiderStatus || parsedUrl.searchParams.get('simulateRiderStatus');
@@ -2178,6 +2513,16 @@ export async function onRequest(context) {
         : (action === 'corner_order_action' ? ['corner', 'admin', 'owner'] : ['admin', 'owner', 'rider']));
       if (!auth || !auth.valid) {
         return jsonResponse({ error: auth?.error || 'Unauthorized: Staff session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+      }
+      if (auth.payload?.role === 'rider' && ['update_status', 'assign_order', 'claim_order', 'rider_drop_order', 'request_cash_handover', 'set_rider_duty', 'set_rider_avatar'].includes(action)) {
+        const riderCheck = await verifyRiderActive(null, auth.payload?.riderPin, {
+          simulateRiders: body?.simulateRiders,
+          simulateStatus: body?.simulateRiderStatus,
+          isTestMode: isTestEnv
+        });
+        if (!riderCheck.active) {
+          return jsonResponse({ error: riderCheck.error }, riderCheck.status, Object.fromEntries(corsHeaders.entries()));
+        }
       }
 
       let testOrders = body.simulateOrders || [
@@ -2271,19 +2616,7 @@ export async function onRequest(context) {
           return jsonResponse({ success: true, orders: filtered, version: 1, mode: syncMode, cutoffMs: syncMode === 'recent' ? recentCutoffMs : null }, 200, Object.fromEntries(corsHeaders.entries()));
         }
         if (auth.payload?.role === 'rider') {
-          const claimableStatuses = ['ready_for_pickup', 'cooking', 'accepted', 'pending', 'on_the_way'];
-          const filtered = effectiveTestOrders
-            .filter(o => {
-              const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
-              if (assigned) return Boolean(riderPin && assigned === riderPin);
-              return claimableStatuses.includes(o.status);
-            })
-            .map(o => {
-              const copy = { ...o };
-              delete copy.tracking_token;
-              delete copy.trackingToken;
-              return copy;
-            });
+          const filtered = filterOrdersForRider(effectiveTestOrders, riderPin);
           return jsonResponse({
             success: true,
             orders: filtered,
@@ -2295,7 +2628,7 @@ export async function onRequest(context) {
         }
         return jsonResponse({
           success: true,
-          orders: effectiveTestOrders,
+          orders: stripOrderTrackingTokens(effectiveTestOrders),
           version: 1,
           mode: syncMode,
           cutoffMs: syncMode === 'recent' ? recentCutoffMs : null,
@@ -2310,6 +2643,15 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Forbidden: Corner scope mismatch' }, 403, Object.fromEntries(corsHeaders.entries()));
         }
         const actorCornerId = auth.payload?.role === 'corner' ? tokenCid : requestedCid;
+        if (auth.payload?.role === 'corner') {
+          const cornerCheck = await verifyCornerActiveInDb(null, actorCornerId, {
+            simulateCorners: body?.simulateCorners,
+            isTestMode: isTestEnv
+          });
+          if (!cornerCheck.active) {
+            return jsonResponse({ error: cornerCheck.error }, cornerCheck.status, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
         const { orderId } = body;
         const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
         if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready', 'rejected'].includes(targetCornerStatus)) {
@@ -2398,6 +2740,7 @@ export async function onRequest(context) {
         if (nextRank < curRank) {
           return jsonResponse({ error: `Invalid status transition: Cannot reverse order status from "${existing.status}" to "${status}"` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
+        let riderDoorstepCheck = null;
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
           const existingRiderPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
@@ -2420,6 +2763,15 @@ export async function onRequest(context) {
             return jsonResponse({
               error: 'Order ownership or status has changed. Delivery status update rejected.'
             }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+          riderDoorstepCheck = validateRiderDoorstepAction(existing, status, body);
+          if (!riderDoorstepCheck.ok) {
+            return jsonResponse({
+              error: riderDoorstepCheck.error,
+              code: riderDoorstepCheck.code,
+              ...(riderDoorstepCheck.distanceMeters !== undefined ? { distanceMeters: riderDoorstepCheck.distanceMeters, maxMeters: riderDoorstepCheck.maxMeters } : {}),
+              ...(riderDoorstepCheck.remainingSeconds !== undefined ? { remainingSeconds: riderDoorstepCheck.remainingSeconds } : {})
+            }, riderDoorstepCheck.statusCode, Object.fromEntries(corsHeaders.entries()));
           }
         }
         if (auth.payload?.role === 'admin') {
@@ -2522,14 +2874,17 @@ export async function onRequest(context) {
         }
 
         const testCancelReason = body.cancellationReason !== undefined ? body.cancellationReason : body.cancellation_reason;
-        const testWaitingStartedAt = typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined;
+        const testWaitingStartedAt = auth.payload?.role === 'rider'
+          ? riderDoorstepCheck?.resolvedWaitingStartedAt
+          : (typeof body.waitingStartedAt === 'number' ? body.waitingStartedAt : undefined);
         let testAddressDetails = { ...(existing.address_details || {}) };
-        if (status === 'delivered' || status === 'undelivered' || status === 'cancelled' || testCancelReason === null) {
+        if (status !== 'delivered' && status !== 'undelivered' && status !== 'cancelled' && (testWaitingStartedAt || (testCancelReason && String(testCancelReason).includes('[DOORSTEP_WAIT]')))) {
+          const prevWaitTs = Number(existing.address_details?.waitingStartedAt || 0);
+          testAddressDetails.waitingStartedAt = testWaitingStartedAt || (prevWaitTs > 0 ? prevWaitTs : Date.now());
+          testAddressDetails.riderWaitingAtDoorstep = true;
+        } else if (testCancelReason === null || status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
           delete testAddressDetails.waitingStartedAt;
           testAddressDetails.riderWaitingAtDoorstep = false;
-        } else if (testWaitingStartedAt || (testCancelReason && String(testCancelReason).includes('[DOORSTEP_WAIT]'))) {
-          testAddressDetails.waitingStartedAt = testWaitingStartedAt || Date.now();
-          testAddressDetails.riderWaitingAtDoorstep = true;
         }
 
         let finalTestStatus = status;
@@ -2626,6 +2981,17 @@ export async function onRequest(context) {
             return jsonResponse({
               error: `Order is not ready for pickup (current status: ${existing.status})`
             }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          if (isRider && effectivePin && Array.isArray(existing.dropped_rider_pins)) {
+            const hasRecentDrop = existing.dropped_rider_pins.some(d =>
+              String(d.pin).trim() === effectivePin && (Date.now() - Number(d.droppedAt || 0)) < 180000
+            );
+            if (hasRecentDrop) {
+              return jsonResponse({
+                error: 'Rider recently released this order. Please wait 3 minutes before re-claiming.'
+              }, 409, Object.fromEntries(corsHeaders.entries()));
+            }
           }
 
           const isAlreadyAssignedToSameRider = Boolean(effectivePin && existingPin === effectivePin);
@@ -2733,17 +3099,28 @@ export async function onRequest(context) {
           const existingPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
           const isAlreadyPickedUpBySameRider = Boolean(effectivePin && existingPin === effectivePin && existing.status === 'on_the_way');
 
+          if (existingPin && existingPin !== (effectivePin || '')) {
+            return jsonResponse({
+              error: 'Order is already claimed by another rider',
+              claimedBy: existing.assigned_rider_name || existing.assignedRiderName || null
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup') {
+            return jsonResponse({
+              error: `Order is not ready for pickup (current status: ${existing.status}). Food must be ready on counter before claim.`
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
           if (isRider) {
-            if (existingPin && existingPin !== effectivePin) {
-              return jsonResponse({
-                error: 'Order is already claimed by another rider',
-                claimedBy: existing.assigned_rider_name || existing.assignedRiderName || null
-              }, 409, Object.fromEntries(corsHeaders.entries()));
-            }
-            if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup') {
-              return jsonResponse({
-                error: `Order is not ready for pickup (current status: ${existing.status}). Food must be ready on counter before claim.`
-              }, 400, Object.fromEntries(corsHeaders.entries()));
+            if (!isAlreadyPickedUpBySameRider && effectivePin && Array.isArray(existing.dropped_rider_pins)) {
+              const hasRecentDrop = existing.dropped_rider_pins.some(d =>
+                String(d.pin).trim() === effectivePin && (Date.now() - Number(d.droppedAt || 0)) < 180000
+              );
+              if (hasRecentDrop) {
+                return jsonResponse({
+                  error: 'Rider recently released this order. Please wait 3 minutes before re-claiming.'
+                }, 409, Object.fromEntries(corsHeaders.entries()));
+              }
             }
             if (!isAlreadyPickedUpBySameRider) {
               if (body.riderLat === undefined || body.riderLat === null || body.riderLng === undefined || body.riderLng === null) {
@@ -2806,6 +3183,8 @@ export async function onRequest(context) {
             pickedUpAt: Date.now(),
             ...(hasValidRiderCoords ? { riderLat: Number(body.riderLat), riderLng: Number(body.riderLng) } : {})
           };
+          delete mergedDetails.bagReturnRequired;
+          delete mergedDetails.releasedAfterPickupBy;
           const updated = {
             ...existing,
             status: 'on_the_way',
@@ -2823,15 +3202,22 @@ export async function onRequest(context) {
       }
 
       if (action === 'request_cash_handover') {
-        const pin = String(body.riderPin || body.pin || '').trim();
+        if (!['owner', 'rider'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: 'Forbidden: Only Owner or Rider can request cash handover' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
+        const tokenPin = String(auth.payload?.riderPin || '').trim();
+        const pin = String(body.riderPin || body.pin || (auth.payload?.role === 'rider' ? tokenPin : '')).trim();
         const amount = Number(body.amount) || 0;
         const requestedAt = Number(body.requestedAt) || Date.now();
         if (!pin) {
           return jsonResponse({ error: 'riderPin is required' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
+        if (auth.payload?.role === 'rider' && (!tokenPin || tokenPin !== pin)) {
+          return jsonResponse({ error: 'Forbidden: Riders can only request cash handover for themselves' }, 403, Object.fromEntries(corsHeaders.entries()));
+        }
         return jsonResponse({
           success: true,
-          rider: { pin, cash_handover_status: 'pending_owner_approval', cash_handover_amount: amount, cash_handover_requested_at: requestedAt }
+          rider: { cash_handover_status: 'pending_owner_approval', cash_handover_amount: amount, cash_handover_requested_at: requestedAt }
         }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -2937,21 +3323,39 @@ export async function onRequest(context) {
         if (String(existing.assigned_rider_pin || '').trim() !== riderPin) {
           return jsonResponse({ error: 'Forbidden: You are not assigned to this order.' }, 403, Object.fromEntries(corsHeaders.entries()));
         }
-        if (existing.status !== 'ready_for_pickup') {
-          return jsonResponse({ error: 'Cannot drop order once picked up. Use Customer Unreachable if at doorstep.' }, 400, Object.fromEntries(corsHeaders.entries()));
+        if (!['ready_for_pickup', 'on_the_way'].includes(existing.status)) {
+          return jsonResponse({ error: `Cannot release order in current status (${existing.status}).` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
+        const prevStatus = existing.status;
+        const releaseTs = Date.now();
+        existing.status = 'ready_for_pickup';
+        existing.step_index = 2;
+        existing.status_label = 'Ready to Dispatch';
+        existing.eta = '10 - 15 Minutes';
         existing.assigned_rider_pin = null;
         existing.assigned_rider_name = null;
         existing.assigned_rider_phone = null;
         existing.assigned_rider_vehicle = null;
         existing.rider_assigned_at = null;
+        if (String(existing.cancellation_reason || '').includes('[DOORSTEP_WAIT]')) {
+          existing.cancellation_reason = null;
+        }
         existing.dropped_rider_pins = [
           ...(Array.isArray(existing.dropped_rider_pins) ? existing.dropped_rider_pins : []),
-          { pin: riderPin, droppedAt: Date.now(), reason: String(reason || 'Unable to pick up').slice(0, 120) }
+          { pin: riderPin, droppedAt: releaseTs, reason: String(reason || 'Unable to complete delivery').slice(0, 120) }
         ].slice(-10);
         if (existing.address_details) {
           delete existing.address_details.riderPickupStage;
           delete existing.address_details.riderAssignedAt;
+          delete existing.address_details.pickedUpAt;
+          delete existing.address_details.waitingStartedAt;
+          existing.address_details.riderWaitingAtDoorstep = false;
+          existing.address_details.lastReleasedAt = releaseTs;
+          existing.address_details.lastReleasedFromStatus = prevStatus;
+          if (prevStatus === 'on_the_way') {
+            existing.address_details.bagReturnRequired = true;
+            existing.address_details.releasedAfterPickupBy = riderPin;
+          }
         }
         return jsonResponse({ success: true, order: existing }, 200, Object.fromEntries(corsHeaders.entries()));
       }
@@ -3038,7 +3442,7 @@ export async function onRequest(context) {
         const isStaff = auth && auth.valid;
         const isRiderCaller = Boolean(isStaff && auth.payload?.role === 'rider');
         const kitchenSecret = env?.KITCHEN_POLL_SECRET || (typeof process !== 'undefined' ? process.env?.KITCHEN_POLL_SECRET : null);
-        const providedKey = request.headers.get('x-kitchen-poll-key') || parsedUrl.searchParams.get('key');
+        const providedKey = request.headers.get('x-kitchen-poll-key');
         const isKeyValid = Boolean(kitchenSecret && providedKey && safeEqual(String(providedKey).trim(), String(kitchenSecret).trim()));
         const hasAuth = isStaff || isKeyValid || isTestEnv;
 
@@ -3860,6 +4264,12 @@ export async function onRequest(context) {
         if (!auth || !auth.valid) {
           return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
         }
+        if (auth.payload?.role === 'rider') {
+          const riderCheck = await verifyRiderActive(sb, auth.payload?.riderPin, { isTestMode: isTestEnv });
+          if (!riderCheck.active) {
+            return jsonResponse({ error: riderCheck.error }, riderCheck.status, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
 
         const { orderId, status } = body;
         if (!orderId || !status) {
@@ -3922,6 +4332,7 @@ export async function onRequest(context) {
           return jsonResponse({ error: `Invalid status transition: Cannot reverse order status from "${existing.status}" to "${status}"` }, 400, Object.fromEntries(corsHeaders.entries()));
         }
 
+        let riderDoorstepCheck = null;
         if (auth.payload?.role === 'rider') {
           const riderPin = String(auth.payload.riderPin || '').trim();
           const existingRiderPin = String(existing.assigned_rider_pin || existing.assignedRiderPin || '').trim();
@@ -3939,6 +4350,15 @@ export async function onRequest(context) {
           }
           if (existing.status !== 'on_the_way' || !['on_the_way', 'delivered', 'undelivered'].includes(status)) {
             return jsonResponse({ error: `Invalid status transition from "${existing.status}" to "${status}" for rider` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+          riderDoorstepCheck = validateRiderDoorstepAction(existing, status, body);
+          if (!riderDoorstepCheck.ok) {
+            return jsonResponse({
+              error: riderDoorstepCheck.error,
+              code: riderDoorstepCheck.code,
+              ...(riderDoorstepCheck.distanceMeters !== undefined ? { distanceMeters: riderDoorstepCheck.distanceMeters, maxMeters: riderDoorstepCheck.maxMeters } : {}),
+              ...(riderDoorstepCheck.remainingSeconds !== undefined ? { remainingSeconds: riderDoorstepCheck.remainingSeconds } : {})
+            }, riderDoorstepCheck.statusCode, Object.fromEntries(corsHeaders.entries()));
           }
         }
         if (auth.payload?.role === 'admin') {
@@ -3991,7 +4411,7 @@ export async function onRequest(context) {
           }
         }
 
-        if (deliveredAt || status === 'delivered') updatePayload.delivered_at = Number(deliveredAt) || Date.now();
+        if (status === 'delivered' || status === 'undelivered') updatePayload.delivered_at = Date.now();
         if (status === 'delivered') {
           if (hasCancellationReason && cancellationReason && !String(cancellationReason).includes('[DOORSTEP_WAIT]')) {
             updatePayload.cancellation_reason = cancellationReason;
@@ -4004,11 +4424,14 @@ export async function onRequest(context) {
         } else if (hasCancellationReason || status === 'undelivered') {
           updatePayload.cancellation_reason = hasCancellationReason
             ? cancellationReason
-            : (status === 'undelivered' ? 'Marked undelivered by rider' : existing.cancellation_reason);
+            : (status === 'undelivered' ? 'No customer response after 7 mins doorstep wait' : existing.cancellation_reason);
         }
         if (status !== 'delivered' && typeof doorstepUpi === 'boolean' && auth.payload?.role === 'owner') updatePayload.doorstep_upi = doorstepUpi;
         if (typeof isPaidOnline === 'boolean' && auth.payload?.role === 'owner') updatePayload.is_paid_online = isPaidOnline;
 
+        const authoritativeWaitTs = auth.payload?.role === 'rider'
+          ? riderDoorstepCheck?.resolvedWaitingStartedAt
+          : (waitingStartedAt || (Number(existing.address_details?.waitingStartedAt || 0) > 0 ? Number(existing.address_details.waitingStartedAt) : undefined));
         if (status === 'delivered' || status === 'undelivered' || status === 'cancelled') {
           if (existing.address_details?.waitingStartedAt || existing.address_details?.riderWaitingAtDoorstep) {
             const cleanedAddr = { ...(updatePayload.address_details || existing.address_details || {}) };
@@ -4016,8 +4439,9 @@ export async function onRequest(context) {
             cleanedAddr.riderWaitingAtDoorstep = false;
             updatePayload.address_details = cleanedAddr;
           }
-        } else if (waitingStartedAt || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))) {
-          const waitTs = waitingStartedAt || Date.now();
+        } else if (authoritativeWaitTs || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]'))) {
+          const prevWaitTs = Number(existing.address_details?.waitingStartedAt || 0);
+          const waitTs = authoritativeWaitTs || (prevWaitTs > 0 ? prevWaitTs : Date.now());
           updatePayload.address_details = {
             ...(updatePayload.address_details || existing.address_details || {}),
             waitingStartedAt: waitTs,
@@ -4243,15 +4667,21 @@ export async function onRequest(context) {
             (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]')) ||
             (hasCancellationReason && cancellationReason === null)
           );
+          const isDoorstepWaitStartedNow = Boolean(
+            nextStatus === 'on_the_way' &&
+            !existing.address_details?.riderWaitingAtDoorstep &&
+            (waitingStartedAt || (hasCancellationReason && cancellationReason && String(cancellationReason).includes('[DOORSTEP_WAIT]')))
+          );
           const etaChanged = eta !== undefined && String(eta) !== String(existing.eta ?? '');
           const isStatusChanged = Boolean(nextStatus && nextStatus !== prevStatus);
           const isEtaRefreshOnly = Boolean(!isStatusChanged && !isWaitingPing && etaChanged);
-          if (isStatusChanged || isEtaRefreshOnly) {
+          if (isStatusChanged || isEtaRefreshOnly || isDoorstepWaitStartedNow) {
             dispatchWebPushTask(pushContext, notifyOrderStatusPush({
               order: updated,
               status: updated.status,
               prevStatus: existing.status,
               isEtaRefresh: isEtaRefreshOnly,
+              isDoorstepWait: isDoorstepWaitStartedNow,
               riderName: updated.assigned_rider_name,
               etaMins: updated.eta,
               env: pushEnv,
@@ -4399,6 +4829,15 @@ export async function onRequest(context) {
         }
 
         await purgeKitchenPollEdgeCache(request, context);
+        dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+          order: updatedList[0],
+          status: 'undelivered',
+          prevStatus: existing.status,
+          riderName: updatedList[0].assigned_rider_name,
+          env: pushEnv,
+          sb,
+          fetchFn: pushFetchFn
+        }));
         return jsonResponse({
           success: true,
           order: updatedList[0],
@@ -4420,6 +4859,12 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Forbidden: Corner scope mismatch' }, 403, Object.fromEntries(corsHeaders.entries()));
         }
         const actorCornerId = userRole === 'corner' ? tokenCid : requestedCid;
+        if (userRole === 'corner') {
+          const cornerCheck = await verifyCornerActiveInDb(sb, actorCornerId, { isTestMode: isTestEnv });
+          if (!cornerCheck.active) {
+            return jsonResponse({ error: cornerCheck.error }, cornerCheck.status, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
         const { orderId } = body;
         const targetCornerStatus = String(body.cornerStatus || body.status || '').trim().toLowerCase();
         if (!actorCornerId || !orderId || !['accepted', 'cooking', 'handed_over', 'ready', 'rejected'].includes(targetCornerStatus)) {
@@ -4589,6 +5034,12 @@ export async function onRequest(context) {
 
         if (isRider && !effectivePin) {
           return jsonResponse({ error: 'Unauthorized: Rider session missing authenticated identity' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (isRider) {
+          const riderCheck = await verifyRiderActive(sb, effectivePin, { isTestMode: isTestEnv });
+          if (!riderCheck.active) {
+            return jsonResponse({ error: riderCheck.error }, riderCheck.status, Object.fromEntries(corsHeaders.entries()));
+          }
         }
 
         const { orderId, riderName, riderPhone, riderVehicle } = body;
@@ -4801,6 +5252,12 @@ export async function onRequest(context) {
         if (isRider && !effectivePin) {
           return jsonResponse({ error: 'Unauthorized: Rider session missing authenticated identity' }, 401, Object.fromEntries(corsHeaders.entries()));
         }
+        if (isRider) {
+          const riderCheck = await verifyRiderActive(sb, effectivePin, { isTestMode: isTestEnv });
+          if (!riderCheck.active) {
+            return jsonResponse({ error: riderCheck.error }, riderCheck.status, Object.fromEntries(corsHeaders.entries()));
+          }
+        }
 
         const { orderId, riderName, riderPhone, riderVehicle } = body;
         if (!orderId) {
@@ -4816,7 +5273,7 @@ export async function onRequest(context) {
           // 1. Fetch current order state to verify readiness
           const { data: existing, error: fetchErr } = await sb
             .from('orders')
-            .select('id, status, assigned_rider_pin, assigned_rider_name, address_details, pickup_location_type, pickup_corner_id, order_scope')
+            .select('id, status, assigned_rider_pin, assigned_rider_name, dropped_rider_pins, address_details, pickup_location_type, pickup_corner_id, order_scope')
             .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
             .maybeSingle();
 
@@ -4829,19 +5286,30 @@ export async function onRequest(context) {
           const isAlreadyPickedUpBySameRider = Boolean(effectivePin && existingPin === effectivePin && existing.status === 'on_the_way');
           const isUnassignedOnTheWay = existing.status === 'on_the_way' && !existingPin;
 
-          if (isRider) {
-            if (existingPin && existingPin !== effectivePin) {
-              return jsonResponse({
-                error: 'Order is already claimed by another rider',
-                claimedBy: existing.assigned_rider_name || null
-              }, 409, Object.fromEntries(corsHeaders.entries()));
-            }
+          if (existingPin && existingPin !== (effectivePin || '')) {
+            return jsonResponse({
+              error: 'Order is already claimed by another rider',
+              claimedBy: existing.assigned_rider_name || null
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
 
-            // Strictly require ready_for_pickup or unassigned on_the_way for pickup transition
-            if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup' && !isUnassignedOnTheWay) {
-              return jsonResponse({
-                error: `Order is not ready for pickup (current status: ${existing.status}). Food must be ready on counter before claim.`
-              }, 400, Object.fromEntries(corsHeaders.entries()));
+          // Strictly require ready_for_pickup or unassigned on_the_way for pickup transition regardless of role
+          if (!isAlreadyPickedUpBySameRider && existing.status !== 'ready_for_pickup' && !isUnassignedOnTheWay) {
+            return jsonResponse({
+              error: `Order is not ready for pickup (current status: ${existing.status}). Food must be ready on counter before claim.`
+            }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          if (isRider) {
+            if (!isAlreadyPickedUpBySameRider && effectivePin && Array.isArray(existing.dropped_rider_pins)) {
+              const hasRecentDrop = existing.dropped_rider_pins.some(d =>
+                String(d.pin).trim() === effectivePin && (Date.now() - Number(d.droppedAt || 0)) < 180000
+              );
+              if (hasRecentDrop) {
+                return jsonResponse({
+                  error: 'Rider recently released this order. Please wait 3 minutes before re-claiming.'
+                }, 409, Object.fromEntries(corsHeaders.entries()));
+              }
             }
 
             // Unconditionally enforce 3 km pickup radius for rider Stage 2 pickup
@@ -4963,6 +5431,8 @@ export async function onRequest(context) {
             pickedUpAt: Date.now(),
             ...(hasValidRiderCoords ? { riderLat: Number(body.riderLat), riderLng: Number(body.riderLng) } : {})
           };
+          delete mergedDetails.bagReturnRequired;
+          delete mergedDetails.releasedAfterPickupBy;
           const updatePayload = {
             status: 'on_the_way',
             step_index: 3,
@@ -5085,6 +5555,10 @@ export async function onRequest(context) {
         if (!riderPin) {
           return jsonResponse({ error: 'Unauthorized: Rider PIN missing from token' }, 401, Object.fromEntries(corsHeaders.entries()));
         }
+        const riderCheck = await verifyRiderActive(sb, riderPin, { isTestMode: isTestEnv });
+        if (!riderCheck.active) {
+          return jsonResponse({ error: riderCheck.error }, riderCheck.status, Object.fromEntries(corsHeaders.entries()));
+        }
 
         const { orderId, reason } = body;
         if (!orderId) {
@@ -5095,58 +5569,87 @@ export async function onRequest(context) {
           return jsonResponse({ error: 'Invalid orderId format' }, 400, Object.fromEntries(corsHeaders.entries()));
         }
 
-        const { data: existing, error: fetchErr } = await sb
-          .from('orders')
-          .select('id, status, assigned_rider_pin, dropped_rider_pins, address_details')
-          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
-          .maybeSingle();
+        return await withOrderLock(cleanId, async () => {
+          const { data: existing, error: fetchErr } = await sb
+            .from('orders')
+            .select('id, status, assigned_rider_pin, dropped_rider_pins, address_details, cancellation_reason')
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .maybeSingle();
 
-        if (fetchErr) throw fetchErr;
-        if (!existing) {
-          return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
-        }
-        if (String(existing.assigned_rider_pin || '').trim() !== riderPin) {
-          return jsonResponse({ error: 'Forbidden: You are not assigned to this order.' }, 403, Object.fromEntries(corsHeaders.entries()));
-        }
-        if (existing.status !== 'ready_for_pickup') {
-          return jsonResponse({ error: 'Cannot drop order once picked up. Use Customer Unreachable if at doorstep.' }, 400, Object.fromEntries(corsHeaders.entries()));
-        }
+          if (fetchErr) throw fetchErr;
+          if (!existing) {
+            return jsonResponse({ error: 'Order not found' }, 404, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (String(existing.assigned_rider_pin || '').trim() !== riderPin) {
+            return jsonResponse({ error: 'Forbidden: You are not assigned to this order.' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          if (!['ready_for_pickup', 'on_the_way'].includes(existing.status)) {
+            return jsonResponse({ error: `Cannot release order in current status (${existing.status}).` }, 400, Object.fromEntries(corsHeaders.entries()));
+          }
 
-        const priorDrops = Array.isArray(existing.dropped_rider_pins) ? existing.dropped_rider_pins : [];
-        const newDrops = [
-          ...priorDrops,
-          { pin: riderPin, droppedAt: Date.now(), reason: String(reason || 'Unable to pick up').slice(0, 120) }
-        ].slice(-10);
+          const releaseTs = Date.now();
+          const priorDrops = Array.isArray(existing.dropped_rider_pins) ? existing.dropped_rider_pins : [];
+          const newDrops = [
+            ...priorDrops,
+            { pin: riderPin, droppedAt: releaseTs, reason: String(reason || 'Unable to complete delivery').slice(0, 120) }
+          ].slice(-10);
 
-        const cleanedAddr = { ...(existing.address_details || {}) };
-        delete cleanedAddr.riderPickupStage;
-        delete cleanedAddr.riderAssignedAt;
+          const cleanedAddr = { ...(existing.address_details || {}) };
+          delete cleanedAddr.riderPickupStage;
+          delete cleanedAddr.riderAssignedAt;
+          delete cleanedAddr.pickedUpAt;
+          delete cleanedAddr.waitingStartedAt;
+          cleanedAddr.riderWaitingAtDoorstep = false;
+          cleanedAddr.lastReleasedAt = releaseTs;
+          cleanedAddr.lastReleasedFromStatus = existing.status;
+          if (existing.status === 'on_the_way') {
+            cleanedAddr.bagReturnRequired = true;
+            cleanedAddr.releasedAfterPickupBy = riderPin;
+          }
 
-        const { data: updatedList, error: updateErr } = await sb
-          .from('orders')
-          .update({
+          const updatePayload = {
+            status: 'ready_for_pickup',
+            step_index: 2,
+            status_label: 'Ready to Dispatch',
+            eta: '10 - 15 Minutes',
             assigned_rider_pin: null,
             assigned_rider_name: null,
             assigned_rider_phone: null,
             assigned_rider_vehicle: null,
             rider_assigned_at: null,
             dropped_rider_pins: newDrops,
-            address_details: cleanedAddr
-          })
-          .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
-          .eq('status', 'ready_for_pickup')
-          .eq('assigned_rider_pin', riderPin)
-          .select();
+            address_details: cleanedAddr,
+            ...(String(existing.cancellation_reason || '').includes('[DOORSTEP_WAIT]') ? { cancellation_reason: null } : {})
+          };
 
-        if (updateErr) throw updateErr;
-        if (!updatedList || updatedList.length === 0) {
-          return jsonResponse({
-            error: 'Order status changed concurrently (order may have already progressed or been reassigned).'
-          }, 409, Object.fromEntries(corsHeaders.entries()));
-        }
+          const { data: updatedList, error: updateErr } = await sb
+            .from('orders')
+            .update(updatePayload)
+            .or(`id.eq.${cleanId},id.eq.#${cleanId}`)
+            .eq('status', existing.status)
+            .eq('assigned_rider_pin', riderPin)
+            .select();
 
-        await purgeKitchenPollEdgeCache(request, context);
-        return jsonResponse({ success: true, order: updatedList[0] }, 200, Object.fromEntries(corsHeaders.entries()));
+          if (updateErr) throw updateErr;
+          if (!updatedList || updatedList.length === 0) {
+            return jsonResponse({
+              error: 'Order status changed concurrently (order may have already progressed or been reassigned).'
+            }, 409, Object.fromEntries(corsHeaders.entries()));
+          }
+
+          await purgeKitchenPollEdgeCache(request, context);
+          if (existing.status === 'on_the_way' && updatedList[0]) {
+            dispatchWebPushTask(pushContext, notifyOrderStatusPush({
+              order: updatedList[0],
+              status: 'ready_for_pickup',
+              prevStatus: existing.status,
+              env: pushEnv,
+              sb,
+              fetchFn: pushFetchFn
+            }));
+          }
+          return jsonResponse({ success: true, order: updatedList[0] }, 200, Object.fromEntries(corsHeaders.entries()));
+        });
       }
 
       // 5. Order Cancellation (Customer or Staff)
@@ -5174,7 +5677,7 @@ export async function onRequest(context) {
         // Authorization check: either verified staff session OR verified tracking token
         const auth = verifyAdminToken(request, env, ['admin', 'owner']);
         const isStaff = auth && auth.valid;
-        const isCustomerWithToken = Boolean(trackingToken && order.tracking_token && trackingToken === order.tracking_token);
+        const isCustomerWithToken = Boolean(trackingToken && order.tracking_token && safeEqual(String(trackingToken), String(order.tracking_token)));
 
         if (!isStaff && !isCustomerWithToken) {
           return jsonResponse({ error: 'Forbidden: Valid cancellation token or staff session required' }, 403, Object.fromEntries(corsHeaders.entries()));
@@ -5305,10 +5808,14 @@ export async function onRequest(context) {
       case 'request_cash_handover': {
         const auth = verifyAdminToken(request, env, ['admin', 'owner', 'rider']);
         if (!auth || !auth.valid) {
-          return jsonResponse({ error: auth?.error || 'Unauthorized: Staff or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+          return jsonResponse({ error: auth?.error || 'Unauthorized: Owner or Rider session required' }, 401, Object.fromEntries(corsHeaders.entries()));
+        }
+        if (!['owner', 'rider'].includes(auth.payload?.role)) {
+          return jsonResponse({ error: 'Forbidden: Only Owner or Rider can request cash handover' }, 403, Object.fromEntries(corsHeaders.entries()));
         }
 
-        const pin = String(body.riderPin || body.pin || '').trim();
+        const tokenPin = String(auth.payload?.riderPin || '').trim();
+        const pin = String(body.riderPin || body.pin || (auth.payload?.role === 'rider' ? tokenPin : '')).trim();
         const amount = Number(body.amount) || 0;
         const requestedAt = Number(body.requestedAt) || Date.now();
 
@@ -5317,9 +5824,12 @@ export async function onRequest(context) {
         }
 
         if (auth.payload?.role === 'rider') {
-          const riderPin = String(auth.payload?.riderPin || '').trim();
-          if (riderPin && riderPin !== pin) {
+          if (!tokenPin || tokenPin !== pin) {
             return jsonResponse({ error: 'Forbidden: Riders can only request cash handover for themselves' }, 403, Object.fromEntries(corsHeaders.entries()));
+          }
+          const riderCheck = await verifyRiderActive(sb, pin, { isTestMode: isTestEnv });
+          if (!riderCheck.active) {
+            return jsonResponse({ error: riderCheck.error }, riderCheck.status, Object.fromEntries(corsHeaders.entries()));
           }
         }
 
@@ -5331,7 +5841,7 @@ export async function onRequest(context) {
             cash_handover_requested_at: requestedAt
           })
           .eq('pin', pin)
-          .select();
+          .select('id, name, phone, vehicle, status, avatar, avatar_img, cash_handover_status, cash_handover_amount, cash_handover_requested_at');
 
         if (error) throw error;
         invalidateOrderActionMemoryCache();
@@ -5447,6 +5957,9 @@ export async function onRequest(context) {
 
         const auth = verifyAdminToken(request, env, ['admin', 'owner']);
         const isStaff = auth && auth.valid;
+        const verifiedCustomerUserId = isStaff
+          ? (orderData.user_id || orderData.userId || null)
+          : await resolveVerifiedCustomerUserId(request.headers, env, pushFetchFn);
 
         let enforcedTotal = orderData.total;
         let enforcedDiscount = orderData.discount || 0;
@@ -5474,11 +5987,11 @@ export async function onRequest(context) {
             }, 400, Object.fromEntries(corsHeaders.entries()));
           }
 
-          const tokenTime = decoded.verifiedAt || decoded.timestamp || 0;
-          if (tokenTime && Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
+          const tokenTime = Number(decoded.verifiedAt || decoded.timestamp || 0);
+          if (!Number.isFinite(tokenTime) || tokenTime <= 0 || Math.abs(Date.now() - tokenTime) > 15 * 60 * 1000) {
             return jsonResponse({
               error: 'Expired Token',
-              message: 'Checkout token has expired (15m limit). Please review your cart.'
+              message: 'Checkout token has expired (15m limit) or is missing timestamp. Please review your cart.'
             }, 400, Object.fromEntries(corsHeaders.entries()));
           }
 
@@ -5510,9 +6023,8 @@ export async function onRequest(context) {
           enforcedItems = decoded.items;
 
           const orderPhone = orderData.customer_phone || orderData.customerPhone || orderData.phone || decoded?.userPhone || '';
-          const orderUserId = orderData.user_id || orderData.userId || '';
           const [codCheck, storeSettings] = await Promise.all([
-            checkCustomerCodBlocked(sb, { phone: orderPhone, userId: orderUserId, isTestEnv }),
+            checkCustomerCodBlocked(sb, { phone: orderPhone, userId: verifiedCustomerUserId || '', isTestEnv }),
             getCodStoreSettings(sb, Date.now(), isTestEnv)
           ]);
           const codDisabledGlobal = Boolean(
@@ -5574,7 +6086,7 @@ export async function onRequest(context) {
 
         const allowedStatuses = ['accepted', 'pending'];
         const defaultInitialStatus = enforcedRouting.orderScope === 'outside_only' ? 'pending' : 'accepted';
-        const targetStatus = (orderData.status && allowedStatuses.includes(orderData.status))
+        const targetStatus = (isStaff && orderData.status && allowedStatuses.includes(orderData.status))
           ? orderData.status
           : defaultInitialStatus;
         const targetStatusLabel = targetStatus === 'pending'
@@ -5604,13 +6116,18 @@ export async function onRequest(context) {
         const rawClean = rawId ? rawId.replace(/^#/, '').replace(/[^a-zA-Z0-9_-]/g, '') : '';
         const cleanId = rawClean ? `#${rawClean}` : `#TAJ-${Math.floor(1000 + Math.random() * 9000)}`;
         const digits = cleanId.replace(/\D/g, '');
-        const pickupCode = orderData.pickup_code || orderData.pickupCode || (digits.length >= 4 ? digits.slice(-4) : '1001');
-        const trackingToken = orderData.tracking_token || orderData.trackingToken || crypto.randomUUID();
+        const pickupCode = (isStaff ? (orderData.pickup_code || orderData.pickupCode) : null) || (digits.length >= 4 ? digits.slice(-4) : '1001');
+        const trackingToken = isStaff
+          ? (orderData.tracking_token || orderData.trackingToken || crypto.randomUUID())
+          : crypto.randomUUID();
 
         // Authoritative items summary computed from verified items
         const itemsSummary = formatOrderItemsSummary(enforcedItems, orderData.items_summary || orderData.itemsSummary || '');
 
-        const addressDetails = (orderData.address_details || orderData.addressDetails) ? { ...(orderData.address_details || orderData.addressDetails) } : {};
+        const rawAddressDetails = orderData.address_details || orderData.addressDetails;
+        const addressDetails = rawAddressDetails
+          ? (isStaff ? { ...rawAddressDetails } : sanitizeCustomerAddressDetails(rawAddressDetails))
+          : {};
         if (enforcedDiscount) addressDetails.discount = enforcedDiscount;
         if (enforcedDeliveryFee) addressDetails.deliveryFee = enforcedDeliveryFee;
         if (typeof decoded?.baseDeliveryFee === 'number') addressDetails.baseDeliveryFee = decoded.baseDeliveryFee;
@@ -5639,7 +6156,7 @@ export async function onRequest(context) {
           customer_name: orderData.customer_name || orderData.customerName || 'Online Guest',
           customer_phone: orderData.customer_phone || orderData.customerPhone || orderData.phone || null,
           customer_email: orderData.customer_email || orderData.customerEmail || null,
-          user_id: orderData.user_id || orderData.userId || null,
+          user_id: verifiedCustomerUserId,
           delivery_address: orderData.delivery_address || orderData.deliveryAddress || 'Express Delivery',
           pickup_code: pickupCode,
           payment_method: paymentMethod,
@@ -5700,7 +6217,7 @@ export async function onRequest(context) {
             const callerProvidedToken = body.trackingToken || orderData.trackingToken || orderData.tracking_token;
             const isAuthorizedRetry = Boolean(
               isStaff ||
-              (callerProvidedToken && existingOrder?.tracking_token && callerProvidedToken === existingOrder.tracking_token)
+              (callerProvidedToken && existingOrder?.tracking_token && safeEqual(String(callerProvidedToken), String(existingOrder.tracking_token)))
             );
 
             if (existingOrder && isAuthorizedRetry) {

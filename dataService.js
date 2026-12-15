@@ -51,8 +51,17 @@ import {
   normalizeDetailOptions,
   resolveDishDetailPresentation
 } from './api/_dishDetails.js';
+import {
+  MAINTENANCE_WINDOW,
+  getMaintenanceState
+} from './api/_maintenance.js';
+
+export const DOORSTEP_WAIT_SECONDS = 420;
+export const DOORSTEP_WAIT_MS = DOORSTEP_WAIT_SECONDS * 1000;
 
 export {
+  MAINTENANCE_WINDOW,
+  getMaintenanceState,
   getOperationalDayKey,
   normalizeOperationalDayKey,
   resolveEffectiveDishInStock,
@@ -2071,7 +2080,12 @@ class QuickBiteDataService {
               remote.status === 'pending' ||
               (isStaffLocalCancel && (remote.status === 'cooking' || remote.status === 'ready_for_pickup' || remote.status === 'on_the_way'))
             );
-            const canOverride = (localRank > remoteRank || isStaleAcceptedRemote);
+            const remoteWasReleased = Boolean(
+              remote.status === 'ready_for_pickup' &&
+              !remote.assigned_rider_pin &&
+              Number(remote.address_details?.lastReleasedAt || 0) > Number(local?._optimisticTimestamp || 0)
+            );
+            const canOverride = (localRank > remoteRank || isStaleAcceptedRemote) && !remoteWasReleased;
             const preserveLocalStatus = ((hasPendingStatus || isOptimistic) && canOverride) && remote.status !== 'cancelled';
             let effectiveStatus = preserveLocalStatus
               ? local.status
@@ -2082,6 +2096,7 @@ class QuickBiteDataService {
             const isLocalCancelOverride = Boolean(preserveLocalStatus && effectiveStatus === 'cancelled');
             const isOptimisticStage1 = Boolean(
               isOptimistic &&
+              !remoteWasReleased &&
               local?.riderPickupStage === 'going_to_restaurant' &&
               local?.assignedRiderPin &&
               !remote.assigned_rider_pin &&
@@ -2105,11 +2120,11 @@ class QuickBiteDataService {
                 ? (remote.status_label || local?.statusLabel || 'Rider Going to Restaurant')
                 : (STATUS_TO_LABEL_MAP[effectiveStatus] || remote.status_label || local?.statusLabel || 'Accepted'));
             const effectiveEta = ((preserveLocalStatus || isOptimisticStage1) && local?.eta) ? local.eta : (remote.eta || local?.eta || '20 - 30 Minutes');
-            const isWaitingAtDoorstep = effectiveStatus !== 'cancelled' && (
-              (Boolean(remote.cancellation_reason && remote.cancellation_reason.includes('[DOORSTEP_WAIT]') && effectiveStatus === 'on_the_way')) ||
+            const isWaitingAtDoorstep = effectiveStatus === 'on_the_way' && (
+              Boolean(remote.cancellation_reason && remote.cancellation_reason.includes('[DOORSTEP_WAIT]')) ||
               Boolean(isOptimistic && local?.riderWaitingAtDoorstep)
             );
-            const waitingStartedAt = effectiveStatus === 'cancelled'
+            const waitingStartedAt = effectiveStatus !== 'on_the_way'
               ? null
               : (remote.address_details?.waitingStartedAt || local?.waitingStartedAt || (isWaitingAtDoorstep ? Date.now() : null));
             const effectiveAddressDetails = isLocalCancelOverride
@@ -2137,7 +2152,7 @@ class QuickBiteDataService {
               total: remote.total || local?.total || '₹0',
               claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : (local?.claimedAt || null),
               deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : (local?.deliveredAt || null),
-              pickedUpAt: remote.address_details?.pickedUpAt || (remote.picked_up_at ? parseTimestampMs(remote.picked_up_at) : (local?.pickedUpAt || null)),
+              pickedUpAt: remote.address_details?.pickedUpAt || (remote.picked_up_at ? parseTimestampMs(remote.picked_up_at) : (['on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? (local?.pickedUpAt || null) : null)),
               cashCollected: remote.cash_collected !== undefined && remote.cash_collected !== null ? Number(remote.cash_collected) : local?.cashCollected,
               isPaidOnline: Boolean(remote.is_paid_online || local?.isPaidOnline),
               is_paid_online: Boolean(remote.is_paid_online || local?.is_paid_online || local?.isPaidOnline),
@@ -2422,6 +2437,7 @@ class QuickBiteDataService {
       this.teardownRealtime();
       return;
     }
+    if (!supabase) return;
     if (this.isSubscribingRealtime) return;
     this.isSubscribingRealtime = true;
 
@@ -2693,7 +2709,7 @@ class QuickBiteDataService {
               orders[idx].eta = payload.eta || orders[idx].eta;
               // Security Hardening: Never allow unauthenticated broadcast to mutate financial, total, or payment invariants
               if (payload.order && typeof payload.order === 'object') {
-                const safeAllowedProps = ['status', 'statusLabel', 'stepIndex', 'eta', 'cancellationReason', 'deliveredAt', 'assignedRiderPin', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderVehicle', 'riderPickupStage', 'pickedUpAt'];
+                const safeAllowedProps = ['status', 'statusLabel', 'stepIndex', 'eta', 'cancellationReason', 'deliveredAt', 'assignedRiderPin', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderVehicle', 'riderPickupStage', 'pickedUpAt', 'riderAssignedAt', 'waitingStartedAt', 'riderWaitingAtDoorstep'];
                 for (const key of safeAllowedProps) {
                   if (payload.order[key] !== undefined) orders[idx][key] = payload.order[key];
                 }
@@ -2705,6 +2721,26 @@ class QuickBiteDataService {
                     ...(incomingDetails?.riderLat !== undefined ? { riderLat: Number(incomingDetails.riderLat) } : {}),
                     ...(incomingDetails?.riderLng !== undefined ? { riderLng: Number(incomingDetails.riderLng) } : {})
                   };
+                }
+              }
+              if (payload.action === 'rider_dropped' || payload.action === 'rider_released') {
+                delete orders[idx]._optimisticTimestamp;
+                delete orders[idx].pendingStatusSync;
+                orders[idx].assignedRiderPin = null;
+                orders[idx].assignedRiderName = null;
+                orders[idx].assignedRiderPhone = null;
+                orders[idx].assignedRiderVehicle = null;
+                orders[idx].riderAssignedAt = null;
+                orders[idx].riderPickupStage = null;
+                orders[idx].pickedUpAt = null;
+                orders[idx].waitingStartedAt = null;
+                orders[idx].riderWaitingAtDoorstep = false;
+                if (orders[idx].addressDetails && typeof orders[idx].addressDetails === 'object') {
+                  delete orders[idx].addressDetails.riderPickupStage;
+                  delete orders[idx].addressDetails.riderAssignedAt;
+                  delete orders[idx].addressDetails.pickedUpAt;
+                  delete orders[idx].addressDetails.waitingStartedAt;
+                  orders[idx].addressDetails.riderWaitingAtDoorstep = false;
                 }
               }
               this.saveOrders(orders, { action: 'status_updated', orderId: payload.orderId, order: orders[idx], prevStatus, source: 'supabase_broadcast', timestamp: payload.timestamp || Date.now() });
@@ -3044,7 +3080,12 @@ class QuickBiteDataService {
         remote.status === 'pending' ||
         (isStaffLocalCancel && (remote.status === 'cooking' || remote.status === 'ready_for_pickup' || remote.status === 'on_the_way'))
       );
-      const canOverride = (localRank > remoteRank || isStaleAcceptedRemote);
+      const remoteWasReleased = Boolean(
+        remote.status === 'ready_for_pickup' &&
+        !remote.assigned_rider_pin &&
+        Number(remote.address_details?.lastReleasedAt || 0) > Number(local?._optimisticTimestamp || 0)
+      );
+      const canOverride = (localRank > remoteRank || isStaleAcceptedRemote) && !remoteWasReleased;
       const preserveLocalStatus = ((hasPendingStatus || isOptimistic) && canOverride) && remote.status !== 'cancelled';
 
       const effectiveStatus = preserveLocalStatus ? local.status : (remote.status || local?.status || 'accepted');
@@ -3111,7 +3152,7 @@ class QuickBiteDataService {
         discount: remote.discount !== undefined && remote.discount !== null ? Number(remote.discount) : (remote.address_details?.discount !== undefined ? Number(remote.address_details.discount) : (local?.discount || 0)),
         distanceKm: remote.distance_km ?? remote.address_details?.distanceKm ?? remote.address_details?.distance_km ?? local?.distanceKm ?? null,
         claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : (local?.claimedAt || null),
-        pickedUpAt: remote.address_details?.pickedUpAt ? parseTimestampMs(remote.address_details.pickedUpAt) : (local?.pickedUpAt || null),
+        pickedUpAt: remote.address_details?.pickedUpAt ? parseTimestampMs(remote.address_details.pickedUpAt) : (['on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? (local?.pickedUpAt || null) : null),
         deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : (local?.deliveredAt || null),
         waitingStartedAt: isWaitingAtDoorstep
           ? (remote.address_details?.waitingStartedAt ? parseTimestampMs(remote.address_details.waitingStartedAt) : (local?.waitingStartedAt || Date.now()))
@@ -3240,8 +3281,8 @@ class QuickBiteDataService {
   async syncOfflinePendingOrders() {
     if (this._isSyncingOfflineOrders) return this._isSyncingOfflineOrders;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-    if (!supabase) return;
 
+    let shouldResyncOrdersFromServer = false;
     this._isSyncingOfflineOrders = (async () => {
       try {
         const list = this.getOrders();
@@ -3493,6 +3534,14 @@ class QuickBiteDataService {
                 let orderActionSuccess = false;
                 let authoritativeRejection = false;
                 try {
+                  const pendingCoords = orderData._pendingSyncRiderCoords;
+                  const hasPendingCoords = Boolean(
+                    pendingCoords &&
+                    Number.isFinite(Number(pendingCoords.riderLat)) &&
+                    Number(pendingCoords.riderLng) !== undefined &&
+                    Number.isFinite(Number(pendingCoords.riderLng)) &&
+                    !(Number(pendingCoords.riderLat) === 0 && Number(pendingCoords.riderLng) === 0)
+                  );
                   const res = await this._orderAction('update_status', {
                     orderId: orderData.id,
                     status: orderData.status,
@@ -3507,11 +3556,16 @@ class QuickBiteDataService {
                     assignedRiderPin: fullPayload.assigned_rider_pin,
                     pickupCode: fullPayload.pickup_code,
                     doorstepUpi: orderData.doorstepUpi,
-                    isPaidOnline: orderData.isPaidOnline
+                    isPaidOnline: orderData.isPaidOnline,
+                    ...(hasPendingCoords ? {
+                      riderLat: Number(pendingCoords.riderLat),
+                      riderLng: Number(pendingCoords.riderLng)
+                    } : {})
                   });
                   if (res && (res.success || res.order)) {
                     orderActionSuccess = true;
                     delete orderData.pendingStatusSync;
+                    delete orderData._pendingSyncRiderCoords;
                     anySynced = true;
                   }
                 } catch (actionErr) {
@@ -3528,6 +3582,8 @@ class QuickBiteDataService {
                     authoritativeRejection = true;
                     console.warn('[DataService] Authoritative rejection during pending status sync, discarding stale mutation:', actionErr?.message);
                     delete orderData.pendingStatusSync;
+                    delete orderData._pendingSyncRiderCoords;
+                    shouldResyncOrdersFromServer = true;
                     anySynced = true;
                   } else if (errMsg.includes('fetch failed') || errMsg.includes('networkerror') || errMsg.includes('network')) {
                     console.warn('[DataService] Network unavailable while retrying pending status for ' + orderData.id + '. Retaining pendingStatusSync.');
@@ -3562,6 +3618,7 @@ class QuickBiteDataService {
             }
             if (synced && !synced.pendingStatusSync && freshOrder.pendingStatusSync) {
               delete freshOrder.pendingStatusSync;
+              delete freshOrder._pendingSyncRiderCoords;
               freshOrder.status = synced.status;
               freshOrder.statusLabel = synced.statusLabel;
               freshOrder.stepIndex = synced.stepIndex;
@@ -3579,12 +3636,20 @@ class QuickBiteDataService {
         }
       } catch (e) {
         console.warn('[DataService] syncOfflinePendingOrders error:', e);
+      } finally {
+        this._isSyncingOfflineOrders = null;
       }
-    })().finally(() => {
-      this._isSyncingOfflineOrders = null;
-    });
+    })();
 
-    return this._isSyncingOfflineOrders;
+    await this._isSyncingOfflineOrders;
+    if (shouldResyncOrdersFromServer) {
+      if (!this._isSyncingOrders) {
+        await this.syncOrdersFromSupabase(true).catch(() => {});
+      } else {
+        this._lastOrdersSyncVersion = 0;
+        this._pendingOrdersResync = true;
+      }
+    }
   }
 
   async syncCustomerActiveOrders(force = false) {
@@ -4010,7 +4075,12 @@ class QuickBiteDataService {
             }
 
             const isStaleAcceptedRemoteLo = lo?.status === 'cancelled' && (remote.status === 'accepted' || remote.status === 'pending');
-            const canOverrideLo = (loLocalRank > loRemoteRank || isStaleAcceptedRemoteLo);
+            const remoteWasReleasedLo = Boolean(
+              remote.status === 'ready_for_pickup' &&
+              !remote.assigned_rider_pin &&
+              Number(remote.address_details?.lastReleasedAt || 0) > Number(lo?._optimisticTimestamp || 0)
+            );
+            const canOverrideLo = (loLocalRank > loRemoteRank || isStaleAcceptedRemoteLo) && !remoteWasReleasedLo;
             const preserveLo = ((hasPendingStatusLo || isOptimisticLo) && canOverrideLo) && remote.status !== 'cancelled';
             const effectiveStatus = preserveLo ? lo.status : (remote.status || lo.status);
             const effectiveStepIndex = (isOptimisticLo && loLocalRank > loRemoteRank && typeof lo.stepIndex === 'number')
@@ -4540,6 +4610,8 @@ class QuickBiteDataService {
       'settle_rider_cash',
       'record_rider_payout',
       'save_corner_item_cuts',
+      'save_corner',
+      'delete_corner',
       'list_corner_payouts',
       'mark_corner_paid',
       'reset_defaults',
@@ -4869,6 +4941,42 @@ class QuickBiteDataService {
         }
 
         if (raw && typeof raw === 'object' && Object.keys(raw).length > 0) {
+            if ((this.portalType === 'owner' || this.portalType === 'delivery') && typeof window !== 'undefined' && typeof fetch === 'function') {
+              const payoutRole = this.portalType === 'owner' ? 'owner' : 'rider';
+              const hasStoredToken = typeof sessionStorage !== 'undefined' && Boolean(
+                payoutRole === 'owner'
+                  ? sessionStorage.getItem('quickbite_owner_token')
+                  : (sessionStorage.getItem('quickbite_rider_token') || sessionStorage.getItem('quickbite_owner_token'))
+              );
+              if (isStaffSessionActive(payoutRole) || hasStoredToken) {
+                try {
+                  let payoutToken = typeof ensureAdminToken === 'function' ? await ensureAdminToken(payoutRole) : null;
+                  if (!payoutToken && typeof sessionStorage !== 'undefined') {
+                    payoutToken = payoutRole === 'owner'
+                      ? (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token'))
+                      : (sessionStorage.getItem('quickbite_rider_token') || sessionStorage.getItem('quickbite_owner_token'));
+                  }
+                  if (payoutToken) {
+                    const payoutRes = await fetch('/api/admin-store', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${payoutToken}`
+                      },
+                      body: JSON.stringify({ action: 'get_payout_settings' }),
+                      cache: 'no-store'
+                    });
+                    if (payoutRes.ok) {
+                      const payoutBody = await payoutRes.json();
+                      if (payoutBody?.success && payoutBody?.settings && typeof payoutBody.settings === 'object') {
+                        raw = { ...raw, ...payoutBody.settings };
+                      }
+                    }
+                  }
+                } catch {}
+              }
+            }
+
             const phone = raw.restaurantPhone || raw.helpline || DEFAULT_SETTINGS.restaurantPhone;
             const existingPayoutCfg = this._getStoredLivePayoutConfig();
             const effectivePayoutCfg = this._mergePayoutConfigLayers(existingPayoutCfg, raw.payoutConfig);
@@ -6810,16 +6918,31 @@ class QuickBiteDataService {
   }
 
   saveOrders(orders, extra = {}) {
-    this.ordersCache = Array.isArray(orders) ? orders : null;
-    localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+    if (Array.isArray(orders)) {
+      this.ordersCache = orders;
+      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+    } else {
+      this.ordersCache = null;
+      localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+    }
     this.notifyChange('orders', extra);
   }
 
   async addOrder(orderData) {
     if (!orderData) return { success: false, error: new Error('Missing order data') };
 
-    // 1. Master Store Open / Closed Check
+    // 1. Master Store Open / Closed & Maintenance Check
     const settings = this.getSettings();
+    const maintState = this.getMaintenanceStatus();
+    if (maintState.active && !orderData.bypassClosedCheck && !orderData.isDemo) {
+      return {
+        success: false,
+        reason: 'maintenance',
+        maintenanceMode: true,
+        error: new Error(maintState.message),
+        message: maintState.message
+      };
+    }
     if ((settings.storeOpen === false || !this.isStoreOpen()) && !orderData.bypassClosedCheck && !orderData.isDemo) {
       const msg = settings.storeClosedReason || 'The kitchen is currently closed for orders.';
       return {
@@ -7722,6 +7845,15 @@ class QuickBiteDataService {
     const prevStepIndex = order.stepIndex;
     const prevStatusLabel = order.statusLabel;
     const prevEta = order.eta;
+    const prevRiderWaitingAtDoorstep = order.riderWaitingAtDoorstep;
+    const prevWaitingStartedAt = order.waitingStartedAt;
+    const prevCancellationReason = order.cancellationReason;
+    const prevUndeliveredReason = order.undeliveredReason;
+    const prevUndeliveredAt = order.undeliveredAt;
+    const prevReturnToKitchen = order.returnToKitchen;
+    const prevDeliveredAt = order.deliveredAt;
+    const prevCashCollected = order.cashCollected;
+    const prevCash_collected = order.cash_collected;
     const isMixedOrder = String(order.orderScope || order.order_scope || '').toLowerCase() === 'mixed';
     const cornerMap = (order.cornerStatuses && typeof order.cornerStatuses === 'object')
       ? order.cornerStatuses
@@ -7802,7 +7934,15 @@ class QuickBiteDataService {
     }
 
     if (extraData && typeof extraData === 'object') {
-      Object.assign(order, extraData);
+      const { riderLat: _ignoredLat, riderLng: _ignoredLng, ...orderSafeExtras } = extraData;
+      Object.assign(order, orderSafeExtras);
+      const latNum = Number(_ignoredLat);
+      const lngNum = Number(_ignoredLng);
+      if (Number.isFinite(latNum) && Number.isFinite(lngNum) && !(latNum === 0 && lngNum === 0)) {
+        order._pendingSyncRiderCoords = { riderLat: latNum, riderLng: lngNum };
+      } else {
+        delete order._pendingSyncRiderCoords;
+      }
     }
 
     this.saveOrders(list, { action: deferMixedReadyLocally ? 'mixed_main_ready_pending' : 'status_updated', orderId, order, prevStatus, source, timestamp: Date.now() });
@@ -7907,7 +8047,10 @@ class QuickBiteDataService {
             isPaidOnline: order.isPaidOnline,
             doorstepUpi: order.doorstepUpi,
             safeDrop: extraData?.safeDrop ?? order.safeDrop,
-            safeDropNote: extraData?.safeDropNote ?? order.safeDropNote
+            safeDropNote: extraData?.safeDropNote ?? order.safeDropNote,
+            ...(Number.isFinite(Number(extraData?.riderLat)) && Number.isFinite(Number(extraData?.riderLng))
+              ? { riderLat: Number(extraData.riderLat), riderLng: Number(extraData.riderLng) }
+              : {})
           });
 
           const srvOrder = actionRes && actionRes.order && typeof actionRes.order === 'object' ? actionRes.order : null;
@@ -7955,6 +8098,7 @@ class QuickBiteDataService {
               order.doorstep_upi = srvOrder.doorstep_upi;
             }
             delete order.pendingStatusSync;
+            delete order._pendingSyncRiderCoords;
             this.saveOrders(list, { action: 'status_updated', orderId: order.id, order, prevStatus, source, timestamp: Date.now() });
 
             if (deferMixedReadyLocally || order.status !== prevLocalStatus || order.statusLabel !== prevLocalLabel) {
@@ -7993,11 +8137,29 @@ class QuickBiteDataService {
           const isAuthoritativeRejection = [400, 401, 403, 404, 409].includes(httpStatus);
           if (isAuthoritativeRejection) {
             delete order.pendingStatusSync;
+            delete order._pendingSyncRiderCoords;
             delete order._optimisticTimestamp;
             order.status = prevStatus;
             order.stepIndex = prevStepIndex;
             order.statusLabel = prevStatusLabel;
             order.eta = prevEta;
+            order.riderWaitingAtDoorstep = prevRiderWaitingAtDoorstep;
+            if (prevWaitingStartedAt !== undefined) order.waitingStartedAt = prevWaitingStartedAt;
+            else delete order.waitingStartedAt;
+            if (prevCancellationReason !== undefined) order.cancellationReason = prevCancellationReason;
+            else delete order.cancellationReason;
+            if (prevUndeliveredReason !== undefined) order.undeliveredReason = prevUndeliveredReason;
+            else delete order.undeliveredReason;
+            if (prevUndeliveredAt !== undefined) order.undeliveredAt = prevUndeliveredAt;
+            else delete order.undeliveredAt;
+            if (prevReturnToKitchen !== undefined) order.returnToKitchen = prevReturnToKitchen;
+            else delete order.returnToKitchen;
+            if (prevDeliveredAt !== undefined) order.deliveredAt = prevDeliveredAt;
+            else delete order.deliveredAt;
+            if (prevCashCollected !== undefined) order.cashCollected = prevCashCollected;
+            else delete order.cashCollected;
+            if (prevCash_collected !== undefined) order.cash_collected = prevCash_collected;
+            else delete order.cash_collected;
             this.saveOrders(list);
             this.syncOrdersFromSupabase(true).catch(() => {});
             throw actionErr;
@@ -8613,6 +8775,16 @@ class QuickBiteDataService {
     return this._wrapWithSettingsPromise(updated, syncPromise);
   }
 
+  getMaintenanceStatus(nowDate = null, options = {}) {
+    const s = this.getSettings();
+    const enforceInTest = Boolean(options?.enforceInTest || s?.enforceScheduleInTest);
+    return getMaintenanceState(nowDate, { enforceInTest });
+  }
+
+  isUnderMaintenance(nowDate = null, options = {}) {
+    return Boolean(this.getMaintenanceStatus(nowDate, options).active);
+  }
+
   isStoreOpen(nowDate = null) {
     const s = this.getSettings();
     if (s.storeOpen === false) return false;
@@ -8621,6 +8793,10 @@ class QuickBiteDataService {
     const isNodeTest = typeof process !== 'undefined' && process.env && (process.env.NODE_ENV === 'test' || typeof process.env.NODE_TEST_CONTEXT !== 'undefined');
     if (isNodeTest && nowDate === null && !s.enforceScheduleInTest) {
       return true;
+    }
+
+    if (this.isUnderMaintenance(nowDate)) {
+      return false;
     }
 
     const dateToUse = nowDate || new Date();
@@ -12109,18 +12285,27 @@ class QuickBiteDataService {
   // ========================================================
   // CUSTOMER UNREACHABLE AT DOORSTEP (CNR) PROTOCOL
   // ========================================================
-  riderWaitingAtDoorstep(orderId, { riderPin = '', waitingStartedAt = Date.now() } = {}) {
+  riderWaitingAtDoorstep(orderId, { riderPin = '', riderLat = undefined, riderLng = undefined, waitingStartedAt = Date.now() } = {}) {
     const list = this.getOrders();
     const norm = (id) => String(id || '').trim().replace(/^#/, '');
     const cleanTarget = norm(orderId);
     const order = list.find(o => o && norm(o.id) === cleanTarget);
     if (!order) return null;
 
+    const prevWaitingAt = order.riderWaitingAtDoorstep;
+    const prevStartedAt = order.waitingStartedAt;
+    const prevCancelReason = order.cancellationReason;
+    const prevAddrDetails = order.addressDetails ? { ...order.addressDetails } : null;
+    const prevAddr_details = order.address_details ? { ...order.address_details } : null;
+
+    const waitReason = `[DOORSTEP_WAIT] Rider waiting since ${new Date(waitingStartedAt).toLocaleTimeString()}`;
     order.riderWaitingAtDoorstep = true;
     order.waitingStartedAt = waitingStartedAt;
+    order.cancellationReason = waitReason;
     order.addressDetails = {
       ...(order.addressDetails || {}),
-      waitingStartedAt
+      waitingStartedAt,
+      riderWaitingAtDoorstep: true
     };
     if (riderPin) order.assignedRiderPin = riderPin;
 
@@ -12141,21 +12326,73 @@ class QuickBiteDataService {
     } catch {}
 
     // Resilient Server Gateway sync & Realtime Broadcast to notify kitchen tablet and customer
+    let serverPromise = Promise.resolve(order);
     try {
-      const waitReason = `[DOORSTEP_WAIT] Rider waiting since ${new Date(waitingStartedAt).toLocaleTimeString()}`;
-      this._orderAction('update_status', {
+      const hasRiderCoords = Number.isFinite(Number(riderLat)) && Number.isFinite(Number(riderLng)) && !(Number(riderLat) === 0 && Number(riderLng) === 0);
+      serverPromise = this._orderAction('update_status', {
         orderId: order.id,
         status: order.status || 'on_the_way',
         cancellationReason: waitReason,
-        waitingStartedAt
-      }).catch(() => {});
+        waitingStartedAt,
+        ...(hasRiderCoords ? { riderLat: Number(riderLat), riderLng: Number(riderLng) } : {})
+      }).then((res) => {
+        const serverOrder = res && res.order && typeof res.order === 'object' ? res.order : null;
+        if (serverOrder) {
+          const authWaitTs = Number(serverOrder.address_details?.waitingStartedAt || 0);
+          if (Number.isFinite(authWaitTs) && authWaitTs > 0) {
+            order.waitingStartedAt = authWaitTs;
+            order.riderWaitingAtDoorstep = true;
+            try {
+              localStorage.setItem(`quickbite_cnr_start_${cleanTarget}`, String(authWaitTs));
+              localStorage.setItem('quickbite_order_doorstep_wait', JSON.stringify({
+                orderId: order.id,
+                riderPin,
+                waitingStartedAt: authWaitTs,
+                timestamp: Date.now()
+              }));
+            } catch {}
+          }
+          if (serverOrder.address_details && typeof serverOrder.address_details === 'object') {
+            order.addressDetails = serverOrder.address_details;
+            order.address_details = serverOrder.address_details;
+          }
+          this.saveOrders(list, {
+            action: 'rider_waiting_doorstep_synced',
+            orderId: order.id,
+            waitingStartedAt: order.waitingStartedAt,
+            timestamp: Date.now()
+          });
+        }
+        return res;
+      }).catch((err) => {
+        const httpStatus = Number(err?.status || err?.data?.status);
+        const isAuthoritativeRejection = [400, 401, 403, 404, 409].includes(httpStatus);
+        if (isAuthoritativeRejection) {
+          order.riderWaitingAtDoorstep = Boolean(prevWaitingAt);
+          if (prevStartedAt !== undefined) order.waitingStartedAt = prevStartedAt;
+          else delete order.waitingStartedAt;
+          if (prevCancelReason !== undefined) order.cancellationReason = prevCancelReason;
+          else delete order.cancellationReason;
+          if (prevAddrDetails !== null) order.addressDetails = prevAddrDetails;
+          else delete order.addressDetails;
+          if (prevAddr_details !== null) order.address_details = prevAddr_details;
+          else delete order.address_details;
+          try {
+            localStorage.removeItem(`quickbite_cnr_start_${cleanTarget}`);
+            localStorage.removeItem('quickbite_order_doorstep_wait');
+          } catch {}
+          this.saveOrders(list, { action: 'rider_waiting_rejected', orderId: order.id, timestamp: Date.now() });
+          throw err;
+        }
+        return null;
+      });
 
       if (typeof supabase !== 'undefined' && supabase) {
         if (this.sharedBroadcastChannel) {
           this.sharedBroadcastChannel.send({
             type: 'broadcast',
             event: 'rider_waiting_doorstep',
-            payload: { orderId: order.id, riderPin, waitingStartedAt }
+            payload: { orderId: order.id, riderPin, waitingStartedAt: order.waitingStartedAt }
           }).catch(() => {});
         }
       }
@@ -12163,10 +12400,19 @@ class QuickBiteDataService {
       console.warn('[DataService] riderWaitingAtDoorstep remote sync fallback:', syncErr);
     }
 
+    try {
+      Object.defineProperty(order, 'serverPromise', {
+        value: serverPromise,
+        enumerable: false,
+        configurable: true,
+        writable: true
+      });
+    } catch {}
+
     return order;
   }
 
-  riderUndeliveredOrder(orderId, { reason = 'Customer Unreachable at Doorstep', riderPin = '', returnToKitchen = true } = {}) {
+  riderUndeliveredOrder(orderId, { reason = 'No customer response after 7 mins doorstep wait', riderPin = '', returnToKitchen = true, riderLat = undefined, riderLng = undefined } = {}) {
     return this.updateOrderStatus(orderId, 'undelivered', 'rider', {
       undeliveredReason: reason,
       cancellationReason: reason,
@@ -12174,7 +12420,10 @@ class QuickBiteDataService {
       riderWaitingAtDoorstep: false,
       cashCollected: 0,
       cash_collected: 0,
-      assignedRiderPin: riderPin || undefined
+      assignedRiderPin: riderPin || undefined,
+      ...(Number.isFinite(Number(riderLat)) && Number.isFinite(Number(riderLng))
+        ? { riderLat: Number(riderLat), riderLng: Number(riderLng) }
+        : {})
     });
   }
 
@@ -12264,35 +12513,67 @@ class QuickBiteDataService {
     try {
       const res = await this._orderAction('rider_drop_order', { orderId: cleanId, reason });
       if (res && res.success) {
+        const prevStatus = order?.status || 'ready_for_pickup';
         if (order) {
+          const releaseTs = res.order?.address_details?.lastReleasedAt || Date.now();
+          order.status = res.order?.status || 'ready_for_pickup';
+          order.stepIndex = typeof res.order?.step_index === 'number' ? res.order.step_index : 2;
+          order.statusLabel = res.order?.status_label || 'Ready to Dispatch';
+          order.eta = res.order?.eta || '10 - 15 Minutes';
           order.assignedRiderPin = null;
           order.assignedRiderName = null;
           order.assignedRiderPhone = null;
           order.assignedRiderVehicle = null;
           order.riderAssignedAt = null;
           order.riderPickupStage = null;
+          order.pickedUpAt = null;
+          order.waitingStartedAt = null;
+          order.riderWaitingAtDoorstep = false;
+          if (String(order.cancellationReason || '').includes('[DOORSTEP_WAIT]')) {
+            order.cancellationReason = null;
+          }
+          if (Array.isArray(res.order?.dropped_rider_pins)) {
+            order.droppedRiderPins = res.order.dropped_rider_pins;
+          }
+          delete order._optimisticTimestamp;
+          delete order.pendingStatusSync;
           if (order.addressDetails) {
             delete order.addressDetails.riderPickupStage;
             delete order.addressDetails.riderAssignedAt;
+            delete order.addressDetails.pickedUpAt;
+            delete order.addressDetails.waitingStartedAt;
+            order.addressDetails.riderWaitingAtDoorstep = false;
+            order.addressDetails.lastReleasedAt = releaseTs;
+          }
+          if (order.address_details && typeof order.address_details === 'object') {
+            delete order.address_details.riderPickupStage;
+            delete order.address_details.riderAssignedAt;
+            delete order.address_details.pickedUpAt;
+            delete order.address_details.waitingStartedAt;
+            order.address_details.riderWaitingAtDoorstep = false;
+            order.address_details.lastReleasedAt = releaseTs;
           }
           this.saveOrders(list, { action: 'rider_dropped', orderId: order.id });
         }
+        const syncPayload = {
+          orderId: order?.id || orderId,
+          action: 'rider_dropped',
+          status: 'ready_for_pickup',
+          prevStatus,
+          statusLabel: order?.statusLabel || 'Ready to Dispatch',
+          stepIndex: 2,
+          eta: order?.eta || '10 - 15 Minutes',
+          ...(order ? { order } : {}),
+          timestamp: Date.now()
+        };
         try {
-          localStorage.setItem('quickbite_order_status_sync', JSON.stringify({
-            orderId: order?.id || orderId,
-            action: 'rider_dropped',
-            status: 'ready_for_pickup',
-            timestamp: Date.now()
-          }));
+          localStorage.setItem('quickbite_order_status_sync', JSON.stringify(syncPayload));
         } catch {}
         if (this.syncBroadcastChannel) {
           try {
             this.syncBroadcastChannel.postMessage({
               type: 'order_status_updated',
-              orderId: order?.id || orderId,
-              status: 'ready_for_pickup',
-              action: 'rider_dropped',
-              timestamp: Date.now()
+              ...syncPayload
             });
           } catch {}
         }
@@ -12301,7 +12582,7 @@ class QuickBiteDataService {
             this.sharedBroadcastChannel.send({
               type: 'broadcast',
               event: 'order_status_updated',
-              payload: { orderId: order?.id || orderId, status: 'ready_for_pickup', action: 'rider_dropped' }
+              payload: syncPayload
             }).catch(() => {});
           } catch {}
         }

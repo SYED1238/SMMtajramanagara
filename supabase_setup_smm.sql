@@ -644,7 +644,10 @@ BEGIN
       END IF;
       RETURN NEW;
     END IF;
-    IF OLD.status IN ('cooking', 'on_the_way', 'delivered', 'undelivered') THEN
+    IF OLD.status IN ('delivered', 'undelivered') THEN
+      RAISE EXCEPTION 'Cannot cancel terminal order (% to %)', OLD.status, NEW.status;
+    END IF;
+    IF OLD.status IN ('cooking', 'on_the_way') AND auth.role() IS DISTINCT FROM 'service_role' THEN
       RAISE EXCEPTION 'Cannot cancel order once kitchen preparation has begun (% to %)', OLD.status, NEW.status;
     END IF;
     RETURN NEW;
@@ -658,6 +661,15 @@ BEGIN
   END IF;
   IF OLD.status = 'cancelled' AND NEW.status != 'cancelled' THEN
     RAISE EXCEPTION 'Cannot reactivate an order that was cancelled.';
+  END IF;
+
+  -- Allow server-authorized rider release from 'on_the_way' back to 'ready_for_pickup'
+  -- ONLY when rider assignment is cleared (assigned_rider_pin IS NULL).
+  IF OLD.status = 'on_the_way' AND NEW.status = 'ready_for_pickup' THEN
+    IF (auth.role() = 'service_role' OR current_setting('app.allow_rider_release', true) = 'on')
+       AND NULLIF(TRIM(COALESCE(NEW.assigned_rider_pin, '')), '') IS NULL THEN
+      RETURN NEW;
+    END IF;
   END IF;
 
   CASE OLD.status
@@ -1018,6 +1030,22 @@ BEGIN
       END IF;
 
       IF NOT (v_existing_pin <> '' AND v_existing_pin = COALESCE(TRIM(p_rider_pin), '') AND v_order.status = 'on_the_way') THEN
+        -- Enforce 3-minute anti-cherry-picking cooldown after releasing an order
+        IF p_rider_pin IS NOT NULL AND v_order.dropped_rider_pins IS NOT NULL AND jsonb_typeof(v_order.dropped_rider_pins) = 'array' THEN
+          IF EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(v_order.dropped_rider_pins) elem
+            WHERE (elem->>'pin') = TRIM(p_rider_pin)
+              AND (v_now_ms - COALESCE((elem->>'droppedAt')::BIGINT, 0)) < 180000
+          ) THEN
+            RETURN jsonb_build_object(
+              'ok', false,
+              'http_status', 409,
+              'error', 'Rider recently released this order. Please wait 3 minutes before re-claiming.'
+            );
+          END IF;
+        END IF;
+
         IF v_order.status <> 'ready_for_pickup' AND NOT (v_order.status = 'on_the_way' AND v_existing_pin = '') THEN
           RETURN jsonb_build_object(
             'ok', false,
@@ -1046,7 +1074,7 @@ BEGIN
       END IF;
     END IF;
 
-    v_details := COALESCE(v_order.address_details, '{}'::jsonb) || jsonb_build_object(
+    v_details := (COALESCE(v_order.address_details, '{}'::jsonb) - 'bagReturnRequired' - 'releasedAfterPickupBy') || jsonb_build_object(
       'riderPickupStage', 'picked_up',
       'pickedUpAt', v_now_ms
     );
