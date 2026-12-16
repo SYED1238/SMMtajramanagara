@@ -532,6 +532,14 @@ export default async function handler(req, res) {
       return res.status(503).json({ error: 'Kitchen availability cannot be verified. Please retry in a moment.' });
     }
     const cornerMeta = cornerId ? cornersMap.get(cornerId) : null;
+    if (!allowTestOverrides && cornerId && !cornerMeta) {
+      return res.status(400).json({
+        error: 'Corner Closed',
+        message: 'This food corner is currently unavailable and not accepting orders.',
+        cornerClosed: true,
+        cornerId
+      });
+    }
     if (cornerMeta && (!cornerMeta.isEnabledByKitchen || !cornerMeta.isOpenByCorner)) {
       return res.status(400).json({
         error: 'Corner Closed',
@@ -567,17 +575,21 @@ export default async function handler(req, res) {
     let ownerMarkup = 0;
     if (cornerMeta && cornerMeta.cornerType === 'outside') {
       const pricingRow = cornerPricingMap.get(String(dish?.id || itemId || ''));
-      if (portionSel?.portion && portionSel.portion.cornerPrice !== undefined) {
-        cornerPrice = Math.max(0, Number(portionSel.portion.cornerPrice) || 0);
-        ownerMarkup = Math.max(0, Number(portionSel.portion.ownerMarkup ?? 0) || 0);
+      const portionCp = portionSel?.portion ? Number(portionSel.portion.cornerPrice) : NaN;
+      const pricingRowCp = pricingRow ? Number(pricingRow.corner_price ?? pricingRow.cornerPrice) : NaN;
+      const rawDishCp = dish?.corner_price ?? dish?.cornerPrice ?? (allowTestOverrides ? item.cornerPrice : undefined);
+      const dishCp = rawDishCp !== undefined && rawDishCp !== null && rawDishCp !== '' ? Number(rawDishCp) : NaN;
+      if (portionSel?.portion && Number.isFinite(portionCp) && portionCp > 0) {
+        cornerPrice = Math.round(portionCp);
+        ownerMarkup = Math.max(0, Math.round(Number(portionSel.portion.ownerMarkup ?? 0) || 0));
         unitPrice = Math.max(1, cornerPrice + ownerMarkup);
-      } else if (pricingRow && !portionSel?.portion) {
-        cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
-        ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
+      } else if (pricingRow && !portionSel?.portion && Number.isFinite(pricingRowCp) && pricingRowCp > 0) {
+        cornerPrice = Math.round(pricingRowCp);
+        ownerMarkup = Math.max(0, Math.round(Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0) || 0));
         unitPrice = Math.max(1, cornerPrice + ownerMarkup);
-      } else if (!portionSel?.portion && (dish?.corner_price !== undefined || dish?.cornerPrice !== undefined || (allowTestOverrides && item.cornerPrice !== undefined))) {
-        cornerPrice = Math.max(0, Number(dish?.corner_price ?? dish?.cornerPrice ?? item.cornerPrice ?? unitPrice));
-        ownerMarkup = Math.max(0, Number(dish?.owner_markup ?? dish?.ownerMarkup ?? item.ownerMarkup ?? 0));
+      } else if (!portionSel?.portion && Number.isFinite(dishCp) && dishCp > 0) {
+        cornerPrice = Math.round(dishCp);
+        ownerMarkup = Math.max(0, Math.round(Number(dish?.owner_markup ?? dish?.ownerMarkup ?? (allowTestOverrides ? item.ownerMarkup : 0) ?? 0) || 0));
         unitPrice = Math.max(1, cornerPrice + ownerMarkup);
       } else {
         cornerPrice = unitPrice;
@@ -748,8 +760,14 @@ export default async function handler(req, res) {
     const rawLat = Number(lat ?? body?.lat ?? body?.deliveryLat);
     const rawLng = Number(lng ?? body?.lng ?? body?.deliveryLng);
 
-    if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng) || (rawLat === 0 && rawLng === 0)) {
-      return res.status(400).json({ error: 'Delivery pin coordinates are required to verify delivery distance' });
+    if (
+      !Number.isFinite(rawLat) ||
+      !Number.isFinite(rawLng) ||
+      rawLat < -90 || rawLat > 90 ||
+      rawLng < -180 || rawLng > 180 ||
+      (rawLat === 0 && rawLng === 0)
+    ) {
+      return res.status(400).json({ error: 'Valid delivery pin coordinates are required to verify delivery distance' });
     }
 
     customerCoords = { lat: rawLat, lng: rawLng };

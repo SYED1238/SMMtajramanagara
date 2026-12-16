@@ -9,6 +9,7 @@ import {
   verifyPgOrderPayment,
   getSupabaseServiceCreds,
   recordVerifiedCashfreePayment,
+  extractOrderIdFromCfOrderId,
   getCashfreeConfig
 } from './_cashfree.js';
 import { verifySignedPayload, verifyAdminToken, isOriginAllowed, safeEqual } from './_auth.js';
@@ -146,6 +147,9 @@ export default async function handler(req, res) {
       const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
       const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
       const isStaff = Boolean(staffAuth && staffAuth.valid);
+      const staffRole = String(staffAuth?.payload?.role || '').trim();
+      const isAdminOrOwner = Boolean(isStaff && ['admin', 'owner'].includes(staffRole));
+      const callerRiderPin = String(staffAuth?.payload?.riderPin || '').trim();
       const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
       const isProdEnv = env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production';
       const isTestEnv = !isProdEnv && env?.NODE_ENV === 'test';
@@ -171,7 +175,8 @@ export default async function handler(req, res) {
           customerName: body?.customerName || 'Guest Customer',
           customerEmail: body?.customerEmail || 'guest@smmtajimperia.foodbliz.in',
           returnUrl: body?.returnUrl || '',
-          orderPrefix: 'midpay_'
+          orderPrefix: 'midpay_',
+          env
         });
         if (!pgRes.success) {
           return res.status(pgRes.unconfigured ? 503 : 500).json({
@@ -202,16 +207,26 @@ export default async function handler(req, res) {
         return res.status(404).json({ error: 'Not Found', message: 'Order not found' });
       }
 
+      const assignedRiderPin = String(existingOrder.assigned_rider_pin || existingOrder.assignedRiderPin || '').trim();
+      const isAssignedRider = Boolean(
+        isStaff &&
+        staffRole === 'rider' &&
+        callerRiderPin &&
+        assignedRiderPin &&
+        callerRiderPin === assignedRiderPin
+      );
       const orderToken = String(existingOrder.tracking_token || existingOrder.trackingToken || '').trim();
-      const tokenMatches = safeEqual(providedToken, orderToken);
+      const tokenMatches = Boolean(orderToken && providedToken && safeEqual(providedToken, orderToken));
       let authedUserId = null;
-      if (!isStaff && !tokenMatches) {
+      if (!isAdminOrOwner && !isAssignedRider && !tokenMatches) {
         authedUserId = await resolveSupabaseJwtUserId(req, supabaseUrl, serviceKey, env);
       }
+      const isCustomerOwner = Boolean(authedUserId && existingOrder.user_id && authedUserId === String(existingOrder.user_id));
       const isAuthorized = Boolean(
-        isStaff ||
+        isAdminOrOwner ||
+        isAssignedRider ||
         tokenMatches ||
-        (authedUserId && existingOrder.user_id && authedUserId === String(existingOrder.user_id))
+        isCustomerOwner
       );
       if (!isAuthorized) {
         return res.status(403).json({ error: 'Forbidden', message: 'You are not authorized to pay for this order.' });
@@ -257,7 +272,8 @@ export default async function handler(req, res) {
         customerName: existingOrder.customer_name || body?.customerName || 'Customer',
         customerEmail: existingOrder.customer_email || body?.customerEmail || 'guest@smmtajimperia.foodbliz.in',
         returnUrl: body?.returnUrl || '',
-        orderPrefix: 'midpay_'
+        orderPrefix: 'midpay_',
+        env
       });
 
       if (!pgRes.success) {
@@ -290,10 +306,11 @@ export default async function handler(req, res) {
         console.warn('[Cashfree MidPay] Metadata update warning:', saveMetaErr.message);
       }
 
+      const canExposeTrackingToken = Boolean(isAdminOrOwner || tokenMatches || isCustomerOwner);
       return res.status(200).json({
         ...pgRes,
         orderId: existingOrder.id,
-        trackingToken: existingOrder.tracking_token || providedToken || null,
+        trackingToken: canExposeTrackingToken ? (existingOrder.tracking_token || providedToken || null) : null,
         amount: authoritativeAmount,
         isMidDelivery: true
       });
@@ -322,15 +339,94 @@ export default async function handler(req, res) {
       const isTestVerify = !((req.__testEnv || process.env)?.NODE_ENV === 'production' || (req.__testEnv || process.env)?.ENVIRONMENT === 'production') &&
         ((req.__testEnv || process.env)?.NODE_ENV === 'test');
 
+      const { supabaseUrl: vSbUrl, serviceKey: vSvcKey } = getSupabaseServiceCreds(env);
+      let verifySb = (isTestVerify && req?.sb) ? req.sb : null;
+      if (!verifySb && vSbUrl && vSvcKey) {
+        const { createClient } = await import('@supabase/supabase-js');
+        verifySb = createClient(vSbUrl, vSvcKey);
+      }
+
+      const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
+      const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
+      const staffRole = String(staffAuth?.payload?.role || '').trim();
+      const isAdminOrOwner = Boolean(staffAuth && staffAuth.valid && ['admin', 'owner'].includes(staffRole));
+      const callerRiderPin = String(staffAuth?.payload?.riderPin || '').trim();
+      const safeCfOrderId = cfOrderId.replace(/[^a-zA-Z0-9_-]/g, '');
+      const rawFallbackOrderId = String(body?.orderId || '').replace(/^#+/, '').replace(/[^a-zA-Z0-9_-]/g, '');
+
+      let matchedByCfOrderId = false;
+      let allowOrderIdFallback = false;
+      let resolvedAuthedUserId = null;
+      let authedUserResolved = false;
+      const getVerifyAuthedUserId = async () => {
+        if (!authedUserResolved) {
+          authedUserResolved = true;
+          resolvedAuthedUserId = await resolveSupabaseJwtUserId(req, vSbUrl, vSvcKey, env);
+        }
+        return resolvedAuthedUserId;
+      };
+
+      if (verifySb) {
+        const { data: cfMatchedOrder } = safeCfOrderId
+          ? await verifySb.from('orders').select('id').eq('cf_order_id', safeCfOrderId).maybeSingle()
+          : { data: null };
+        if (cfMatchedOrder) {
+          matchedByCfOrderId = true;
+        } else {
+          const candidateOrderId = rawFallbackOrderId || extractOrderIdFromCfOrderId(safeCfOrderId);
+          if (candidateOrderId) {
+            const { data: fallbackOrder } = await verifySb
+              .from('orders')
+              .select('*')
+              .or(`id.eq.${candidateOrderId},id.eq.#${candidateOrderId}`)
+              .maybeSingle();
+            if (fallbackOrder) {
+              const orderToken = String(fallbackOrder.tracking_token || fallbackOrder.trackingToken || '').trim();
+              const tokenMatchesFallback = Boolean(orderToken && providedToken && safeEqual(providedToken, orderToken));
+              const assignedPin = String(fallbackOrder.assigned_rider_pin || fallbackOrder.assignedRiderPin || '').trim();
+              const isAssignedRiderFallback = Boolean(
+                staffAuth && staffAuth.valid && staffRole === 'rider' && callerRiderPin && assignedPin && callerRiderPin === assignedPin
+              );
+              const uid = (!isAdminOrOwner && !isAssignedRiderFallback && !tokenMatchesFallback)
+                ? await getVerifyAuthedUserId()
+                : null;
+              const isCustomerOwnerFallback = Boolean(uid && fallbackOrder.user_id && uid === String(fallbackOrder.user_id));
+              const fbAddr = parseAddrObj(fallbackOrder.address_details);
+              const isLinkedCfId = Boolean(
+                safeCfOrderId && (
+                  fbAddr.midpayCfOrderId === safeCfOrderId ||
+                  fbAddr.doorstepCfOrderId === safeCfOrderId
+                )
+              );
+              const isFallbackAuthorized = Boolean(
+                isAdminOrOwner ||
+                isAssignedRiderFallback ||
+                tokenMatchesFallback ||
+                isCustomerOwnerFallback ||
+                isLinkedCfId
+              );
+              if (!isFallbackAuthorized) {
+                return res.status(403).json({
+                  error: 'Forbidden',
+                  message: 'You are not authorized to verify payment for this order.'
+                });
+              }
+              allowOrderIdFallback = true;
+            }
+          }
+        }
+      }
+
       let recorded = null;
       try {
         recorded = await recordVerifiedCashfreePayment({
           cfOrderId,
           cfPaymentId: verifyRes.cfPaymentId,
           paymentAmount: verifyRes.paymentAmount,
-          cleanOrderId: String(body?.orderId || '').replace(/^#+/, ''),
+          cleanOrderId: allowOrderIdFallback ? rawFallbackOrderId : '',
+          allowOrderIdFallback: Boolean(matchedByCfOrderId || allowOrderIdFallback),
           env,
-          sb: (isTestVerify && req?.sb) ? req.sb : null
+          sb: verifySb
         });
         invalidateOrderActionMemoryCache();
       } catch (dbErr) {
@@ -346,14 +442,17 @@ export default async function handler(req, res) {
 
       if (recorded?.conflictRefundInitiated) {
         const conflictOrder = recorded?.order || null;
-        const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
         const orderToken = String(conflictOrder?.tracking_token || conflictOrder?.trackingToken || '').trim();
-        const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
-        const tokenMatches = safeEqual(providedToken, orderToken);
+        const tokenMatches = Boolean(orderToken && providedToken && safeEqual(providedToken, orderToken));
+        const assignedPin = String(conflictOrder?.assigned_rider_pin || conflictOrder?.assignedRiderPin || '').trim();
+        const isAssignedRider = Boolean(
+          staffAuth && staffAuth.valid && staffRole === 'rider' && callerRiderPin && assignedPin && callerRiderPin === assignedPin
+        );
         const isAuthorized = Boolean(
           !conflictOrder ||
           tokenMatches ||
-          (staffAuth && staffAuth.valid)
+          isAdminOrOwner ||
+          isAssignedRider
         );
         return res.status(200).json({
           success: true,
@@ -392,20 +491,29 @@ export default async function handler(req, res) {
       }
 
       const updatedOrder = recorded?.order || null;
-      const providedToken = String(body?.trackingToken || body?.tracking_token || '').trim();
       const orderToken = String(updatedOrder?.tracking_token || updatedOrder?.trackingToken || '').trim();
-      const staffAuth = verifyAdminToken(req, ['admin', 'owner', 'rider']);
-      const tokenMatches = safeEqual(providedToken, orderToken);
+      const tokenMatches = Boolean(orderToken && providedToken && safeEqual(providedToken, orderToken));
+      const assignedPin = String(updatedOrder?.assigned_rider_pin || updatedOrder?.assignedRiderPin || '').trim();
+      const isAssignedRider = Boolean(
+        staffAuth && staffAuth.valid && staffRole === 'rider' && callerRiderPin && assignedPin && callerRiderPin === assignedPin
+      );
       let authedUserId = null;
-      if (updatedOrder && !tokenMatches && !(staffAuth && staffAuth.valid)) {
-        const { supabaseUrl: vSbUrl, serviceKey: vSvcKey } = getSupabaseServiceCreds(env);
-        authedUserId = await resolveSupabaseJwtUserId(req, vSbUrl, vSvcKey, env);
+      if (updatedOrder && !tokenMatches && !isAdminOrOwner && !isAssignedRider) {
+        authedUserId = await getVerifyAuthedUserId();
       }
+      const isCustomerOwner = Boolean(authedUserId && updatedOrder?.user_id && authedUserId === String(updatedOrder.user_id));
       const isAuthorized = Boolean(
         !updatedOrder ||
         tokenMatches ||
-        (staffAuth && staffAuth.valid) ||
-        (authedUserId && updatedOrder.user_id && authedUserId === String(updatedOrder.user_id))
+        isAdminOrOwner ||
+        isAssignedRider ||
+        isCustomerOwner
+      );
+      const canSeeTrackingToken = Boolean(
+        !updatedOrder ||
+        tokenMatches ||
+        isAdminOrOwner ||
+        isCustomerOwner
       );
 
       const responsePayload = {
@@ -420,7 +528,9 @@ export default async function handler(req, res) {
       };
 
       if (isAuthorized) {
-        responsePayload.trackingToken = updatedOrder?.tracking_token || body?.trackingToken || null;
+        if (canSeeTrackingToken) {
+          responsePayload.trackingToken = updatedOrder?.tracking_token || body?.trackingToken || null;
+        }
         responsePayload.order = updatedOrder;
       }
 

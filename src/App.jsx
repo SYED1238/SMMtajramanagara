@@ -788,14 +788,14 @@ export default function App({ onNavigatePath }) {
                 return;
               }
               const txStatus = String(vData?.paymentStatus || '').toUpperCase();
-              if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+              if (['FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
                 break;
               }
             } catch {}
             if (attempt < 2) await new Promise((r) => setTimeout(r, 2000));
           }
           const finalTx = String(lastData?.paymentStatus || '').toUpperCase();
-          if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(finalTx)) {
+          if (['FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(finalTx)) {
             clearPendingMidPayMeta();
             showToast(`⚠️ ${cfResult.error.message || 'Online payment cancelled. Order remains unpaid / COD.'}`);
           } else {
@@ -890,7 +890,7 @@ export default function App({ onNavigatePath }) {
           showToast(`⚠️ ${res.message || 'Order was already settled; automatic refund initiated.'}`);
         } else if (res?.paid) {
           await finalizeMidDeliveryPayment(res.order, res.orderId || orderId);
-        } else if (['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(String(res?.paymentStatus || '').toUpperCase())) {
+        } else if (['FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(String(res?.paymentStatus || '').toUpperCase())) {
           clearPendingMidPayMeta();
         }
       } catch {}
@@ -1166,10 +1166,12 @@ export default function App({ onNavigatePath }) {
             showToast(`Payment confirmed! Order #${cleanId} sent to kitchen.`);
           }
         } else {
+          const txStatus = String(res?.paymentStatus || '').toUpperCase();
           if (isMidRedirectMatch) {
-            clearPendingMidPayMeta();
+            if (res && res.paid === false && ['FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
+              clearPendingMidPayMeta();
+            }
           } else {
-            const txStatus = String(res?.paymentStatus || '').toUpperCase();
             if (res && res.paid === false && ['USER_DROPPED', 'FAILED', 'CANCELLED', 'TERMINATED', 'EXPIRED'].includes(txStatus)) {
               clearPendingOnlineOrderDraft();
             } else {
@@ -1179,11 +1181,10 @@ export default function App({ onNavigatePath }) {
               }
             }
           }
-          showToast(isMidRedirectMatch ? 'Payment was not completed. Order remains unpaid / COD.' : 'Payment was not completed. Your tray is still saved.');
+          showToast(isMidRedirectMatch ? 'Payment is not confirmed yet. We will keep checking automatically.' : 'Payment was not completed. Your tray is still saved.');
         }
       } catch (err) {
         if (!cancelled) {
-          if (isMidRedirectMatch) clearPendingMidPayMeta();
           showToast(err?.message || 'Could not confirm Cashfree payment yet. Check Track Order.');
         }
       } finally {
@@ -1614,7 +1615,14 @@ export default function App({ onNavigatePath }) {
     const spicePart = typeof spiceLevel === 'string' ? spiceLevel.trim() : '';
     const saucePart = typeof sauce === 'string' ? sauce.trim() : '';
     const addOnIds = addOns.map((a) => a.id).toSorted().join(',');
-    const cartKey = `${dish.id}::${portionId}::${spicePart}::${saucePart}::${addOnIds}`;
+    const ingPart = ingredientQuantities && typeof ingredientQuantities === 'object' && !Array.isArray(ingredientQuantities)
+      ? Object.keys(ingredientQuantities)
+          .toSorted()
+          .filter((k) => ingredientQuantities[k] !== undefined && ingredientQuantities[k] !== null && ingredientQuantities[k] !== '')
+          .map((k) => `${k}:${String(ingredientQuantities[k])}`)
+          .join(',')
+      : '';
+    const cartKey = `${dish.id}::${portionId}::${spicePart}::${saucePart}::${addOnIds}::${ingPart}`;
 
     setCart((prev) => {
       const existing = prev.find((e) => e.cartKey === cartKey);

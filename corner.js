@@ -57,9 +57,49 @@ const acknowledgedOrderIds = new Set();
 const knownOrderIds = new Set();
 const selectedPrepMinsByOrder = new Map();
 const openRejectBoxOrderIds = new Set();
+const inFlightOrderActionLocks = new Set();
 
 function normOrderKey(orderId) {
   return String(orderId || '').trim().replace(/^#+/, '');
+}
+
+function getCornerOrderLockKey(orderId, cornerId = currentCornerId) {
+  const cid = String(cornerId || '').trim();
+  const oKey = normOrderKey(orderId);
+  return oKey ? `${cid}::${oKey}` : '';
+}
+
+function setCornerOrderCardButtonsDisabled(btn, orderId, disabled, gridEl = null) {
+  const scope = gridEl
+    || btn?.closest?.('article, .corner-order-card, .corner-actions-stack')
+    || (typeof document !== 'undefined' ? document.getElementById('corner-orders-grid') : null);
+  const safeOrderId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+    ? CSS.escape(String(orderId || ''))
+    : String(orderId || '');
+  const selector = [
+    `.corner-action-btn[data-order-id="${safeOrderId}"]`,
+    `.corner-open-reject-btn[data-order-id="${safeOrderId}"]`,
+    `.corner-confirm-reject-btn[data-order-id="${safeOrderId}"]`,
+    `.corner-cancel-reject-btn[data-order-id="${safeOrderId}"]`
+  ].join(', ');
+  if (scope && typeof scope.querySelectorAll === 'function') {
+    scope.querySelectorAll(selector).forEach((el) => {
+      el.disabled = Boolean(disabled);
+      if (disabled) {
+        el.setAttribute('aria-busy', 'true');
+      } else {
+        el.removeAttribute('aria-busy');
+      }
+    });
+  }
+  if (btn) {
+    btn.disabled = Boolean(disabled);
+    if (disabled) {
+      btn.setAttribute('aria-busy', 'true');
+    } else {
+      btn.removeAttribute('aria-busy');
+    }
+  }
 }
 
 function isOrderAcked(orderId) {
@@ -570,6 +610,9 @@ function renderCornerOrders() {
 
     const isBringToSavera = isOrderBringToSavera(order);
     const orderKey = normOrderKey(order.id);
+    const orderLockKey = getCornerOrderLockKey(order.id, currentCornerId);
+    const isOrderActionLocked = Boolean(orderLockKey && inFlightOrderActionLocks.has(orderLockKey));
+    const lockedAttr = isOrderActionLocked ? ' disabled aria-busy="true"' : '';
     const mySlot = getOrderCornerEntry(order, currentCornerId);
     const myPrepMins = selectedPrepMinsByOrder.get(orderKey) ?? (mySlot?.prepMins ?? '');
     const isRejectOpen = openRejectBoxOrderIds.has(orderKey);
@@ -584,10 +627,10 @@ function renderCornerOrders() {
             <option value="Shop Closing / Equipment Issue">Shop Closing / Equipment Issue</option>
           </select>
           <div class="corner-secondary-actions">
-            <button type="button" class="corner-secondary-btn is-reject corner-confirm-reject-btn" data-order-id="${escapeHtml(order.id)}">
+            <button type="button" class="corner-secondary-btn is-reject corner-confirm-reject-btn" data-order-id="${escapeHtml(order.id)}"${lockedAttr}>
               <i class="fa-solid fa-ban"></i> Confirm Reject
             </button>
-            <button type="button" class="corner-secondary-btn corner-cancel-reject-btn" data-order-id="${escapeHtml(order.id)}">
+            <button type="button" class="corner-secondary-btn corner-cancel-reject-btn" data-order-id="${escapeHtml(order.id)}"${lockedAttr}>
               Keep Order
             </button>
           </div>
@@ -606,14 +649,14 @@ function renderCornerOrders() {
                 <option value="30" ${String(myPrepMins) === '30' ? 'selected' : ''}>30 mins</option>
               </select>
             </div>
-            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking"${lockedAttr}>
               <i class="fa-solid fa-fire-burner"></i> Accept &amp; Start Preparing
             </button>
             <div class="corner-secondary-actions">
-              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="accepted">
+              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="accepted"${lockedAttr}>
                 <i class="fa-solid fa-check"></i> Accept Only
               </button>
-              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}"${lockedAttr}>
                 <i class="fa-solid fa-circle-xmark"></i> Reject / OOS
               </button>
             </div>
@@ -626,14 +669,14 @@ function renderCornerOrders() {
           : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
         actionHtml = `
           <div class="corner-actions-stack">
-            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="cooking"${lockedAttr}>
               <i class="fa-solid fa-fire-burner"></i> Start Preparing${myPrepMins ? ` (${escapeHtml(String(myPrepMins))}m)` : ''}
             </button>
             <div class="corner-secondary-actions">
-              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
+              <button type="button" class="corner-secondary-btn corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}"${lockedAttr}>
                 ${doneLabel}
               </button>
-              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}"${lockedAttr}>
                 <i class="fa-solid fa-circle-xmark"></i> Reject / OOS
               </button>
             </div>
@@ -646,11 +689,11 @@ function renderCornerOrders() {
           : '<i class="fa-solid fa-motorcycle"></i> Ready for Rider Dispatch';
         actionHtml = `
           <div class="corner-actions-stack">
-            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}">
+            <button type="button" class="corner-action-btn" data-order-id="${escapeHtml(order.id)}" data-next-status="${targetStatus}"${lockedAttr}>
               ${btnLabel}
             </button>
             ${!isRejectOpen ? `
-              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}">
+              <button type="button" class="corner-secondary-btn is-reject corner-open-reject-btn" data-order-id="${escapeHtml(order.id)}"${lockedAttr}>
                 <i class="fa-solid fa-circle-xmark"></i> Report Out of Stock
               </button>
             ` : ''}
@@ -780,7 +823,10 @@ function renderCornerOrders() {
 
   grid.querySelectorAll('.corner-open-reject-btn[data-order-id]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const key = normOrderKey(btn.getAttribute('data-order-id'));
+      const rawId = btn.getAttribute('data-order-id');
+      const lockKey = getCornerOrderLockKey(rawId, currentCornerId);
+      if (lockKey && inFlightOrderActionLocks.has(lockKey)) return;
+      const key = normOrderKey(rawId);
       if (key) {
         openRejectBoxOrderIds.add(key);
         renderCornerOrders();
@@ -790,7 +836,10 @@ function renderCornerOrders() {
 
   grid.querySelectorAll('.corner-cancel-reject-btn[data-order-id]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const key = normOrderKey(btn.getAttribute('data-order-id'));
+      const rawId = btn.getAttribute('data-order-id');
+      const lockKey = getCornerOrderLockKey(rawId, currentCornerId);
+      if (lockKey && inFlightOrderActionLocks.has(lockKey)) return;
+      const key = normOrderKey(rawId);
       if (key) {
         openRejectBoxOrderIds.delete(key);
         renderCornerOrders();
@@ -802,8 +851,10 @@ function renderCornerOrders() {
     btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-order-id');
       const key = normOrderKey(orderId);
-      if (!orderId) return;
-      btn.disabled = true;
+      const lockKey = getCornerOrderLockKey(orderId, currentCornerId);
+      if (!orderId || (lockKey && inFlightOrderActionLocks.has(lockKey))) return;
+      if (lockKey) inFlightOrderActionLocks.add(lockKey);
+      setCornerOrderCardButtonsDisabled(btn, orderId, true, grid);
       const reasonSel = grid.querySelector(`.corner-reject-select[data-reject-reason-for="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
       const reason = reasonSel ? reasonSel.value : 'Item(s) out of stock at corner';
       try {
@@ -824,9 +875,11 @@ function renderCornerOrders() {
         showToast(`Order ${orderId} rejected & SMM Taj Kitchen alerted`);
         await refreshPortalState(true);
       } catch (err) {
-        btn.disabled = false;
         showToast(err?.message || 'Could not reject order');
         checkCornerAlarm(getScopedOrders());
+      } finally {
+        if (lockKey) inFlightOrderActionLocks.delete(lockKey);
+        setCornerOrderCardButtonsDisabled(btn, orderId, false, grid);
       }
     });
   });
@@ -835,8 +888,10 @@ function renderCornerOrders() {
     btn.addEventListener('click', async () => {
       const orderId = btn.getAttribute('data-order-id');
       const nextStatus = btn.getAttribute('data-next-status');
-      if (!orderId || !nextStatus) return;
-      btn.disabled = true;
+      const lockKey = getCornerOrderLockKey(orderId, currentCornerId);
+      if (!orderId || !nextStatus || (lockKey && inFlightOrderActionLocks.has(lockKey))) return;
+      if (lockKey) inFlightOrderActionLocks.add(lockKey);
+      setCornerOrderCardButtonsDisabled(btn, orderId, true, grid);
       const key = normOrderKey(orderId);
       const prepSel = grid.querySelector(`.corner-prep-select[data-prep-order-id="${CSS.escape ? CSS.escape(orderId) : orderId}"]`);
       const prepVal = prepSel?.value ? Number(prepSel.value) : (selectedPrepMinsByOrder.get(key) || null);
@@ -859,9 +914,11 @@ function renderCornerOrders() {
         showToast(`Order ${orderId} updated to ${nextStatus.replace(/_/g, ' ')}`);
         await refreshPortalState(true);
       } catch (err) {
-        btn.disabled = false;
         showToast(err?.message || 'Could not update order status');
         checkCornerAlarm(getScopedOrders());
+      } finally {
+        if (lockKey) inFlightOrderActionLocks.delete(lockKey);
+        setCornerOrderCardButtonsDisabled(btn, orderId, false, grid);
       }
     });
   });

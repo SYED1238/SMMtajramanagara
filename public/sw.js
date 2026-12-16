@@ -193,7 +193,8 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   let data = {};
   try {
-    data = event.data ? event.data.json() : {};
+    const parsed = event.data ? event.data.json() : {};
+    data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     data = { title: 'SMM Taj Imperia Alert', body: event.data ? event.data.text() : 'New order update!' };
   }
@@ -265,24 +266,37 @@ self.addEventListener('notificationclick', (event) => {
 
   const notifData = event.notification.data || {};
   const cleanOrderId = String(notifData.orderId || '').replace(/^#+/, '').trim();
-  const targetUrl = notifData.url || (cleanOrderId ? `/?trackOrder=${encodeURIComponent(cleanOrderId)}` : '/');
+  const fallbackPath = cleanOrderId ? `/?trackOrder=${encodeURIComponent(cleanOrderId)}` : '/';
+  const rawTargetUrl = notifData.url || fallbackPath;
 
   event.waitUntil(
     clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
       const normalize = (p) => { const c = (p || '/').replace(/\.html$/, '').replace(/\/$/, '') || '/'; return c === '/index' ? '/' : c; };
-      const parsedTarget = new URL(targetUrl, self.location.origin);
+      const safeOrigin = self.location.origin;
+      let parsedTarget;
+      try {
+        parsedTarget = new URL(rawTargetUrl, safeOrigin);
+        if (parsedTarget.origin !== safeOrigin) {
+          parsedTarget = new URL(fallbackPath, safeOrigin);
+        }
+      } catch {
+        parsedTarget = new URL(fallbackPath, safeOrigin);
+      }
+      const safeTargetUrl = `${parsedTarget.pathname}${parsedTarget.search}${parsedTarget.hash}`;
       const normalizedTarget = normalize(parsedTarget.pathname);
       for (const client of windowClients) {
         if ('focus' in client) {
-          const clientPath = new URL(client.url).pathname;
-          if (normalize(clientPath) === normalizedTarget) {
-            try {
-              if (cleanOrderId) {
-                client.postMessage({ type: 'OPEN_ORDER_TRACKER', orderId: cleanOrderId, url: targetUrl });
-              }
-            } catch {}
-            return client.focus();
-          }
+          try {
+            const parsedClient = new URL(client.url, safeOrigin);
+            if (parsedClient.origin === parsedTarget.origin && normalize(parsedClient.pathname) === normalizedTarget) {
+              try {
+                if (cleanOrderId) {
+                  client.postMessage({ type: 'OPEN_ORDER_TRACKER', orderId: cleanOrderId, url: safeTargetUrl });
+                }
+              } catch {}
+              return client.focus();
+            }
+          } catch {}
         }
       }
       if (clients.openWindow) {
@@ -308,7 +322,7 @@ self.addEventListener('message', (event) => {
   if (event.data.type === 'SHOW_NOTIFICATION') {
     const { title, options } = event.data;
     const defaultIcon = options?.icon || '/icon-192.png';
-    self.registration.showNotification(title, {
+    const notifPromise = self.registration.showNotification(title, {
       icon: defaultIcon,
       badge: defaultIcon,
       renotify: true,
@@ -319,5 +333,8 @@ self.addEventListener('message', (event) => {
       ],
       ...options
     });
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(notifPromise);
+    }
   }
 });

@@ -29,12 +29,6 @@ export async function onRequest(context) {
     // Must read rawBody as pure unparsed text to preserve exact byte sequence for signature validation
     const rawBody = await request.text();
 
-    const isValid = verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env);
-    if (!isValid) {
-      console.warn('[Cashfree Webhook] Invalid signature rejected');
-      return jsonResponse({ error: 'Unauthorized', message: 'Invalid webhook signature' }, 401);
-    }
-
     let payload = {};
     try {
       payload = JSON.parse(rawBody);
@@ -42,7 +36,15 @@ export async function onRequest(context) {
       payload = {};
     }
 
-    const eventType = payload.type || '';
+    const eventType = String(payload.type || payload.event || '').trim();
+    const webhookScope = eventType.toUpperCase().startsWith('TRANSFER_') ? 'payout' : 'pg';
+
+    const isValid = verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env, webhookScope);
+    if (!isValid) {
+      console.warn('[Cashfree Webhook] Invalid signature rejected');
+      return jsonResponse({ error: 'Unauthorized', message: 'Invalid webhook signature' }, 401);
+    }
+
     const eventData = payload.data || {};
 
     // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, TRANSFER_REVERSED, etc.)
@@ -230,6 +232,12 @@ export async function onRequest(context) {
         .replace(/^(?:order_|taj_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
+      const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
+        (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
+      const isTestWebhook = !isProdEnv && Boolean(
+        env?.NODE_ENV === 'test' ||
+        (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
+      );
       let recordedRefund = null;
       try {
         recordedRefund = await recordVerifiedCashfreeRefund({
@@ -240,15 +248,25 @@ export async function onRequest(context) {
           refundArn,
           refundAmount,
           cleanOrderId,
-          env
+          env,
+          sb: (isTestWebhook && context?.sb) ? context.sb : null
         });
 
+        if (recordedRefund?.idempotent) {
+          return jsonResponse({
+            success: true,
+            orderId: cleanOrderId,
+            refundId,
+            refundStatus,
+            idempotent: true,
+            message: 'Duplicate or stale refund webhook acknowledged.'
+          }, 200);
+        }
+
         if (!recordedRefund?.updated) {
-          const isProdEnv = (env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production') ||
-            (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'));
           const isTestWithoutDb = Boolean(
-            !isProdEnv &&
-            (env?.NODE_ENV === 'test' || (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')) &&
+            isTestWebhook &&
+            !context?.sb &&
             (!env?.SUPABASE_URL && !env?.VITE_SUPABASE_URL && !process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {

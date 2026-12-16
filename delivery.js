@@ -230,6 +230,7 @@ const initDeliveryApp = () => {
   let activeTab = getPersistedRiderTab() || 'ready'; // 'ready' (Kitchen), 'active' (Transit), 'delivered' (Done), 'earnings' (Payouts)
   let isDutyOn = typeof localStorage !== 'undefined' ? (localStorage.getItem('quickbite_rider_duty_on') !== 'false') : true;
   let activeConfirmOrder = null;
+  let confirmModalSessionGen = 0;
   let pendingBagOrder = null;
   const DOORSTEP_UPI_ENABLED = true; // Enabled for dynamic PhonePe / UPI QR collection at customer doorstep
   let currentDoorstepPaymentMode = 'cash';
@@ -4089,6 +4090,7 @@ const initDeliveryApp = () => {
   }
 
   function resetDoorstepModalState() {
+    confirmModalSessionGen += 1;
     stopDoorstepPaymentPolling();
     currentDoorstepCashfreeSession = null;
     isSubmittingDelivery = false;
@@ -4163,12 +4165,26 @@ const initDeliveryApp = () => {
     }
   }
 
+  function normalizeConfirmOrderId(orderId) {
+    return String(orderId || '').trim().replace(/^#+/, '');
+  }
+
+  function isActiveConfirmModalSession(capturedModalGen, expectedOrderId) {
+    if (capturedModalGen !== confirmModalSessionGen) return false;
+    if (!activeConfirmOrder) return false;
+    const currentId = normalizeConfirmOrderId(activeConfirmOrder.id);
+    if (expectedOrderId && currentId !== expectedOrderId) return false;
+    return true;
+  }
+
   function startDoorstepPaymentPolling(cfOrderId, orderId) {
     stopDoorstepPaymentPolling();
     if (!cfOrderId) return;
+    const capturedModalGen = confirmModalSessionGen;
+    const expectedOrderId = normalizeConfirmOrderId(orderId || activeConfirmOrder?.id);
     const pollStart = Date.now();
     doorstepPollTimer = setInterval(async () => {
-      if (!activeConfirmOrder || currentDoorstepPaymentMode !== 'upi') {
+      if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId) || currentDoorstepPaymentMode !== 'upi') {
         stopDoorstepPaymentPolling();
         return;
       }
@@ -4182,10 +4198,16 @@ const initDeliveryApp = () => {
 
   async function verifyDoorstepPaymentStatus(cfOrderId, orderId, announce = false) {
     if (!cfOrderId) return;
+    const capturedModalGen = confirmModalSessionGen;
+    const expectedOrderId = normalizeConfirmOrderId(orderId || activeConfirmOrder?.id);
     try {
       let riderToken = (typeof ensureAdminToken === 'function')
         ? await ensureAdminToken('rider').catch(() => null)
         : null;
+      if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) {
+        stopDoorstepPaymentPolling();
+        return;
+      }
       if (!riderToken && typeof sessionStorage !== 'undefined') {
         riderToken = sessionStorage.getItem('quickbite_rider_token') || sessionStorage.getItem('quickbite_admin_token') || sessionStorage.getItem('quickbite_owner_token') || (typeof localStorage !== 'undefined' ? localStorage.getItem('quickbite_rider_token') : null);
       }
@@ -4202,6 +4224,10 @@ const initDeliveryApp = () => {
         })
       });
       const data = await resp.json().catch(() => ({}));
+      if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) {
+        stopDoorstepPaymentPolling();
+        return;
+      }
       if (resp.ok && data.success && data.paid) {
         stopDoorstepPaymentPolling();
         if (currentDoorstepCashfreeSession) {
@@ -4245,7 +4271,7 @@ const initDeliveryApp = () => {
 
         // Automatically mark delivered immediately upon payment confirmation
         setTimeout(() => {
-          if (formConfirmDelivered && activeConfirmOrder && !isSubmittingDelivery) {
+          if (formConfirmDelivered && isActiveConfirmModalSession(capturedModalGen, expectedOrderId) && !isSubmittingDelivery) {
             if (typeof formConfirmDelivered.requestSubmit === 'function') {
               formConfirmDelivered.requestSubmit();
             } else {
@@ -4264,6 +4290,8 @@ const initDeliveryApp = () => {
   async function openCashfreeDoorstepScanner(order) {
     if (!DOORSTEP_UPI_ENABLED || !order) return;
     if (isOpeningDoorstepScanner) return;
+    const capturedModalGen = confirmModalSessionGen;
+    const expectedOrderId = normalizeConfirmOrderId(order.id);
     isOpeningDoorstepScanner = true;
     const cash = extractCashAmount(order.total);
     if (doorstepUpiAmountBadge) doorstepUpiAmountBadge.textContent = `₹${cash}`;
@@ -4295,6 +4323,7 @@ const initDeliveryApp = () => {
           })
         });
         const data = await resp.json().catch(() => ({}));
+        if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) return;
         if (data && data.alreadyPaid) {
           const paidOrder = {
             ...order,
@@ -4314,6 +4343,7 @@ const initDeliveryApp = () => {
         if (!data || !data.success || !data.paymentSessionId) {
           throw new Error(data?.message || data?.error || 'Could not generate UPI QR');
         }
+        if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) return;
         currentDoorstepCashfreeSession = data;
       }
 
@@ -4333,6 +4363,7 @@ const initDeliveryApp = () => {
             redirectTarget: '_modal',
             mode: cfMode
           });
+          if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) return;
           if (!cfResult?.error && activeConfirmOrder && isCashOnDelivery(activeConfirmOrder)) {
             await verifyDoorstepPaymentStatus(currentDoorstepCashfreeSession.cfOrderId, order.id, true);
           }
@@ -4348,6 +4379,8 @@ const initDeliveryApp = () => {
           qrSrc = await QRCode.toDataURL(qrPayload, { width: 280, margin: 2 });
         }
       }
+
+      if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) return;
 
       if (!qrSrc) {
         throw new Error('QR image could not be generated. Please retry.');
@@ -4373,11 +4406,12 @@ const initDeliveryApp = () => {
         const simulatePaid = typeof window.confirm === 'function'
           ? window.confirm(`[Local Sandbox Mode] Cashfree API keys are in mock mode.\n\nSimulate successful doorstep payment for Order #${order.id}?`)
           : true;
-        if (simulatePaid) {
+        if (simulatePaid && isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) {
           await verifyDoorstepPaymentStatus(currentDoorstepCashfreeSession.cfOrderId, order.id, true);
         }
       }
     } catch (err) {
+      if (!isActiveConfirmModalSession(capturedModalGen, expectedOrderId)) return;
       stopDoorstepPaymentPolling();
       if (doorstepQrLoader) doorstepQrLoader.style.display = 'none';
       if (doorstepUpiLiveStatus) {

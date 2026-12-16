@@ -228,6 +228,7 @@ let reportStatusFilter = 'all';
 // ==============================================================
 // In-flight payout lock tracking to prevent race conditions during 15s polls
 const activeInFlightPayoutPins = new Set();
+const inFlightCornerPayoutIds = new Set();
 const pendingCashfreeTransferRetryNonce = new Map();
 let activeDirectUpiPayout = null;
 const expandedCashPins = new Set();
@@ -6898,8 +6899,8 @@ export async function renderOwnerCornersView(forceFetch = true) {
 
             <div style="display:flex; gap:8px;">
               <input type="text" class="owner-form-input owner-corner-payout-ref" placeholder="UPI / Cash Ref (optional)" style="flex:1; padding:8px 10px; font-size:0.8rem;" data-cid="${escapeHtml(cid)}">
-              <button type="button" class="btn-mark-payout-paid btn-mark-corner-paid" data-cid="${escapeHtml(cid)}" ${unsettledOrders <= 0 && netShare <= 0 ? 'disabled style="opacity:0.55;"' : ''}>
-                <i class="fa-solid fa-check-double"></i> Mark Paid
+              <button type="button" class="btn-mark-payout-paid btn-mark-corner-paid" data-cid="${escapeHtml(cid)}" ${inFlightCornerPayoutIds.has(cid) || (unsettledOrders <= 0 && netShare <= 0) ? 'disabled style="opacity:0.55;"' : ''}>
+                <i class="fa-solid fa-check-double"></i> ${inFlightCornerPayoutIds.has(cid) ? 'Processing...' : 'Mark Paid'}
               </button>
             </div>
           </article>`;
@@ -6920,19 +6921,32 @@ export async function renderOwnerCornersView(forceFetch = true) {
       settleListEl.querySelectorAll('.btn-mark-corner-paid').forEach(btn => {
         btn.addEventListener('click', async () => {
           const cid = btn.getAttribute('data-cid');
+          if (!cid || inFlightCornerPayoutIds.has(cid)) return;
           const card = btn.closest('.owner-corner-settle-card');
           const feeInput = card?.querySelector('.owner-corner-software-fee');
           const refInput = card?.querySelector('.owner-corner-payout-ref');
           const softwareFee = Math.max(0, Number(feeInput?.value) || 0);
           const payoutRef = String(refInput?.value || '').trim();
+          inFlightCornerPayoutIds.add(cid);
           btn.disabled = true;
+          let markSucceeded = false;
           try {
             await dataService.markCornerPaid({ cornerId: cid, softwareFee, payoutRef });
+            markSucceeded = true;
             showToast('✓ Corner payout marked as Paid!', 'success');
-            await renderOwnerCornersView(true);
           } catch (err) {
-            btn.disabled = false;
             showToast(`⚠️ ${err?.message || 'Failed to mark corner paid'}`, 'error');
+          } finally {
+            inFlightCornerPayoutIds.delete(cid);
+          }
+          if (markSucceeded) {
+            await renderOwnerCornersView(true);
+          } else {
+            const safeCid = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(cid) : cid;
+            const liveBtn = settleListEl.querySelector(`.btn-mark-corner-paid[data-cid="${safeCid}"]`) || btn;
+            liveBtn.disabled = false;
+            liveBtn.style.opacity = '';
+            liveBtn.innerHTML = '<i class="fa-solid fa-check-double"></i> Mark Paid';
           }
         });
       });

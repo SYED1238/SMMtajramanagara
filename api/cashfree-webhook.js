@@ -39,12 +39,6 @@ export default async function handler(req, res) {
     
     const rawBody = await readRawBody(req);
 
-    const isValid = verifyCashfreeWebhookSignature(signature, rawBody, timestamp);
-    if (!isValid) {
-      console.warn('[Cashfree Webhook] Invalid signature rejected');
-      return res.status(401).json({ error: 'Unauthorized', message: 'Invalid webhook signature' });
-    }
-
     let payload = {};
     try {
       payload = typeof req.body === 'object' && !Buffer.isBuffer(req.body) && req.body !== null
@@ -53,7 +47,16 @@ export default async function handler(req, res) {
     } catch {
       payload = {};
     }
-    const eventType = payload.type || '';
+    const env = req.__testEnv || process.env;
+    const eventType = String(payload.type || payload.event || '').trim();
+    const webhookScope = eventType.toUpperCase().startsWith('TRANSFER_') ? 'payout' : 'pg';
+
+    const isValid = verifyCashfreeWebhookSignature(signature, rawBody, timestamp, req.__testEnv || null, webhookScope);
+    if (!isValid) {
+      console.warn('[Cashfree Webhook] Invalid signature rejected');
+      return res.status(401).json({ error: 'Unauthorized', message: 'Invalid webhook signature' });
+    }
+
     const eventData = payload.data || {};
 
     // Process payout transfer webhooks (TRANSFER_SUCCESS, TRANSFER_FAILED, TRANSFER_REVERSED, etc.)
@@ -64,14 +67,15 @@ export default async function handler(req, res) {
       const utr = String(transferObj.transfer_utr || transferObj.utr || eventData.transfer_utr || eventData.utr || '');
       const amount = Number(transferObj.transfer_amount || transferObj.amount || eventData.transfer_amount || eventData.amount || 0);
 
-      const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
-      const isTestWebhook = !isProdEnv && process.env?.NODE_ENV === 'test';
+      const isProdEnv = env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production';
+      const isTestWebhook = !isProdEnv && env?.NODE_ENV === 'test';
 
       try {
         const payoutRec = await recordVerifiedCashfreePayoutWebhook({
           transferId,
           transferStatus,
           amount,
+          env: req.__testEnv || null,
           sb: (isTestWebhook && req?.sb) ? req.sb : null
         });
         if (payoutRec?.updated) {
@@ -134,8 +138,8 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'Invalid Order ID in webhook event' });
       }
 
-      const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
-      const isTestWebhook = !isProdEnv && process.env?.NODE_ENV === 'test';
+      const isProdEnv = env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production';
+      const isTestWebhook = !isProdEnv && env?.NODE_ENV === 'test';
 
       // Safe update in Supabase if server-side client is available
       try {
@@ -144,6 +148,7 @@ export default async function handler(req, res) {
           cfPaymentId,
           paymentAmount,
           cleanOrderId,
+          env: req.__testEnv || null,
           sb: (isTestWebhook && req?.sb) ? req.sb : null
         });
 
@@ -230,6 +235,8 @@ export default async function handler(req, res) {
         .replace(/^(?:order_|taj_|qb_|doorstep_|midpay_|cf_)+/, '')
         .replace(/_\d{4}$/, '');
 
+      const isProdEnv = env?.NODE_ENV === 'production' || env?.ENVIRONMENT === 'production';
+      const isTestWebhook = !isProdEnv && env?.NODE_ENV === 'test';
       let recordedRefund = null;
       try {
         recordedRefund = await recordVerifiedCashfreeRefund({
@@ -239,14 +246,26 @@ export default async function handler(req, res) {
           refundStatus,
           refundArn,
           refundAmount,
-          cleanOrderId
+          cleanOrderId,
+          env: req.__testEnv || null,
+          sb: (isTestWebhook && req?.sb) ? req.sb : null
         });
 
+        if (recordedRefund?.idempotent) {
+          return res.status(200).json({
+            success: true,
+            orderId: cleanOrderId,
+            refundId,
+            refundStatus,
+            idempotent: true,
+            message: 'Duplicate or stale refund webhook acknowledged.'
+          });
+        }
+
         if (!recordedRefund?.updated) {
-          const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
           const isTestWithoutDb = Boolean(
-            !isProdEnv &&
-            process.env?.NODE_ENV === 'test' &&
+            isTestWebhook &&
+            !req?.sb &&
             (!process.env?.SUPABASE_URL && !process.env?.VITE_SUPABASE_URL)
           );
           if (!isTestWithoutDb) {

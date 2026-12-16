@@ -70,6 +70,12 @@ export async function onRequest(context) {
       (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test')
     );
     const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
+    if (!(isTestEnv && context?.sb) && !(supabaseUrl && serviceKey) && !isTestEnv) {
+      return jsonResponse({
+        error: 'Service Unavailable',
+        message: 'Database credentials missing; cannot verify order for QR generation'
+      }, 503, Object.fromEntries(corsHeaders.entries()));
+    }
     if ((isTestEnv && context?.sb) || (supabaseUrl && serviceKey)) {
       try {
         if (isTestEnv && context?.sb) {

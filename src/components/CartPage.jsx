@@ -800,12 +800,13 @@ export function CartPage({
               return;
             }
           } catch {
-            if (isRecoveryTimerActive) {
-              const waitMsg = '⏳ Verifying your previous online payment. Please wait a few seconds before trying again.';
-              onNotify?.(waitMsg);
-              setCheckoutError(waitMsg);
-              return;
-            }
+            onStartOnlinePaymentPoller?.(pendingDraft, pendingDraft.id, pendingDraft.cfOrderId, pendingDraft.trackingToken || '');
+            const waitMsg = isRecoveryTimerActive
+              ? '⏳ Verifying your previous online payment. Please wait a few seconds before trying again.'
+              : `⏳ Could not finish checking your previous payment for ${pendingDraft.id}. Reconciling — please wait a moment before retrying.`;
+            onNotify?.(waitMsg);
+            setCheckoutError(waitMsg);
+            return;
           }
         } else if (isRecoveryTimerActive) {
           const waitMsg = '⏳ Verifying your previous online payment. Please wait a few seconds before trying again.';

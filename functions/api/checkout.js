@@ -559,6 +559,14 @@ export async function onRequest(context) {
         return jsonResponse({ error: 'Kitchen availability cannot be verified. Please retry in a moment.' }, 503, Object.fromEntries(corsHeaders.entries()));
       }
       const cornerMeta = cornerId ? cornersMap.get(cornerId) : null;
+      if (!allowTestOverrides && cornerId && !cornerMeta) {
+        return jsonResponse({
+          error: 'Corner Closed',
+          message: 'This food corner is currently unavailable and not accepting orders.',
+          cornerClosed: true,
+          cornerId
+        }, 400, Object.fromEntries(corsHeaders.entries()));
+      }
       if (cornerMeta && (!cornerMeta.isEnabledByKitchen || !cornerMeta.isOpenByCorner)) {
         return jsonResponse({
           error: 'Corner Closed',
@@ -604,17 +612,21 @@ export async function onRequest(context) {
 
       if (cornerMeta && cornerMeta.cornerType === 'outside') {
         const pricingRow = cornerPricingMap.get(String(matchedDish?.id || itemId || ''));
-        if (portionSel?.portion && portionSel.portion.cornerPrice !== undefined) {
-          cornerPrice = Math.max(0, Number(portionSel.portion.cornerPrice) || 0);
-          ownerMarkup = Math.max(0, Number(portionSel.portion.ownerMarkup ?? 0) || 0);
+        const portionCp = portionSel?.portion ? Number(portionSel.portion.cornerPrice) : NaN;
+        const pricingRowCp = pricingRow ? Number(pricingRow.corner_price ?? pricingRow.cornerPrice) : NaN;
+        const rawDishCp = matchedDish?.corner_price ?? matchedDish?.cornerPrice ?? (allowTestOverrides ? item.cornerPrice : undefined);
+        const dishCp = rawDishCp !== undefined && rawDishCp !== null && rawDishCp !== '' ? Number(rawDishCp) : NaN;
+        if (portionSel?.portion && Number.isFinite(portionCp) && portionCp > 0) {
+          cornerPrice = Math.round(portionCp);
+          ownerMarkup = Math.max(0, Math.round(Number(portionSel.portion.ownerMarkup ?? 0) || 0));
           authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
-        } else if (pricingRow && !portionSel?.portion) {
-          cornerPrice = Math.max(0, Number(pricingRow.corner_price ?? pricingRow.cornerPrice ?? 0));
-          ownerMarkup = Math.max(0, Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0));
+        } else if (pricingRow && !portionSel?.portion && Number.isFinite(pricingRowCp) && pricingRowCp > 0) {
+          cornerPrice = Math.round(pricingRowCp);
+          ownerMarkup = Math.max(0, Math.round(Number(pricingRow.owner_markup ?? pricingRow.ownerMarkup ?? 0) || 0));
           authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
-        } else if (!portionSel?.portion && (matchedDish?.corner_price !== undefined || matchedDish?.cornerPrice !== undefined || (allowTestOverrides && item.cornerPrice !== undefined))) {
-          cornerPrice = Math.max(0, Number(matchedDish?.corner_price ?? matchedDish?.cornerPrice ?? item.cornerPrice ?? authoritativePrice));
-          ownerMarkup = Math.max(0, Number(matchedDish?.owner_markup ?? matchedDish?.ownerMarkup ?? item.ownerMarkup ?? 0));
+        } else if (!portionSel?.portion && Number.isFinite(dishCp) && dishCp > 0) {
+          cornerPrice = Math.round(dishCp);
+          ownerMarkup = Math.max(0, Math.round(Number(matchedDish?.owner_markup ?? matchedDish?.ownerMarkup ?? (allowTestOverrides ? item.ownerMarkup : 0) ?? 0) || 0));
           authoritativePrice = Math.max(1, cornerPrice + ownerMarkup);
         } else {
           cornerPrice = authoritativePrice;
@@ -776,8 +788,14 @@ export async function onRequest(context) {
       const rawLat = Number(lat ?? body?.lat ?? body?.deliveryLat);
       const rawLng = Number(lng ?? body?.lng ?? body?.deliveryLng);
 
-      if (!Number.isFinite(rawLat) || !Number.isFinite(rawLng) || (rawLat === 0 && rawLng === 0)) {
-        return jsonResponse({ error: 'Delivery pin coordinates are required to verify delivery distance' }, 400, Object.fromEntries(corsHeaders.entries()));
+      if (
+        !Number.isFinite(rawLat) ||
+        !Number.isFinite(rawLng) ||
+        rawLat < -90 || rawLat > 90 ||
+        rawLng < -180 || rawLng > 180 ||
+        (rawLat === 0 && rawLng === 0)
+      ) {
+        return jsonResponse({ error: 'Valid delivery pin coordinates are required to verify delivery distance' }, 400, Object.fromEntries(corsHeaders.entries()));
       }
 
       customerCoords = { lat: rawLat, lng: rawLng };

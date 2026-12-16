@@ -83,7 +83,7 @@ export function normalizePortionEntry(key, rawEntry) {
     label: canonicalKey === 'half' ? 'Half' : 'Full',
     price,
     ...(originalPrice !== null ? { originalPrice } : {}),
-    ...(cornerPrice !== undefined ? { cornerPrice, ownerMarkup: ownerMarkup || 0 } : {}),
+    ...(cornerPrice !== undefined && cornerPrice > 0 ? { cornerPrice, ownerMarkup: ownerMarkup || 0 } : {}),
     inStock
   };
 }
@@ -101,8 +101,8 @@ function sanitizeLegacyDishSnapshot(dish) {
     cornerId: (dish.cornerId ?? dish.corner_id) ? String(dish.cornerId ?? dish.corner_id).trim().toLowerCase() : null,
     price,
     originalPrice: (orig !== null && orig > price) ? orig : null,
-    ...(dish.cornerPrice !== undefined || dish.corner_price !== undefined ? {
-      cornerPrice: Math.max(0, Math.round(Number(dish.cornerPrice ?? dish.corner_price) || 0)),
+    ...((Number(dish.cornerPrice ?? dish.corner_price) > 0) ? {
+      cornerPrice: Math.round(Number(dish.cornerPrice ?? dish.corner_price)),
       ownerMarkup: Math.max(0, Math.round(Number(dish.ownerMarkup ?? dish.owner_markup) || 0))
     } : {}),
     inStock: dish.rawInStock !== undefined ? dish.rawInStock !== false : (dish.inStock !== false && dish.in_stock !== false),

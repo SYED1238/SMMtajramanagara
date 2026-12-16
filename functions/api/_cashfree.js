@@ -25,7 +25,7 @@ export function getCashfreeConfig(env = null) {
   const payoutAppId = readEnv('CASHFREE_PAYOUT_APP_ID') || '';
   const payoutSecretKey = readEnv('CASHFREE_PAYOUT_SECRET_KEY') || '';
   const payoutExplicitlyDisabled = readEnv('CASHFREE_PAYOUT_ENABLED') === 'false';
-  const payoutWebhookSecret = readEnv('CASHFREE_PAYOUT_WEBHOOK_SECRET') || payoutSecretKey || webhookSecret;
+  const payoutWebhookSecret = readEnv('CASHFREE_PAYOUT_WEBHOOK_SECRET') || payoutSecretKey || '';
   const payoutPublicKey = String(readEnv('CASHFREE_PAYOUT_PUBLIC_KEY') || '')
     .replace(/^["']|["']$/g, '')
     .replace(/\\n/g, '\n')
@@ -321,6 +321,7 @@ export async function recordVerifiedCashfreePayment({
   cfPaymentId,
   paymentAmount,
   cleanOrderId = '',
+  allowOrderIdFallback = true,
   env = null,
   sb: providedSb = null,
   context = null
@@ -521,11 +522,17 @@ export async function recordVerifiedCashfreeRefund({
   refundArn,
   refundAmount,
   cleanOrderId = '',
-  env = null
+  env = null,
+  sb: providedSb = null
 }) {
-  const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
-  if (!supabaseUrl || !serviceKey) {
-    return { updated: false, order: null };
+  let sb = providedSb;
+  if (!sb) {
+    const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(env);
+    if (!supabaseUrl || !serviceKey) {
+      return { updated: false, order: null };
+    }
+    const { createClient } = await import('@supabase/supabase-js');
+    sb = createClient(supabaseUrl, serviceKey);
   }
 
   const safeCfOrderId = String(cfOrderId || '').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -533,9 +540,6 @@ export async function recordVerifiedCashfreeRefund({
   if (!safeCfOrderId && !safeOrderId) {
     return { updated: false, order: null };
   }
-
-  const { createClient } = await import('@supabase/supabase-js');
-  const sb = createClient(supabaseUrl, serviceKey);
 
   let existingOrder = null;
   if (safeCfOrderId) {
@@ -570,6 +574,12 @@ export async function recordVerifiedCashfreeRefund({
     currentAddr = { ...existingOrder.address_details };
   } else if (typeof existingOrder.address_details === 'string') {
     try { currentAddr = JSON.parse(existingOrder.address_details); } catch {}
+  }
+
+  const isAlreadyCfRefunded = String(existingOrder.cf_payment_status || '').toUpperCase() === 'REFUNDED';
+  const isAlreadyRefundSuccess = String(currentAddr.refund_status || '').toUpperCase() === 'SUCCESS';
+  if ((isAlreadyCfRefunded && !isSuccess) || (isAlreadyRefundSuccess && isPending)) {
+    return { updated: false, idempotent: true, staleIgnored: true, order: existingOrder };
   }
 
   const refundDetails = {
@@ -770,15 +780,28 @@ function safeCompare(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env = null) {
+export function verifyCashfreeWebhookSignature(signature, rawBody, timestamp, env = null, scope = 'auto') {
   const cfg = getCashfreeConfig(env);
-
-  const candidateSecrets = Array.from(new Set([
-    cfg.webhookSecret,
-    cfg.payoutWebhookSecret,
-    cfg.payoutSecretKey,
-    cfg.secretKey
-  ].filter(Boolean)));
+  let resolvedScope = scope;
+  if (!resolvedScope || resolvedScope === 'auto') {
+    try {
+      const parsed = typeof rawBody === 'string' ? JSON.parse(rawBody) : null;
+      const eventType = String(parsed?.type || parsed?.event || '').trim().toUpperCase();
+      resolvedScope = eventType.startsWith('TRANSFER_') ? 'payout' : 'pg';
+    } catch {
+      resolvedScope = 'pg';
+    }
+  }
+  const pgSecrets = [cfg.webhookSecret, cfg.secretKey].filter(Boolean);
+  const dedicatedPayoutSecrets = [cfg.payoutWebhookSecret, cfg.payoutSecretKey].filter(Boolean);
+  const allowTestPayoutFallback = !cfg.isProd && isUnitTestRun(env) && dedicatedPayoutSecrets.length === 0;
+  const candidateSecrets = Array.from(new Set(
+    resolvedScope === 'payout'
+      ? (dedicatedPayoutSecrets.length > 0
+          ? dedicatedPayoutSecrets
+          : (allowTestPayoutFallback ? pgSecrets : []))
+      : pgSecrets
+  ));
 
   if (candidateSecrets.length === 0 || !signature || !timestamp || !rawBody) {
     return false;
@@ -1321,6 +1344,10 @@ export async function recordVerifiedCashfreePayoutWebhook({
   const upperStatus = String(transferStatus || '').toUpperCase();
 
   if (upperStatus === 'SUCCESS') {
+    const snapshot = await loadPayoutRollbackSnapshot(transferId, sb);
+    if (snapshot?.reverted) {
+      return { updated: false, idempotent: true, staleIgnored: true, riderPin, status: upperStatus };
+    }
     let existing = null;
     try {
       const { data } = await sb

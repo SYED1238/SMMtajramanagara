@@ -66,7 +66,11 @@ const OSRM_ROUTE_ENDPOINTS = [
 ];
 
 function isValidCoordPair(lat, lng) {
-  return Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0);
+  return Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 && lat <= 90 &&
+    lng >= -180 && lng <= 180 &&
+    !(lat === 0 && lng === 0);
 }
 
 function isRestaurantOriginCoords(lat, lng) {
@@ -438,9 +442,7 @@ export function resolveOrderDistanceAndRules({
   const safeItems = Array.isArray(items) ? items : [];
   const routing = routingOverride || buildOrderCornerRouting(safeItems, cornersMap, storeSettings);
   const validCoords = customerCoords &&
-    Number.isFinite(Number(customerCoords.lat)) &&
-    Number.isFinite(Number(customerCoords.lng)) &&
-    (Number(customerCoords.lat) !== 0 || Number(customerCoords.lng) !== 0)
+    isValidCoordPair(Number(customerCoords.lat), Number(customerCoords.lng))
     ? { lat: Number(customerCoords.lat), lng: Number(customerCoords.lng) }
     : null;
   const fallbackDist = (roadDistOverride !== null && roadDistOverride !== undefined && Number.isFinite(Number(roadDistOverride)))
@@ -482,7 +484,7 @@ export function resolveOrderDistanceAndRules({
     const cRules = resolveEffectiveCornerDistanceRules(corner, storeSettings);
     const cLat = Number(corner.lat);
     const cLng = Number(corner.lng);
-    const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
+    const hasCornerCoords = isValidCoordPair(cLat, cLng);
     const originLat = hasCornerCoords ? cLat : safeAnchor.lat;
     const originLng = hasCornerCoords ? cLng : safeAnchor.lng;
     const cDistKm = validCoords
@@ -549,9 +551,7 @@ export async function resolveOrderDistanceAndRulesAsync({
   const safeItems = Array.isArray(items) ? items : [];
   const routing = routingOverride || buildOrderCornerRouting(safeItems, cornersMap, storeSettings);
   const validCoords = customerCoords &&
-    Number.isFinite(Number(customerCoords.lat)) &&
-    Number.isFinite(Number(customerCoords.lng)) &&
-    (Number(customerCoords.lat) !== 0 || Number(customerCoords.lng) !== 0)
+    isValidCoordPair(Number(customerCoords.lat), Number(customerCoords.lng))
     ? { lat: Number(customerCoords.lat), lng: Number(customerCoords.lng) }
     : null;
 
@@ -565,7 +565,7 @@ export async function resolveOrderDistanceAndRulesAsync({
         const corner = cornersMap.get(cid);
         const cLat = Number(corner?.lat);
         const cLng = Number(corner?.lng);
-        const hasCornerCoords = Number.isFinite(cLat) && Number.isFinite(cLng) && !(cLat === 0 && cLng === 0);
+        const hasCornerCoords = isValidCoordPair(cLat, cLng);
         const origin = hasCornerCoords ? { lat: cLat, lng: cLng } : safeAnchor;
         originsMap.set(`${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}`, origin);
       }
@@ -1186,15 +1186,16 @@ export function evaluateCornerAwareCheckout({
 
     let mainPromoPart = 0;
     if (mainQualifiesStoreRule) {
+      const remainingMainBudget = Math.max(0, mainCouponEligibleSubtotal - mainDealDiscount);
       if (storeMatchedRule.isFlat) {
         const shareRatio = storeFlatQualifyingSum > 0 ? (mainCouponEligibleSubtotal / storeFlatQualifyingSum) : 0;
         mainPromoPart = Math.min(
-          mainCouponEligibleSubtotal,
+          remainingMainBudget,
           Math.round(storeMatchedRule.flatAmt * shareRatio)
         );
       } else {
         mainPromoPart = Math.min(
-          mainCouponEligibleSubtotal,
+          remainingMainBudget,
           Math.round((mainCouponEligibleSubtotal * storeMatchedRule.pct) / 100)
         );
       }
@@ -1230,7 +1231,8 @@ export function evaluateCornerAwareCheckout({
           rawCornerDisc = Math.min(rawCornerDisc, Math.round(Number(entry.corner.promoMaxAmount)));
         }
       }
-      const capped = Math.max(0, Math.min(rawCornerDisc, entry.cSub));
+      const remainingCornerBudget = Math.max(0, entry.cSub - (Number(cornerAccounting[entry.cid]?.dealDiscount) || 0));
+      const capped = Math.max(0, Math.min(rawCornerDisc, remainingCornerBudget));
       cornersPromoPart += capped;
       if (capped > 0) {
         const split = splitDiscountByBearer(capped, entry.corner.couponBearerMode);
@@ -1249,13 +1251,33 @@ export function evaluateCornerAwareCheckout({
   }
 
   const effectiveDiscount = Math.min(promoDiscount + dealDiscount, subtotal);
+  let remainingDiscountBudget = Math.max(0, effectiveDiscount - (mainPromoDiscount + mainDealDiscount));
   for (const cid of Object.keys(cornerAccounting)) {
     const acc = cornerAccounting[cid];
+    const rawCornerTotal = Math.max(0, (Number(acc.promoDiscount) || 0) + (Number(acc.dealDiscount) || 0));
+    const maxCornerAllowed = Math.max(0, Math.min(acc.customerSales, remainingDiscountBudget));
+    if (rawCornerTotal > maxCornerAllowed) {
+      const ratio = rawCornerTotal > 0 ? (maxCornerAllowed / rawCornerTotal) : 0;
+      acc.dealDiscount = Math.round((Number(acc.dealDiscount) || 0) * ratio);
+      acc.promoDiscount = Math.max(0, maxCornerAllowed - acc.dealDiscount);
+      const resplit = splitDiscountByBearer(maxCornerAllowed, acc.bearerMode);
+      acc.cornerDeduction = resplit.cornerDeduction;
+      acc.ownerDeduction = resplit.ownerDeduction;
+    }
+    if ((acc.cornerDeduction + acc.ownerDeduction) > maxCornerAllowed) {
+      const resplit = splitDiscountByBearer(maxCornerAllowed, acc.bearerMode);
+      acc.cornerDeduction = resplit.cornerDeduction;
+      acc.ownerDeduction = resplit.ownerDeduction;
+    }
     if (acc.cornerDeduction > acc.cornerBaseTotal) {
       const overflow = acc.cornerDeduction - acc.cornerBaseTotal;
       acc.cornerDeduction = acc.cornerBaseTotal;
       acc.ownerDeduction += overflow;
     }
+    if ((acc.cornerDeduction + acc.ownerDeduction) > maxCornerAllowed) {
+      acc.ownerDeduction = Math.max(0, maxCornerAllowed - acc.cornerDeduction);
+    }
+    remainingDiscountBudget = Math.max(0, remainingDiscountBudget - (acc.cornerDeduction + acc.ownerDeduction));
     acc.netCornerShare = Math.max(0, acc.cornerBaseTotal - acc.cornerDeduction);
     acc.netOwnerMarkup = acc.ownerMarkupTotal - acc.ownerDeduction;
   }
@@ -1545,8 +1567,8 @@ export function sanitizeCornerPortalPortionVariants(dish) {
   if (!norm) return null;
   const fallbackCornerRate = Math.max(0, Math.round(Number(dish?.corner_price ?? dish?.cornerPrice ?? dish?.price ?? 0) || 0));
   const portions = norm.portions.map((p) => {
-    const cornerPrice = p.cornerPrice !== undefined
-      ? Math.max(0, Math.round(Number(p.cornerPrice) || 0))
+    const cornerPrice = (p.cornerPrice !== undefined && Number(p.cornerPrice) > 0)
+      ? Math.round(Number(p.cornerPrice))
       : Math.max(0, Math.round(Number(p.price ?? fallbackCornerRate) || 0));
     return {
       key: p.key,

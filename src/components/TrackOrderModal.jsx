@@ -57,7 +57,11 @@ export function TrackOrderModal({
             String(o.id || '').replace(/^#+/, '') === cleanPref ||
             String(o.rawId || '').replace(/^#+/, '') === cleanPref
         );
-        if (hit) setSelectedId(hit.id);
+        if (hit) {
+          setSelectedId(hit.id);
+        } else {
+          setSelectedId(null);
+        }
       }
     }
   }, [open, preferredOrderId, orders]);
@@ -66,8 +70,19 @@ export function TrackOrderModal({
 
   if (!open) return null;
 
-  const currentOrder =
-    activeOrders.find((o) => o.id === selectedId) || activeOrders[0] || null;
+  const cleanPreferredOrderId = String(preferredOrderId || '').replace(/^#+/, '').trim();
+  const preferredOrderMatch = cleanPreferredOrderId
+    ? activeOrders.find(
+        (o) =>
+          String(o.id || '').replace(/^#+/, '') === cleanPreferredOrderId ||
+          String(o.rawId || '').replace(/^#+/, '') === cleanPreferredOrderId
+      ) || null
+    : null;
+  const currentOrder = cleanPreferredOrderId
+    ? (preferredOrderMatch
+        ? (activeOrders.find((o) => o.id === selectedId) || preferredOrderMatch)
+        : null)
+    : (activeOrders.find((o) => o.id === selectedId) || activeOrders[0] || null);
   const stageIdx = currentOrder ? currentOrder.stageIndex : 0;
   const hasNotifApi = typeof Notification !== 'undefined';
   const showIosHelper = isIphoneSafariNonStandalone();
@@ -208,7 +223,7 @@ export function TrackOrderModal({
               <div id="tracker-empty-state" className="taj-surface rounded-[22px] p-6 text-center space-y-3">
                 <div className="text-[34px]">🛵</div>
                 <h4 className="text-[16px] font-extrabold text-[var(--taj-ink)]">
-                  No Active Orders Right Now
+                  {cleanPreferredOrderId ? `Order #${cleanPreferredOrderId} Not Found` : 'No Active Orders Right Now'}
                 </h4>
                 <p className="text-[12px] text-[var(--taj-ink-muted)]">
                   Once you place an order, follow all 5 live SMM Taj Imperia kitchen &amp; delivery steps here.

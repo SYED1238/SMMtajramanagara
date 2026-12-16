@@ -62,9 +62,16 @@ export default async function handler(req, res) {
 
     let existingAddrDetails = {};
     let sbClient = null;
-    const isProdEnv = process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production';
-    const isTestEnv = !isProdEnv && process.env?.NODE_ENV === 'test';
-    const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(req.__testEnv || process.env);
+    const envObj = req.__testEnv || process.env;
+    const isProdEnv = envObj?.NODE_ENV === 'production' || envObj?.ENVIRONMENT === 'production';
+    const isTestEnv = !isProdEnv && envObj?.NODE_ENV === 'test';
+    const { supabaseUrl, serviceKey } = getSupabaseServiceCreds(envObj);
+    if (!(isTestEnv && req?.sb) && !(supabaseUrl && serviceKey) && !isTestEnv) {
+      return res.status(503).json({
+        error: 'Service Unavailable',
+        message: 'Database credentials missing; cannot verify order for QR generation'
+      });
+    }
     if ((isTestEnv && req?.sb) || (supabaseUrl && serviceKey)) {
       try {
         if (isTestEnv && req?.sb) {
@@ -143,7 +150,8 @@ export default async function handler(req, res) {
     const qrResult = await generateDoorstepUpiQr({
       orderId: targetOrderId,
       amount: verifiedAmount,
-      customerName: targetCustomerName
+      customerName: targetCustomerName,
+      env: envObj
     });
 
     if (!qrResult.success) {

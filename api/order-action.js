@@ -503,7 +503,7 @@ function filterOrdersForRider(orders, riderPin) {
     })
     .map(o => {
       const assigned = String(o.assigned_rider_pin || o.assignedRiderPin || '').trim();
-      const copy = (!assigned && o.status !== 'on_the_way')
+      const copy = !assigned
         ? redactUnassignedOrderPiiForRider(o)
         : { ...o };
       delete copy.tracking_token;
@@ -1520,9 +1520,9 @@ async function triggerAutomaticRefundForCancelledOrder({ sb, order, claimedOrder
     }
   } else {
     refundInfo = {
-      refund_status: 'INITIATED',
+      refund_status: 'PENDING_REVIEW',
       refund_initiated_at: Date.now(),
-      refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
+      refund_message: 'Refund queued for manual review (missing payment gateway order reference).'
     };
   }
 
@@ -1540,6 +1540,8 @@ async function triggerAutomaticRefundForCancelledOrder({ sb, order, claimedOrder
     const refundUpdate = { address_details: finalAddr };
     if (refundInfo.refund_status === 'SUCCESS' || refundInfo.refund_status === 'PENDING' || refundInfo.refund_status === 'INITIATED') {
       refundUpdate.cf_payment_status = 'REFUND_INITIATED';
+    } else if (refundInfo.refund_status === 'PENDING_REVIEW') {
+      refundUpdate.cf_payment_status = 'REFUND_PENDING_REVIEW';
     }
     if (sb) {
       await sb.from('orders').update(refundUpdate).or(`id.eq.${cleanId},id.eq.#${cleanId}`);
@@ -2049,16 +2051,25 @@ export default async function handler(req, res) {
       );
       let refundInfo = null;
       if (isPaidOnlineOrder) {
+        const hasProviderOrderId = Boolean(existing.cf_order_id || existing.address_details?.midpayCfOrderId);
         const orderTotalNum = parseFloat(String(existing.total || '0').replace(/[^0-9.]/g, '')) || 0;
-        refundInfo = {
-          refund_status: 'SUCCESS',
-          refund_id: `rf_test_${cleanId}_${Date.now()}`,
-          cf_refund_id: `cf_rf_${Date.now()}`,
-          refund_amount: orderTotalNum,
-          refund_speed: 'INSTANT',
-          refund_initiated_at: Date.now(),
-          refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
-        };
+        if (hasProviderOrderId) {
+          refundInfo = {
+            refund_status: 'SUCCESS',
+            refund_id: `rf_test_${cleanId}_${Date.now()}`,
+            cf_refund_id: `cf_rf_${Date.now()}`,
+            refund_amount: orderTotalNum,
+            refund_speed: 'INSTANT',
+            refund_initiated_at: Date.now(),
+            refund_message: 'Refund initiated — will be credited to your original payment method within an hour.'
+          };
+        } else {
+          refundInfo = {
+            refund_status: 'PENDING_REVIEW',
+            refund_initiated_at: Date.now(),
+            refund_message: 'Refund queued for manual review (missing payment gateway order reference).'
+          };
+        }
       }
 
       const updated = {
@@ -2066,7 +2077,9 @@ export default async function handler(req, res) {
         status: 'cancelled',
         status_label: 'Order Cancelled',
         cancellation_reason: reason || (isStaff ? 'Cancelled by restaurant management' : 'Cancelled by customer'),
-        ...(isPaidOnlineOrder ? { cf_payment_status: 'REFUND_INITIATED' } : {}),
+        ...(isPaidOnlineOrder ? {
+          cf_payment_status: refundInfo?.refund_status === 'PENDING_REVIEW' ? 'REFUND_PENDING_REVIEW' : 'REFUND_INITIATED'
+        } : {}),
         address_details: {
           ...(existing.address_details || {}),
           ...(refundInfo || {})
@@ -2338,8 +2351,15 @@ export default async function handler(req, res) {
           nextAddr.rejectionReason = lobby.cornerStatuses?.[actorCornerId]?.rejectionReason || 'Item(s) out of stock at corner';
           const isPaid = Boolean(existing.is_paid_online || String(existing.payment_status || '').toLowerCase() === 'paid' || existing.cf_payment_id);
           if (isPaid) {
-            nextAddr.refund_status = 'INITIATED';
-            nextAddr.refund_initiated_at = Date.now();
+            const hasProviderOrderId = Boolean(existing.cf_order_id || existing.address_details?.midpayCfOrderId);
+            if (hasProviderOrderId) {
+              nextAddr.refund_status = 'INITIATED';
+              nextAddr.refund_initiated_at = Date.now();
+            } else {
+              nextAddr.refund_status = 'PENDING_REVIEW';
+              nextAddr.refund_initiated_at = Date.now();
+              nextAddr.refund_message = 'Refund queued for manual review (missing payment gateway order reference).';
+            }
           }
         }
         const updated = {
@@ -2352,7 +2372,9 @@ export default async function handler(req, res) {
             cancellation_reason: nextAddr.rejectionReason,
             assigned_rider_pin: null,
             assigned_rider_name: null,
-            ...(nextAddr.refund_status ? { cf_payment_status: 'REFUND_INITIATED' } : {})
+            ...(nextAddr.refund_status ? {
+              cf_payment_status: nextAddr.refund_status === 'PENDING_REVIEW' ? 'REFUND_PENDING_REVIEW' : 'REFUND_INITIATED'
+            } : {})
           } : {}),
           address_details: nextAddr
         };
@@ -2518,6 +2540,9 @@ export default async function handler(req, res) {
             }
             if (inputCash < orderTotal) {
               return res.status(400).json({ error: `Cash collected (₹${inputCash}) is less than payable order total (₹${orderTotal}). Full payment is required for COD delivery.` });
+            }
+            if (orderTotal === 0 && inputCash > 0) {
+              return res.status(400).json({ error: `Cash collected (₹${inputCash}) is not allowed on a ₹0 order.` });
             }
             const maxAllowed = orderTotal + 200;
             if (orderTotal > 0 && inputCash > maxAllowed) {
@@ -4055,6 +4080,9 @@ export default async function handler(req, res) {
             }
             if (cashCollected < orderTotal) {
               return res.status(400).json({ error: `Cash collected (₹${cashCollected}) is less than payable order total (₹${orderTotal}). Full payment is required for COD delivery.` });
+            }
+            if (orderTotal === 0 && cashCollected > 0) {
+              return res.status(400).json({ error: `Cash collected (₹${cashCollected}) is not allowed on a ₹0 order.` });
             }
             const maxAllowed = orderTotal + 200;
             if (orderTotal > 0 && cashCollected > maxAllowed) {
