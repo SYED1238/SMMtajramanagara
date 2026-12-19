@@ -12,5 +12,25 @@
         "4D:A4:8E:A0:71:6D:58:F9:92:DB:1A:67:65:C2:85:73:B4:3C:9D:26:9E:73:C8:3E:4E:19:AE:88:95:B5:7A:3A"
       ]
     }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "in.foodbliz.smm.waiter",
+      "sha256_cert_fingerprints": [
+        "AB:AA:9F:27:FE:FA:AB:85:D1:CF:FB:ED:22:7F:22:BF:75:68:87:22:9E:71:B6:FF:73:D3:EB:F4:36:98:08:84"
+      ]
+    }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "in.foodbliz.smm.kitchen",
+      "sha256_cert_fingerprints": [
+        "B4:A3:D0:28:1F:51:3B:F8:F4:87:77:77:D4:AB:DA:50:FA:75:82:78:30:28:D2:3C:2E:B6:C9:9F:D5:86:DA:97"
+      ]
+    }
   }
 ]

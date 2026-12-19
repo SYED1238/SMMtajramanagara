@@ -237,6 +237,7 @@ const initDeliveryApp = () => {
   const miniMapInstances = new Map();
   let isRiderAlarmRinging = false;
   let riderAlarmInterval = null;
+  let riderNoRiderReRingInterval = null;
   const ringingParcelsQueue = [];
   const knownDeliveryIds = new Set();
   let currentAlertHealthMode = null;
@@ -554,7 +555,9 @@ const initDeliveryApp = () => {
         pauseRiderBreakActivity();
       } else {
         requestWakeLock();
-        restoreRiderGpsState();
+        if (restoreRiderGpsState() && isRiderGpsSyncedAndFresh()) {
+          updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+        }
         if (getSystemNotificationPermission() === 'default') {
           requestSystemNotificationPermission().catch(() => {});
         } else if (getSystemNotificationPermission() === 'denied') {
@@ -648,7 +651,7 @@ const initDeliveryApp = () => {
         pauseRiderBreakActivity();
       } else {
         requestWakeLock();
-        if (restoreRiderGpsState()) {
+        if (restoreRiderGpsState() && isRiderGpsSyncedAndFresh()) {
           updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
         }
         if (!checkAndHandlePendingGpsResync()) {
@@ -699,6 +702,10 @@ const initDeliveryApp = () => {
 
   function lockRiderPortalState({ clearCachedOrders = false, toastMessage = '', toastType = 'info' } = {}) {
     stopRiderAlarm({ acknowledge: false });
+    if (riderNoRiderReRingInterval) {
+      clearInterval(riderNoRiderReRingInterval);
+      riderNoRiderReRingInterval = null;
+    }
     clearNativeRiderTripNotification();
     if (typeof window !== 'undefined') {
       window.__lastVerifiedRider = null;
@@ -1716,7 +1723,7 @@ const initDeliveryApp = () => {
     lastGpsProbeAt = now;
     const probeSeq = ++gpsProbeSeq;
 
-    if (riderLiveLocation.hasGps) {
+    if (riderLiveLocation.hasGps && isRiderGpsSyncedAndFresh()) {
       updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
     } else if (gpsLastFailureReason === 'gps_off') {
       updateGpsStatusBadge('inactive', '📍 GPS Off — Tap to Turn On');
@@ -1929,8 +1936,30 @@ const initDeliveryApp = () => {
     }
   }
 
+  function stopRiderNoRiderReRingLoop() {
+    if (riderNoRiderReRingInterval) {
+      clearInterval(riderNoRiderReRingInterval);
+      riderNoRiderReRingInterval = null;
+    }
+  }
+
+  function startRiderNoRiderReRingLoop() {
+    if (isRiderBreakSilenceActive() || !isStaffSessionActive('rider') || !isDutyOn) return;
+    if (!riderNoRiderReRingInterval && typeof setInterval === 'function') {
+      riderNoRiderReRingInterval = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        if (isRiderBreakSilenceActive() || !isStaffSessionActive('rider') || !isDutyOn) {
+          stopRiderNoRiderReRingLoop();
+          return;
+        }
+        checkRiderNoRiderReRingWaves();
+      }, 10000);
+    }
+  }
+
   function pauseRiderBreakActivity() {
     stopRiderAlarm({ acknowledge: false });
+    stopRiderNoRiderReRingLoop();
     clearNativeRiderTripNotification();
     stopGpsAutoRetryLoop();
     stopNativeOsLocationMonitor();
@@ -1977,13 +2006,15 @@ const initDeliveryApp = () => {
   function resumeRiderDutyActivity() {
     if (!isStaffSessionActive('rider')) return;
     requestWakeLock();
-    if (restoreRiderGpsState()) {
+    if (restoreRiderGpsState() && isRiderGpsSyncedAndFresh()) {
       updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
     }
     initRiderLiveGeolocation(true);
     if (typeof dataService.resumeRiderDutySync === 'function') {
       dataService.resumeRiderDutySync();
     }
+    startRiderNoRiderReRingLoop();
+    checkRiderNoRiderReRingWaves();
   }
 
   function applyRiderDutyUI(onDuty) {
@@ -1995,8 +2026,12 @@ const initDeliveryApp = () => {
     if (isDutyOn) {
       if (riderStatusPill) riderStatusPill.className = 'rider-badge-status online';
       if (riderStatusText) riderStatusText.textContent = 'Online • Active';
+      if (isStaffSessionActive('rider')) {
+        startRiderNoRiderReRingLoop();
+      }
     } else {
       stopRiderAlarm({ acknowledge: false });
+      stopRiderNoRiderReRingLoop();
       if (riderStatusPill) riderStatusPill.className = 'rider-badge-status offline';
       if (riderStatusText) riderStatusText.textContent = 'Offline • On Break';
       if (isRiderBreakSilenceActive()) {
@@ -2270,6 +2305,27 @@ const initDeliveryApp = () => {
     return null;
   }
 
+  function syncReadyPickupButtonsWithGpsState(gpsReady) {
+    if (!riderOrdersList || activeTab !== 'ready') return;
+    const buttons = riderOrdersList.querySelectorAll(
+      '.btn-row-pickup[data-action="start-delivery"]:not(.btn-row-pickup-locked):not(.btn-row-pickup-waiting):not(.btn-row-pickup-out-of-range)'
+    );
+    buttons.forEach((btn) => {
+      if (!btn || btn.disabled) return;
+      btn.classList.toggle('needs-gps-sync', !gpsReady);
+      const iconEl = btn.querySelector('i');
+      if (iconEl) {
+        iconEl.className = `fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}`;
+      }
+      const textEl = btn.querySelector('span');
+      if (textEl) {
+        textEl.textContent = gpsReady ? 'Take Order' : 'Sync GPS & Take Order';
+      }
+      const readyTitle = btn.getAttribute('data-ready-title') || 'One-tap to take order and head to restaurant';
+      btn.title = gpsReady ? readyTitle : 'Tap to Sync Live GPS & Take Order';
+    });
+  }
+
   function updatePickupGpsGateUI() {
     const gateBar = document.getElementById('rider-pickup-gps-gate');
     const gateText = document.getElementById('pickup-gps-gate-text');
@@ -2283,6 +2339,7 @@ const initDeliveryApp = () => {
       if (gateBtnLabel) gateBtnLabel.textContent = 'Re-Sync GPS';
       if (btnSync) btnSync.classList.remove('needs-gps');
       if (fullProfileGps) fullProfileGps.textContent = 'GPS paused while On Break';
+      syncReadyPickupButtonsWithGpsState(isRiderGpsSyncedAndFresh());
       return;
     }
 
@@ -2293,6 +2350,7 @@ const initDeliveryApp = () => {
     if (btnSync) {
       btnSync.classList.toggle('needs-gps', !gpsReady);
     }
+    syncReadyPickupButtonsWithGpsState(gpsReady);
 
     if (!gpsReady) {
       gateBar.className = 'pickup-gps-gate-bar gps-required';
@@ -2421,6 +2479,17 @@ const initDeliveryApp = () => {
   function requestLiveGpsSyncForPickup(onSynced, options = {}) {
     if (!('geolocation' in navigator)) {
       showToast('⚠️ Location Required: GPS is not supported on this device.', 'error');
+      return;
+    }
+
+    if (!options.force && isRiderGpsSyncedAndFresh()) {
+      gpsLastFailureReason = 'none';
+      pendingNativeResolutionCallback = null;
+      stopGpsAutoRetryLoop();
+      updateGpsStatusBadge('active', `Live GPS (±${riderLiveLocation.accuracy}m)`);
+      if (typeof onSynced === 'function') {
+        onSynced();
+      }
       return;
     }
 
@@ -3089,6 +3158,7 @@ const initDeliveryApp = () => {
 
         const isReady = order.status === 'ready_for_pickup';
         const pickupTargets = getOrderPickupTargets(order);
+        const pickupTarget = getNearestOrderPickupTarget(order, riderLiveLocation);
         const outsidePickupStops = pickupTargets.filter(t => t.isOutsideCorner);
         const cornerPickupBadgeHtml = outsidePickupStops.length > 0
           ? `<span class="row-prep-badge" style="background:#FFF7ED; color:#C2410C; border:1px solid #FDBA74;">🏪 ${pickupTargets.length > 1 ? 'Pickups' : 'Pickup'}: ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'SMM Taj Main')).join(' + ')}</span>`
@@ -3122,9 +3192,17 @@ const initDeliveryApp = () => {
             </div>
           `;
         } else {
+          const takeOrderTitle = pickupTargets.length > 1
+            ? `One-tap to take order and head to ${pickupTargets.map(t => escapeHtml(t.isOutsideCorner ? t.name : 'SMM Taj Main')).join(' + ')}`
+            : (pickupTarget?.isOutsideCorner
+              ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}`
+              : 'One-tap to take order and head to restaurant');
+          const readyBtnTitle = gpsReady
+            ? takeOrderTitle
+            : 'Tap to Sync Live GPS & Take Order';
           actionHtml = `
             <div class="row-kitchen-action">
-              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" title="${gpsReady ? (pickupTarget.isOutsideCorner ? `One-tap to take order and head to ${escapeHtml(pickupTarget.name)}` : 'One-tap to take order and head to restaurant') : 'Tap to Sync Live GPS & Take Order'}">
+              <button type="button" class="btn-row-pickup ${!gpsReady ? 'needs-gps-sync' : ''}" data-action="start-delivery" data-id="${safeId}" data-ready-title="${takeOrderTitle}" title="${readyBtnTitle}">
                 <i class="fa-solid ${gpsReady ? 'fa-bolt' : 'fa-location-crosshairs'}"></i>
                 <span>${gpsReady ? 'Take Order' : 'Sync GPS & Take Order'}</span>
               </button>
@@ -3654,6 +3732,9 @@ const initDeliveryApp = () => {
     }
 
     if (!isRiderGpsSyncedAndFresh()) {
+      consumeNativeCachedLocationSnapshot();
+    }
+    if (!isRiderGpsSyncedAndFresh()) {
       showToast('⚠️ Location Required: Please turn on and sync your Live GPS Location to accept an order.', 'error');
       requestLiveGpsSyncForPickup(() => executeOneTapOrderAccept(latestOrder, code, triggerBtn));
       return;
@@ -3790,6 +3871,9 @@ const initDeliveryApp = () => {
     const code = order.pickupCode || String(order.id).replace(/\D/g, '').slice(-4) || cleanId.slice(-4);
 
     // Gate 3: Mandatory Live GPS Location Turn-On & Sync before accepting (works from any distance)
+    if (!isRiderGpsSyncedAndFresh()) {
+      consumeNativeCachedLocationSnapshot();
+    }
     if (!isRiderGpsSyncedAndFresh()) {
       requestLiveGpsSyncForPickup(() => executeOneTapOrderAccept(order, code, triggerBtn));
       return;
@@ -5874,7 +5958,7 @@ const initDeliveryApp = () => {
     if (getRiderCurrentActiveOrder(order.id)) return;
 
     // Suppress audio alerts for stale/historical orders (>2 hours old from ready/update or creation)
-    const refTimestamp = Number(order.updatedAt || order.createdAt || 0);
+    const refTimestamp = Number(order.lastReleasedAt || order.readyAt || order.updatedAt || order.createdAt || 0);
     const orderAge = refTimestamp > 0 ? (Date.now() - refTimestamp) : 0;
     if (orderAge > 2 * 60 * 60 * 1000) return;
 
@@ -6179,7 +6263,7 @@ const initDeliveryApp = () => {
     }
 
     // Suppress audio alerts for stale/historical orders (>2 hours old)
-    const refTimestamp = Number(order.updatedAt || order.createdAt || 0);
+    const refTimestamp = Number(order.lastReleasedAt || order.readyAt || order.updatedAt || order.createdAt || 0);
     const orderAge = refTimestamp > 0 ? (Date.now() - refTimestamp) : 0;
     if (orderAge > 2 * 60 * 60 * 1000) {
       renderPortal();
@@ -6248,9 +6332,18 @@ const initDeliveryApp = () => {
     const assignedPin = String(order?.assignedRiderPin || order?.assigned_rider_pin || payload.assignedRiderPin || '').trim();
     const pickupStage = String(order?.riderPickupStage || order?.addressDetails?.riderPickupStage || payload.riderPickupStage || '').trim();
 
+    if (payload.action === 'rider_released' || payload.action === 'rider_dropped') {
+      clearRiderStatusAlerted(cleanId, 'ready_for_pickup');
+      try {
+        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.clearOrderAlarmAck === 'function') {
+          window.AndroidNative.clearOrderAlarmAck(`#${cleanId}`);
+        }
+      } catch {}
+    }
+
     const isPaidSyncFlag = Boolean(order?.isPaidOnline || order?.is_paid_online || String(order?.paymentStatus || order?.payment_status || '').toLowerCase() === 'paid');
     const syncKey = `${cleanId}:${status}:${assignedPin}:${pickupStage}`;
-    const paymentSyncKey = `${syncKey}:${isPaidSyncFlag ? 1 : 0}`;
+    const paymentSyncKey = `${syncKey}:${isPaidSyncFlag ? 1 : 0}:${payload.action || ''}`;
     const now = Date.now();
     if (now - (recentRiderStatusSyncs.get(paymentSyncKey) || 0) < 3000) return;
     recentRiderStatusSyncs.set(paymentSyncKey, now);
@@ -6317,6 +6410,14 @@ const initDeliveryApp = () => {
         data: { orderId, url: '/delivery.html' },
         onClick: () => {
           stopRiderAlarm();
+          const curOrders = dataService.getOrders();
+          const cur = curOrders.find(o => normalizeId(o.id) === cleanId);
+          if (cur && cur.status === 'ready_for_pickup') {
+            activeTab = 'ready';
+            persistRiderTab('ready');
+            updateActiveTabUI();
+            renderPortal();
+          }
         }
       });
       flashTabTitle(`📦 NEW PARCEL READY ON COUNTER!`);
@@ -6438,7 +6539,7 @@ const initDeliveryApp = () => {
         if (!o || o.status !== 'ready_for_pickup') return false;
         const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
         if (oPin) return false;
-        const refTs = Number(o.updatedAt || o.createdAt || 0);
+        const refTs = Number(o.lastReleasedAt || o.readyAt || o.updatedAt || o.createdAt || 0);
         return !isRiderStatusAlerted(o.id, 'ready_for_pickup') &&
           !ringingParcelsQueue.some(p => normalizeId(p.id) === normalizeId(o.id)) &&
           (!refTs || (nowScan - refTs) < 2 * 60 * 60 * 1000);
@@ -6446,6 +6547,163 @@ const initDeliveryApp = () => {
       if (unalertedReady) {
         handleRiderIncomingOrder(unalertedReady);
       }
+    }
+    if (isDutyOn) {
+      checkRiderNoRiderReRingWaves();
+    }
+  }
+
+  const RIDER_NO_RIDER_WAVES_KEY = 'quickbite_rider_rering_waves';
+  const RIDER_NO_RIDER_INTERVAL_MS = 5 * 60 * 1000;
+  const RIDER_NO_RIDER_MAX_WAVES = 5;
+
+  function parseTimestampFlexibleRider(val) {
+    if (!val) return 0;
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 1000000000) return num;
+    const parsed = new Date(val).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function loadRiderNoRiderWavesMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(RIDER_NO_RIDER_WAVES_KEY) || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const now = Date.now();
+      const cleaned = {};
+      Object.keys(raw).forEach((k) => {
+        if (now - Number(raw[k] || 0) < 24 * 60 * 60 * 1000) {
+          cleaned[k] = Number(raw[k]);
+        }
+      });
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  function isRiderNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return false;
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isNoRiderWaveAlerted === 'function') {
+        if (window.AndroidNative.isNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave))) {
+          return true;
+        }
+      }
+    } catch {}
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    const map = loadRiderNoRiderWavesMap();
+    return Boolean(map[key]);
+  }
+
+  function markRiderNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return;
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    try {
+      const map = loadRiderNoRiderWavesMap();
+      map[key] = Date.now();
+      localStorage.setItem(RIDER_NO_RIDER_WAVES_KEY, JSON.stringify(map));
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.markNoRiderWaveAlerted === 'function') {
+        window.AndroidNative.markNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave));
+      }
+    } catch {}
+  }
+
+  function isRiderInDropCooldown(order, riderPin, nowMs) {
+    if (!order || !riderPin) return false;
+    const drops = Array.isArray(order.droppedRiderPins)
+      ? order.droppedRiderPins
+      : (Array.isArray(order.dropped_rider_pins)
+        ? order.dropped_rider_pins
+        : (Array.isArray(order.addressDetails?.droppedPins) ? order.addressDetails.droppedPins : []));
+    return drops.some((d) => {
+      const dPin = String(d?.pin || d || '').trim();
+      const dTs = parseTimestampFlexibleRider(d?.droppedAt || d?.dropped_at);
+      return dPin === riderPin && dTs > 0 && (nowMs - dTs) < 3 * 60 * 1000;
+    });
+  }
+
+  function checkRiderNoRiderReRingWaves() {
+    if (!isStaffSessionActive('rider') || !isDutyOn || isRiderBreakSilenceActive()) return;
+    syncNativeAcknowledgedRiderAlarms();
+
+    const normalizeId = (id) => String(id || '').trim().replace(/^#/, '');
+    const latestList = dataService.getOrders();
+    const currentRider = dataService.getActiveRider();
+    const myPin = String(currentRider?.pin || '').trim();
+    const now = Date.now();
+
+    let triggeredWaveAlert = false;
+    for (const o of latestList) {
+      if (!o || !o.id || o.status !== 'ready_for_pickup') continue;
+      const oPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      if (oPin) continue;
+      if (getRiderCurrentActiveOrder(o.id)) continue;
+      if (isRiderInDropCooldown(o, myPin, now)) continue;
+
+      const cleanId = normalizeId(o.id);
+      const readyAtMs = parseTimestampFlexibleRider(o.readyAt || o.ready_at || o.addressDetails?.readyAt || o.address_details?.readyAt);
+      const relAtMs = parseTimestampFlexibleRider(o.lastReleasedAt || o.last_released_at || o.addressDetails?.lastReleasedAt || o.address_details?.lastReleasedAt);
+      const anchorMs = Math.max(readyAtMs, relAtMs);
+      if (!anchorMs || now < anchorMs) continue;
+
+      const elapsedMs = now - anchorMs;
+      if (elapsedMs < RIDER_NO_RIDER_INTERVAL_MS || elapsedMs > 2 * 60 * 60 * 1000) continue;
+
+      const wave = Math.min(RIDER_NO_RIDER_MAX_WAVES, Math.floor(elapsedMs / RIDER_NO_RIDER_INTERVAL_MS));
+      if (wave < 1) continue;
+      if (isRiderNoRiderWaveAlerted(cleanId, anchorMs, wave)) continue;
+
+      markRiderNoRiderWaveAlerted(cleanId, anchorMs, wave);
+
+      if (ringingParcelsQueue.some(p => normalizeId(p.id) === cleanId)) {
+        continue;
+      }
+
+      clearRiderStatusAlerted(o.id, 'ready_for_pickup');
+      try {
+        if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.clearOrderAlarmAck === 'function') {
+          window.AndroidNative.clearOrderAlarmAck(`#${cleanId}`);
+        }
+      } catch {}
+
+      if (!triggeredWaveAlert) {
+        startRiderAlarm(o);
+      } else {
+        ringingParcelsQueue.push(o);
+        const titleEl = document.getElementById('rider-alarm-title');
+        if (titleEl && ringingParcelsQueue.length > 1) {
+          titleEl.textContent = `🚨 ${ringingParcelsQueue.length} PARCELS READY FOR PICKUP!`;
+        }
+      }
+
+      const waitMins = Math.max(5, Math.floor(elapsedMs / 60000));
+      const alertCopy = formatRiderIncomingAlertCopy(o);
+      if (!triggeredWaveAlert) {
+        showToast(`🔔 Reminder (${wave}/${RIDER_NO_RIDER_MAX_WAVES}): Parcel waiting ${waitMins}m — tap Accept!`, 'warning');
+        flashTabTitle(`🔔 PARCEL WAITING (${wave}/${RIDER_NO_RIDER_MAX_WAVES})!`);
+      }
+      sendSystemNotification({
+        title: `🔔 Reminder (${wave}/${RIDER_NO_RIDER_MAX_WAVES}) • ${alertCopy.title}`,
+        body: `Waiting ${waitMins}m • ${alertCopy.body}`,
+        tag: `rider-ready-${cleanId}`,
+        soundType: 'kitchen_alarm',
+        data: { orderId: o.id, url: '/delivery.html' },
+        onClick: () => {
+          stopRiderAlarm();
+          const curOrders = dataService.getOrders();
+          const cur = curOrders.find(x => normalizeId(x.id) === cleanId);
+          if (cur && cur.status === 'ready_for_pickup') {
+            activeTab = 'ready';
+            persistRiderTab('ready');
+            updateActiveTabUI();
+            renderPortal();
+          }
+        }
+      });
+      triggeredWaveAlert = true;
     }
   }
 
@@ -7617,6 +7875,7 @@ const initDeliveryApp = () => {
   initRiderAutoUpdateMonitor();
   initialSessionBootPromise = checkRiderSession();
   attachBagInputListeners();
+  startRiderNoRiderReRingLoop();
   markPortalAppBooted();
   if (typeof window !== 'undefined' && window.__pendingNativeAccept && window.__pendingNativeAccept.orderId) {
     const queuedAccept = window.__pendingNativeAccept;

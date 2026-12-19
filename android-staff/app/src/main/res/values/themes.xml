@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SMMStaff" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/smm_olive_gold</item>
+        <item name="colorOnPrimary">@color/smm_warm_cream</item>
+        <item name="android:windowBackground">@color/smm_warm_cream</item>
+    </style>
+
+    <style name="Theme.SMMStaff.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/smm_warm_cream</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/smm_warm_cream</item>
+        <item name="postSplashScreenTheme">@style/Theme.SMMStaff</item>
+    </style>
+</resources>

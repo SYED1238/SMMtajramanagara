@@ -489,6 +489,33 @@
         </div>
       </div>
 
+      <!-- CENTER: 4-Mode Workspace Switcher (Delivery | Dine-In | Parcel | Inventory) -->
+      <div class="admin-workspace-switcher" id="admin-workspace-switcher" role="tablist" aria-label="Admin Workspace Switcher">
+        <button type="button" class="workspace-switch-btn active" id="ws-btn-delivery" data-workspace="delivery" role="tab" aria-selected="true">
+          <i class="fa-solid fa-motorcycle" aria-hidden="true"></i>
+          <span>Delivery</span>
+          <span class="ws-badge ws-badge-delivery" id="ws-badge-delivery" style="display: none;">0</span>
+        </button>
+        <button type="button" class="workspace-switch-btn" id="ws-btn-dine-in" data-workspace="dine-in" role="tab" aria-selected="false">
+          <i class="fa-solid fa-utensils" aria-hidden="true"></i>
+          <span>Dine-In</span>
+          <span class="ws-badge ws-badge-dinein" id="ws-badge-dinein" style="display: none;">0</span>
+        </button>
+        <button type="button" class="workspace-switch-btn" id="ws-btn-parcel" data-workspace="parcel" role="tab" aria-selected="false">
+          <i class="fa-solid fa-bag-shopping" aria-hidden="true"></i>
+          <span>Parcel</span>
+          <span class="ws-badge ws-badge-parcel" id="ws-badge-parcel" style="display: none;">0</span>
+        </button>
+        <button type="button" class="workspace-switch-btn" id="ws-btn-inventory" data-workspace="inventory" role="tab" aria-selected="false">
+          <i class="fa-solid fa-boxes-stacked" aria-hidden="true"></i>
+          <span>Inventory</span>
+          <span class="ws-badge ws-badge-inventory" id="ws-badge-inventory" style="display: none;">
+            <span class="ws-pulse-dot" id="ws-inventory-pulse-dot" style="display: none;" aria-hidden="true"></span>
+            <span id="ws-badge-inventory-count">0</span>
+          </span>
+        </button>
+      </div>
+
       <div class="admin-header-right-group">
         <div class="store-status-pill" id="admin-store-status-pill" style="display: none;">
           <span class="status-pulse-dot" id="header-status-dot"></span>
@@ -981,6 +1008,25 @@
           </button>
           <button type="button" class="btn-overdue-action-view" id="btn-overdue-quick-view">
             <i class="fa-solid fa-receipt"></i> View Details
+          </button>
+        </div>
+      </div>
+
+      <!-- No Rider Assigned Reminder Banner (Triggers every 5m up to 5 times while ready parcel waits with no rider) -->
+      <div class="no-rider-alert-banner" id="no-rider-alert-banner" style="display: none;">
+        <div class="no-rider-banner-icon">
+          <i class="fa-solid fa-motorcycle fa-beat"></i>
+        </div>
+        <div class="no-rider-banner-content">
+          <strong id="no-rider-banner-title">⏳ No Rider Assigned Yet!</strong>
+          <span id="no-rider-banner-sub">Ready parcel is waiting at the counter for an on-duty rider.</span>
+        </div>
+        <div class="no-rider-banner-actions">
+          <button type="button" class="btn-no-rider-stop-alarm" id="btn-no-rider-stop-alarm" style="display: none;">
+            <i class="fa-solid fa-volume-xmark"></i> Stop Alarm
+          </button>
+          <button type="button" class="btn-no-rider-view" id="btn-no-rider-view">
+            <i class="fa-solid fa-receipt"></i> View Order
           </button>
         </div>
       </div>
@@ -2258,6 +2304,1503 @@
       </div>
     </section>
 
+    <!-- ============================================================== -->
+    <!-- DINE-IN VIEW 1: FLOOR TABLES & LIVE SESSION MANAGEMENT         -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-dinein-tables">
+      <div class="admin-view-header">
+        <div>
+          <h1 class="admin-view-title">Dine-In Floor &amp; Tables</h1>
+          <p class="admin-view-sub">Manage live dining sections, punch station-routed KOTs, print bills, and settle tables in real time.</p>
+        </div>
+        <div class="header-cta-group di-header-actions">
+          <button type="button" class="btn btn-secondary-admin" id="btn-di-refresh">
+            <i class="fa-solid fa-rotate"></i> Sync Floor
+          </button>
+        </div>
+      </div>
+
+      <!-- Migration Alert Banner (Shown only if SQL migration 36 hasn't been executed yet) -->
+      <div class="di-migration-banner" id="di-migration-banner" style="display: none;" role="alert">
+        <div class="di-migration-banner-icon"><i class="fa-solid fa-database"></i></div>
+        <div class="di-migration-banner-text">
+          <strong>Database Setup Required for Live Dine-In Sync</strong>
+          <span>Run <code>supabase_migration_36_dine_in_architecture.sql</code> in your Supabase SQL Editor, then click Retry.</span>
+        </div>
+        <button type="button" class="btn btn-brand-primary" id="btn-di-retry-bootstrap">Retry Connection</button>
+      </div>
+
+      <!-- Olive-Gold Gradient Hero Strip (Matches Delivery's Signature Hero Bar) -->
+      <div class="di-hero-strip" id="di-hero-strip">
+        <div class="di-hero-kpis">
+          <div class="di-hero-stat">
+            <span class="di-hero-stat-icon is-free"><i class="fa-regular fa-circle-check"></i></span>
+            <div>
+              <div class="di-hero-stat-label">FREE TABLES</div>
+              <div class="di-hero-stat-val" id="di-kpi-free">0</div>
+            </div>
+          </div>
+          <div class="di-hero-stat">
+            <span class="di-hero-stat-icon is-occupied"><i class="fa-solid fa-utensils"></i></span>
+            <div>
+              <div class="di-hero-stat-label">OCCUPIED TABLES</div>
+              <div class="di-hero-stat-val" id="di-kpi-occupied">0</div>
+            </div>
+          </div>
+          <div class="di-hero-stat">
+            <span class="di-hero-stat-icon is-billed"><i class="fa-solid fa-file-invoice"></i></span>
+            <div>
+              <div class="di-hero-stat-label">BILLED TABLES</div>
+              <div class="di-hero-stat-val" id="di-kpi-billed">0</div>
+            </div>
+          </div>
+          <div class="di-hero-stat">
+            <span class="di-hero-stat-icon is-value"><i class="fa-solid fa-indian-rupee-sign"></i></span>
+            <div>
+              <div class="di-hero-stat-label">RUNNING FLOOR VALUE</div>
+              <div class="di-hero-stat-val" id="di-kpi-floor-value">₹0</div>
+            </div>
+          </div>
+        </div>
+        <div class="di-hero-actions">
+          <button type="button" class="di-hero-btn" id="btn-di-add-section">
+            <i class="fa-solid fa-layer-group"></i> + Add Section
+          </button>
+          <button type="button" class="di-hero-btn di-hero-btn-primary" id="btn-di-add-table">
+            <i class="fa-solid fa-plus"></i> + Add Table
+          </button>
+        </div>
+      </div>
+
+      <!-- 3-Minute Cold-Food Failsafe Strip -->
+      <div class="di-cold-food-strip" id="di-cold-food-alert-strip" style="display: none;" role="alert"></div>
+
+      <!-- Floor Section Filter Pills -->
+      <div class="di-section-pills-bar" id="di-section-filter-pills" role="tablist" aria-label="Filter Floor Sections">
+        <button type="button" class="di-pill active" data-section-id="all">All Sections</button>
+      </div>
+
+      <!-- Dynamic Floor Sections & Table Cards Container -->
+      <div class="di-sections-container" id="di-sections-container"></div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- DINE-IN VIEW 2: STANDALONE DINE-IN MENU & KITCHEN STATIONS     -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-dinein-menu">
+      <div class="admin-view-header">
+        <div>
+          <h1 class="admin-view-title">Dine-In Menu &amp; Kitchen Stations</h1>
+          <p class="admin-view-sub">Standalone Dine-In menu with full categories, dishes, portions, and KOT routing—independent of online Delivery.</p>
+        </div>
+        <div class="header-cta-group">
+          <button type="button" class="btn btn-secondary-admin" id="btn-di-copy-from-delivery">
+            <i class="fa-solid fa-copy"></i> Copy from Delivery
+          </button>
+          <button type="button" class="btn btn-brand-primary" id="btn-di-add-dish">
+            <i class="fa-solid fa-plus"></i> Add Dish
+          </button>
+        </div>
+      </div>
+
+      <div class="di-menu-toolbar-card">
+        <div class="di-menu-search-row">
+          <div class="orders-search-input-wrap di-menu-search-wrap">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" id="di-menu-search-input" placeholder="Search Dine-In dishes, variants, or stations...">
+            <button type="button" class="btn-clear-search" id="btn-di-menu-clear-search" style="display: none;" aria-label="Clear Dine-In menu search">✕</button>
+          </div>
+          <div class="di-station-pills" id="di-menu-station-pills">
+            <button type="button" class="di-pill active" data-station="all">All Stations</button>
+            <button type="button" class="di-pill" data-station="Main Kitchen">Main Kitchen</button>
+            <button type="button" class="di-pill" data-station="Tandoor">Tandoor</button>
+            <button type="button" class="di-pill" data-station="Beverages">Beverages</button>
+            <button type="button" class="di-pill" data-station="Desserts">Desserts</button>
+          </div>
+        </div>
+        <div class="di-category-bar">
+          <div class="di-category-pills" id="di-menu-category-pills">
+            <button type="button" class="di-cat-pill active" data-category="all">All Categories</button>
+          </div>
+          <div class="di-cat-mgmt-actions">
+            <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-di-add-category">
+              <i class="fa-solid fa-folder-plus"></i> + Add Category
+            </button>
+            <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-di-manage-categories">
+              <i class="fa-solid fa-sliders"></i> Manage Categories
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="di-menu-empty-state" id="di-menu-empty-state" style="display: none;">
+        <div class="di-menu-empty-icon"><i class="fa-solid fa-utensils"></i></div>
+        <h3 id="di-menu-empty-title">Set Up Your Independent Dine-In Menu</h3>
+        <p id="di-menu-empty-sub">Start instantly by cloning your existing Delivery menu (prices, photos, portions &amp; categories) or build a fresh Dine-In menu from scratch.</p>
+        <div class="di-menu-empty-actions">
+          <button type="button" class="btn btn-brand-primary" id="btn-di-empty-copy-delivery">
+            <i class="fa-solid fa-copy"></i> Copy Full Menu from Delivery
+          </button>
+          <button type="button" class="btn btn-secondary-admin" id="btn-di-empty-create-scratch">
+            <i class="fa-solid fa-plus"></i> Create Dine-In Menu from Scratch
+          </button>
+        </div>
+      </div>
+
+      <div class="di-menu-list-card" id="di-menu-list-card">
+        <div class="di-menu-table-head">
+          <span>Dish &amp; Category</span>
+          <span>Dine-In Price (₹)</span>
+          <span>KOT Station</span>
+          <span>Dine-In Active</span>
+          <span>Actions</span>
+        </div>
+        <div class="di-menu-rows" id="di-menu-rows"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- DINE-IN VIEW 3: GST, SERVICE CHARGE & EXTRA CHARGES + PREVIEW  -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-dinein-gst">
+      <div class="admin-view-header">
+        <div>
+          <h1 class="admin-view-title">Dine-In GST &amp; Charges</h1>
+          <p class="admin-view-sub">Configure Indian restaurant GST schemes, service charges, custom hall charges, and verify exact rupee math live.</p>
+        </div>
+        <div class="header-cta-group">
+          <button type="button" class="btn btn-brand-primary" id="btn-di-save-gst-top">
+            <i class="fa-solid fa-floppy-disk"></i> Save GST &amp; Charges
+          </button>
+        </div>
+      </div>
+
+      <div class="di-gst-layout">
+        <!-- Left Column: 3 Configuration Cards -->
+        <div class="di-gst-editor-col">
+          <!-- Card 1: GST Configuration -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-percent"></i> GST Configuration</h3>
+                <p>Choose your restaurant GST scheme, tax mode, and statutory bill identifiers.</p>
+              </div>
+              <label class="dinein-toggle-switch" title="Enable GST on Dine-In Bills">
+                <input type="checkbox" id="di-gst-enabled" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+
+            <div class="di-form-grid">
+              <div class="di-field di-field-full">
+                <label for="di-gst-scheme">Tax Scheme</label>
+                <select id="di-gst-scheme">
+                  <option value="regular_5">Regular Standalone (5% — 2.5% CGST + 2.5% SGST)</option>
+                  <option value="specified_18">Specified Hotel Premises (18% — 9% CGST + 9% SGST)</option>
+                  <option value="composition">Composition Scheme (0% charged to customer — Bill of Supply)</option>
+                  <option value="custom">Custom Rate</option>
+                </select>
+              </div>
+
+              <div class="di-field di-field-full">
+                <label>Calculation Mode</label>
+                <div class="di-segmented-control" id="di-gst-mode-group">
+                  <button type="button" class="di-seg-btn active" data-gst-mode="exclusive">Tax Exclusive (Added on Top)</button>
+                  <button type="button" class="di-seg-btn" data-gst-mode="inclusive">Tax Inclusive (Back-Calculated)</button>
+                </div>
+              </div>
+
+              <div class="di-field">
+                <label for="di-cgst-percent">CGST %</label>
+                <input type="number" id="di-cgst-percent" min="0" max="28" step="0.25" value="2.5">
+              </div>
+              <div class="di-field">
+                <label for="di-sgst-percent">SGST %</label>
+                <input type="number" id="di-sgst-percent" min="0" max="28" step="0.25" value="2.5">
+              </div>
+
+              <div class="di-field">
+                <label for="di-gstin">GSTIN</label>
+                <input type="text" id="di-gstin" maxlength="20" placeholder="e.g. 29ABCDE1234F1Z5" style="text-transform: uppercase;">
+              </div>
+              <div class="di-field">
+                <label for="di-fssai">FSSAI No.</label>
+                <input type="text" id="di-fssai" maxlength="20" placeholder="e.g. 11223344556677">
+              </div>
+
+              <div class="di-field">
+                <label for="di-sac-code">SAC Code</label>
+                <input type="text" id="di-sac-code" maxlength="16" value="996331" placeholder="996331">
+              </div>
+              <div class="di-field">
+                <label for="di-invoice-prefix">Invoice Prefix</label>
+                <input type="text" id="di-invoice-prefix" maxlength="24" value="SMM-DIN-" placeholder="SMM-DIN-">
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: Service Charge -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-bell-concierge"></i> Service Charge</h3>
+                <p>Optional dining service charge with guest-request waiver control.</p>
+              </div>
+              <label class="dinein-toggle-switch" title="Enable Service Charge">
+                <input type="checkbox" id="di-sc-enabled">
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+
+            <div class="di-form-grid">
+              <div class="di-field">
+                <label for="di-sc-percent">Service Charge %</label>
+                <input type="number" id="di-sc-percent" min="0" max="25" step="0.5" value="5">
+              </div>
+              <div class="di-field di-checkbox-field">
+                <label class="di-checkbox-label">
+                  <input type="checkbox" id="di-sc-removable" checked>
+                  <span>Allow cashier to remove Service Charge on guest request</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3: Other / Custom Charges & Auto Round-Off -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-receipt"></i> Other / Custom Charges</h3>
+                <p>Add A/C hall cover, bottled water, or live event charges (% or flat ₹).</p>
+              </div>
+              <button type="button" class="btn btn-secondary-admin" id="btn-di-add-extra-charge">
+                <i class="fa-solid fa-plus"></i> + Add Charge
+              </button>
+            </div>
+
+            <div class="di-extra-charges-list" id="di-extra-charges-list"></div>
+
+            <div class="di-roundoff-row">
+              <div>
+                <strong>Auto Round-Off Grand Total to nearest ₹1</strong>
+                <span>Automatically adjusts paise differences to the closest whole rupee.</span>
+              </div>
+              <label class="dinein-toggle-switch" title="Auto Round-Off Grand Total">
+                <input type="checkbox" id="di-auto-round-off" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Card 4: UPI QR & Receipt Footer -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-qrcode"></i> UPI QR &amp; Receipt Footer</h3>
+                <p>Configure your dynamic bill UPI QR code and closing footer message for 80mm thermal receipts.</p>
+              </div>
+              <label class="dinein-toggle-switch" title="Show Dynamic UPI QR Code on Bills">
+                <input type="checkbox" id="di-qr-enabled" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="di-upi-id">UPI ID (VPA)</label>
+                <input type="text" id="di-upi-id" placeholder="e.g. smmtaj@okaxis" maxlength="80">
+              </div>
+              <div class="form-group">
+                <label for="di-upi-payee-name">Payee / Business Name</label>
+                <input type="text" id="di-upi-payee-name" value="SMM Taj Imperia" maxlength="60">
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="di-bill-footer-note">Receipt Footer Note</label>
+              <input type="text" id="di-bill-footer-note" value="Thank you for dining with us!" maxlength="160">
+            </div>
+          </div>
+
+          <div class="di-gst-save-bar">
+            <button type="button" class="btn btn-brand-primary di-save-gst-btn" id="btn-di-save-gst">
+              <i class="fa-solid fa-check"></i> Save GST &amp; Charges
+            </button>
+          </div>
+        </div>
+
+        <!-- Right Column: Sticky Live Sample Thermal Bill Preview -->
+        <aside class="di-gst-preview-col">
+          <div class="di-preview-sticky-wrap">
+            <div class="di-preview-label-row">
+              <span><i class="fa-solid fa-bolt"></i> LIVE SAMPLE BILL PREVIEW</span>
+              <span class="di-preview-sub">Updates as you type</span>
+            </div>
+            <div class="di-thermal-receipt" id="di-live-bill-preview"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- DINE-IN VIEW 4: BILL IT (CASHIER CHECKOUT & DYNAMIC UPI QR)    -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-dinein-bill">
+      <div class="di-hero-strip di-hero-summary di-bill-hero">
+        <div class="di-hero-stats">
+          <div class="di-hero-stat">
+            <span class="di-hero-label">Pending Bills</span>
+            <strong class="di-hero-value">
+              <span id="di-bill-hero-pending-count">0</span> Tables · <span id="di-bill-hero-pending-value">₹0</span>
+            </strong>
+          </div>
+          <div class="di-hero-stat di-hero-stat-wide">
+            <span class="di-hero-label">Settled Today</span>
+            <strong class="di-hero-value" id="di-bill-hero-settled-total">₹0</strong>
+            <div class="di-hero-mode-splits">
+              <span>Cash: <strong id="di-bill-hero-cash">₹0</strong></span>
+              <span>UPI: <strong id="di-bill-hero-upi">₹0</strong></span>
+              <span>Card: <strong id="di-bill-hero-card">₹0</strong></span>
+            </div>
+          </div>
+        </div>
+        <div class="di-hero-actions">
+          <button type="button" class="btn di-btn-hero-gold" id="btn-di-export-csv">
+            <i class="fa-solid fa-file-csv"></i> <span>Export Today's CSV</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="di-bill-subtabs">
+        <button type="button" class="di-pill active" id="btn-di-bill-tab-active" data-bill-tab="active">
+          Active Tables <span class="di-inline-count" id="di-bill-active-tab-count">0</span>
+        </button>
+        <button type="button" class="di-pill" id="btn-di-bill-tab-settled" data-bill-tab="settled">
+          Settled Today <span class="di-inline-count" id="di-bill-settled-tab-count">0</span>
+        </button>
+      </div>
+
+      <div id="di-bill-pane-active" class="di-bill-desk-grid">
+        <div class="di-bill-picker-col">
+          <div class="orders-search-input-wrap di-bill-search-wrap">
+            <i class="fa-solid fa-bolt"></i>
+            <input type="text" id="di-bill-table-search" placeholder="Type table number (e.g. 7, T7, AC-2) &amp; Enter...">
+            <button type="button" class="btn-clear-search" id="btn-di-bill-clear-search" style="display: none;" aria-label="Clear table search">✕</button>
+          </div>
+          <div class="di-station-pills" id="di-bill-status-pills">
+            <button type="button" class="di-pill active" data-bill-filter="all">All Active</button>
+            <button type="button" class="di-pill" data-bill-filter="open">Running</button>
+            <button type="button" class="di-pill" data-bill-filter="billed">Bill Printed</button>
+          </div>
+          <div class="di-bill-table-list" id="di-bill-table-list"></div>
+        </div>
+
+        <div class="di-bill-checkout-col" id="di-bill-checkout-panel">
+          <div class="di-bill-empty-selection" id="di-bill-empty-selection">
+            <i class="fa-solid fa-file-invoice-dollar"></i>
+            <h3>Select an Active Table to Bill</h3>
+            <p>Pick any occupied or bill-printed table on the left, or type its table number above and press Enter.</p>
+          </div>
+
+          <div id="di-bill-selected-wrap" style="display: none;">
+            <div class="di-bill-selected-head" id="di-bill-selected-head">
+              <div>
+                <div class="di-bill-selected-title-row">
+                  <h2 id="di-bill-selected-table-label">Table --</h2>
+                  <span class="di-bill-status-badge" id="di-bill-selected-status">Occupied</span>
+                  <span class="di-bill-invoice-chip" id="di-bill-selected-invoice" style="display: none;">SMM-DIN-0001</span>
+                </div>
+                <p class="di-bill-selected-meta" id="di-bill-selected-meta">Elapsed 0m · 0 KOTs</p>
+              </div>
+              <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-di-bill-toggle-rounds">
+                <i class="fa-solid fa-layer-group"></i> View by KOT Rounds
+              </button>
+            </div>
+
+            <div class="di-bill-items-box" id="di-bill-items-box"></div>
+
+            <div class="di-bill-cashier-controls">
+              <div class="di-bill-discount-row">
+                <label class="di-bill-ctrl-label">Discount</label>
+                <div class="di-bill-discount-inputs">
+                  <select id="di-bill-discount-type" aria-label="Discount type">
+                    <option value="flat">₹ Flat</option>
+                    <option value="percent">% Off</option>
+                  </select>
+                  <input type="number" id="di-bill-discount-value" min="0" step="1" value="0" placeholder="0" aria-label="Discount amount">
+                  <input type="text" id="di-bill-discount-reason" placeholder="Reason (optional, e.g. Regular Guest)" maxlength="80" aria-label="Discount reason">
+                </div>
+              </div>
+
+              <div class="di-bill-sc-waive-row" id="di-bill-sc-waive-row" style="display: none;">
+                <div>
+                  <strong>Remove Service Charge (Guest Request)</strong>
+                  <span>Service Charge is configured as removable on bill desk.</span>
+                </div>
+                <label class="dinein-toggle-switch" title="Remove Service Charge">
+                  <input type="checkbox" id="di-bill-remove-sc">
+                  <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="di-bill-totals-box" id="di-bill-totals-box"></div>
+
+            <div class="di-bill-actions-card">
+              <button type="button" class="btn btn-brand-primary di-bill-fire-btn" id="btn-di-fire-bill-qr">
+                <i class="fa-solid fa-qrcode"></i> Fire Bill &amp; Show QR Receipt
+              </button>
+
+              <div class="di-settle-bar">
+                <div class="di-bill-pay-modes" id="di-bill-pay-modes" role="group" aria-label="Payment Mode">
+                  <button type="button" class="di-pay-mode-btn active" data-pay-mode="cash"><i class="fa-solid fa-money-bill-wave"></i> Cash</button>
+                  <button type="button" class="di-pay-mode-btn" data-pay-mode="upi"><i class="fa-solid fa-mobile-screen"></i> UPI</button>
+                  <button type="button" class="di-pay-mode-btn" data-pay-mode="card"><i class="fa-regular fa-credit-card"></i> Card</button>
+                  <button type="button" class="di-pay-mode-btn" data-pay-mode="split"><i class="fa-solid fa-arrows-split-up-and-left"></i> Split</button>
+                </div>
+
+                <div class="di-bill-split-wrap" id="di-bill-split-wrap" style="display: none;">
+                  <div class="di-bill-split-field">
+                    <label for="di-bill-split-cash">Cash (₹)</label>
+                    <input type="number" id="di-bill-split-cash" min="0" step="1" value="0">
+                  </div>
+                  <div class="di-bill-split-field">
+                    <label for="di-bill-split-upi">UPI (₹)</label>
+                    <input type="number" id="di-bill-split-upi" min="0" step="1" value="0">
+                  </div>
+                  <div class="di-bill-split-check" id="di-bill-split-check">Match Grand Total</div>
+                </div>
+
+                <button type="button" class="btn di-btn-settle-primary" id="btn-di-mark-paid">
+                  <i class="fa-solid fa-circle-check"></i> Mark Paid &amp; Free Table
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="di-bill-pane-settled" class="di-bill-settled-pane" style="display: none;">
+        <div class="di-bill-settled-toolbar">
+          <div class="di-station-pills" id="di-bill-date-pills">
+            <button type="button" class="di-pill active" data-date-filter="today">Today</button>
+            <button type="button" class="di-pill" data-date-filter="yesterday">Yesterday</button>
+          </div>
+          <div class="di-bill-custom-date-wrap">
+            <label for="di-bill-date-input">Date:</label>
+            <input type="date" id="di-bill-date-input">
+          </div>
+        </div>
+        <div class="di-bill-settled-list" id="di-bill-settled-list"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- DINE-IN VIEW 5: WAITER STAFF & FLOOR PORTALS                   -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-dinein-waiters">
+      <div class="admin-view-header di-waiters-header">
+        <div>
+          <h1 class="admin-view-title">Waiter Staff &amp; Floor Portals</h1>
+          <p class="admin-view-sub">Manage 4-digit floor Waiter PINs, launch the mobile Waiter app, or open the unified Kitchen-In KDS screen.</p>
+        </div>
+        <div class="header-cta-group di-portal-launch-group">
+          <div class="di-portal-pill-pair">
+            <a href="/waiter" target="_blank" rel="noopener" class="btn btn-secondary-admin" id="btn-di-open-waiter-portal">
+              <i class="fa-solid fa-mobile-screen"></i> Open /waiter
+            </a>
+            <button type="button" class="di-icon-btn" id="btn-di-copy-waiter-url" title="Copy /waiter link">
+              <i class="fa-regular fa-copy"></i>
+            </button>
+          </div>
+          <div class="di-portal-pill-pair">
+            <a href="/kitchen-in" target="_blank" rel="noopener" class="btn btn-secondary-admin" id="btn-di-open-kitchen-in-portal">
+              <i class="fa-solid fa-fire-burner"></i> Open /kitchen-in
+            </a>
+            <button type="button" class="di-icon-btn" id="btn-di-copy-kitchen-url" title="Copy /kitchen-in link">
+              <i class="fa-regular fa-copy"></i>
+            </button>
+          </div>
+          <button type="button" class="btn btn-brand-primary" id="btn-di-add-waiter">
+            <i class="fa-solid fa-user-plus"></i> + Add Waiter
+          </button>
+        </div>
+      </div>
+
+      <div class="di-waiters-grid" id="di-waiters-list"></div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- PARCEL VIEW 1: WALK-IN ORDERS COUNTER (DEFAULT ACTIVE VIEW)    -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-parcel">
+      <div class="di-hero-strip prc-hero-strip">
+        <div class="di-hero-metrics">
+          <div class="di-hero-stat">
+            <span class="di-hero-label">In Kitchen</span>
+            <strong class="di-hero-value" id="prc-kpi-kitchen">0</strong>
+          </div>
+          <div class="di-hero-stat">
+            <span class="di-hero-label">Ready for Pickup</span>
+            <strong class="di-hero-value prc-kpi-ready" id="prc-kpi-ready">0</strong>
+          </div>
+          <div class="di-hero-stat">
+            <span class="di-hero-label">Rejected</span>
+            <strong class="di-hero-value prc-kpi-rejected" id="prc-kpi-rejected">0</strong>
+          </div>
+          <div class="di-hero-stat">
+            <span class="di-hero-label">Collected Today</span>
+            <strong class="di-hero-value" id="prc-kpi-collected">0</strong>
+          </div>
+        </div>
+        <div class="di-hero-actions">
+          <a href="/kitchen-in" target="_blank" rel="noopener" class="btn di-btn-hero-light">
+            <i class="fa-solid fa-fire-burner"></i> Open /kitchen-in
+          </a>
+        </div>
+      </div>
+
+      <!-- COMPACT TOP PARCEL FEE BOX (Orders View — synced live with Menu, GST & Charges, and Bill It) -->
+      <div class="prc-fee-quick-box" id="prc-fee-quick-bar-orders" data-prc-fee-bar>
+        <div class="prc-fee-quick-left">
+          <div class="prc-fee-title-wrap">
+            <i class="fa-solid fa-box-open"></i>
+            <strong>Parcel Fee</strong>
+          </div>
+          <label class="dinein-toggle-switch" title="Enable / Disable Parcel Fee">
+            <input type="checkbox" class="prc-quick-fee-enabled" id="prc-quick-fee-enabled-orders" checked>
+            <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+          </label>
+          <div class="prc-fee-amount-wrap">
+            <span>₹</span>
+            <input type="number" class="prc-quick-fee-amount" id="prc-quick-fee-amount-orders" min="0" max="10000" step="1" value="10" aria-label="Parcel Fee Amount in Rupees">
+          </div>
+        </div>
+        <div class="prc-fee-quick-right">
+          <div class="prc-fee-mode-pills" role="group" aria-label="Parcel Fee Mode">
+            <button type="button" class="prc-fee-mode-pill" data-prc-fee-mode="per_item" title="Applied to every item (₹ rate × total qty)">
+              <span>Per Item</span>
+              <small>Rate × qty</small>
+            </button>
+            <button type="button" class="prc-fee-mode-pill active" data-prc-fee-mode="per_order" title="Flat fee applied once on the entire parcel order">
+              <span>Full Parcel</span>
+              <small>Flat on order</small>
+            </button>
+          </div>
+          <span class="prc-fee-hint" id="prc-fee-hint-orders">Flat ₹10 once on the full order</span>
+          <span class="prc-fee-saved-pill" id="prc-fee-saved-orders" style="display: none;">Saved ✓</span>
+        </div>
+      </div>
+
+      <!-- URGENT KITCHEN ALERT BANNER (Rejected Out-of-Stock & Ready for Pickup) -->
+      <div class="prc-urgent-alert-banner" id="prc-urgent-alert-banner" style="display: none;"></div>
+
+      <!-- MIGRATION PROMPT (if parcel_* tables missing) -->
+      <div class="di-migration-banner" id="prc-migration-banner" style="display: none;">
+        <i class="fa-solid fa-database"></i>
+        <div>
+          <strong>Parcel Counter Migration Needed:</strong> Run <code>supabase_migration_39_parcel_workspace.sql</code> in Supabase SQL Editor to enable live Parcel orders, independent Parcel menu, sequential GST invoices &amp; KDS sync.
+        </div>
+      </div>
+
+      <!-- 2-BUTTON ORDERS MODE SWITCHER: CREATE ORDER | ORDER (CREATED PARCELS & STATUS) -->
+      <div class="di-bill-subtabs prc-orders-subtabs" id="prc-orders-subtabs" role="tablist" aria-label="Parcel Orders Mode">
+        <button type="button" class="di-pill active" id="btn-prc-subtab-create" data-prc-orders-subtab="create">
+          <i class="fa-solid fa-circle-plus"></i> Create Order
+        </button>
+        <button type="button" class="di-pill" id="btn-prc-subtab-orders" data-prc-orders-subtab="orders">
+          <i class="fa-solid fa-clipboard-list"></i> Order
+          <span class="di-inline-count" id="prc-orders-list-tab-count">0</span>
+        </button>
+      </div>
+
+      <!-- SUB-TAB 1: CREATE ORDER (MENU PICKER + CART) -->
+      <div id="prc-orders-pane-create" class="prc-orders-pane active">
+        <!-- 2-COLUMN WALK-IN ORDER BUILDER (60% Menu Picker | 40% Current Cart) -->
+        <div class="prc-orders-builder-grid">
+          <!-- Left (60%): Fast Item Picker -->
+          <div class="prc-picker-col">
+            <div class="prc-picker-toolbar">
+              <div class="orders-search-input-wrap prc-picker-search-wrap">
+                <i class="fa-solid fa-magnifying-glass"></i>
+                <input type="text" id="prc-orders-search" placeholder="Search Parcel menu dishes...">
+                <button type="button" class="btn-clear-search" id="btn-prc-orders-clear-search" style="display: none;" aria-label="Clear search">✕</button>
+              </div>
+              <div class="di-category-pills prc-orders-cat-pills" id="prc-orders-cat-pills">
+                <button type="button" class="di-cat-pill active" data-category="all">All Categories</button>
+              </div>
+            </div>
+
+            <div class="prc-orders-empty-menu" id="prc-orders-empty-menu" style="display: none;">
+              <i class="fa-solid fa-bag-shopping"></i>
+              <h3>Your Parcel Menu Is Empty</h3>
+              <p>Copy your existing Delivery or Dine-In dishes in 1 click, or build your Parcel counter menu from scratch.</p>
+              <div class="di-menu-empty-actions">
+                <button type="button" class="btn btn-brand-primary" id="btn-prc-empty-copy-delivery">
+                  <i class="fa-solid fa-motorcycle"></i> Copy Menu from Delivery
+                </button>
+                <button type="button" class="btn btn-secondary-admin" id="btn-prc-empty-copy-dinein">
+                  <i class="fa-solid fa-utensils"></i> Copy Menu from Dine-In
+                </button>
+              </div>
+            </div>
+
+            <div class="prc-picker-grid" id="prc-picker-grid"></div>
+          </div>
+
+          <!-- Right (40%): Current Parcel Cart -->
+          <aside class="prc-cart-col">
+            <div class="prc-cart-card">
+              <div class="prc-cart-head">
+                <div>
+                  <h3><i class="fa-solid fa-bag-shopping"></i> Current Parcel Cart</h3>
+                  <span class="prc-cart-count-sub" id="prc-cart-count-sub">0 items</span>
+                </div>
+                <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-prc-clear-cart">Clear</button>
+              </div>
+
+              <div class="prc-cart-customer-row">
+                <input type="text" id="prc-cust-name" placeholder="Customer Name (Optional)" maxlength="60" aria-label="Customer Name">
+                <input type="tel" id="prc-cust-phone" placeholder="Phone (Optional)" maxlength="20" aria-label="Customer Phone">
+              </div>
+
+              <div class="prc-cart-items-list" id="prc-cart-items-list">
+                <div class="prc-cart-empty">Tap dishes on the left to build a Walk-In Parcel order.</div>
+              </div>
+
+              <div class="prc-cart-breakdown" id="prc-cart-breakdown"></div>
+
+              <button type="button" class="btn btn-brand-primary prc-create-order-btn" id="btn-prc-create-order">
+                <i class="fa-solid fa-paper-plane"></i> Create Parcel Order &amp; Send to Kitchen
+              </button>
+
+              <div class="prc-recent-sent-strip" id="prc-recent-sent-strip" style="display: none;"></div>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- SUB-TAB 2: ORDER (CREATED PARCEL ORDERS, FULL DETAILS & STATUS CONTROL) -->
+      <div id="prc-orders-pane-list" class="prc-orders-pane" style="display: none;">
+        <div class="di-bill-desk-grid prc-created-desk-grid">
+          <div class="di-bill-picker-col">
+            <div class="di-bill-search-wrap">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <input type="text" id="prc-created-orders-search" placeholder="Search PRC-001, name or phone...">
+            </div>
+            <div class="di-bill-status-pills" id="prc-created-status-pills">
+              <button type="button" class="di-pill active" data-prc-list-status="all">All</button>
+              <button type="button" class="di-pill" data-prc-list-status="pending">Pending</button>
+              <button type="button" class="di-pill" data-prc-list-status="preparing">Preparing</button>
+              <button type="button" class="di-pill" data-prc-list-status="ready">Ready</button>
+              <button type="button" class="di-pill" data-prc-list-status="collected">Collected</button>
+              <button type="button" class="di-pill" data-prc-list-status="rejected">Rejected</button>
+            </div>
+            <div class="di-bill-table-list prc-created-orders-list" id="prc-created-orders-list"></div>
+          </div>
+
+          <div class="di-bill-checkout-col prc-created-order-detail-col" id="prc-created-order-detail"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- PARCEL VIEW 2: INDEPENDENT PARCEL MENU MANAGER                 -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-parcel-menu">
+      <div class="admin-view-header">
+        <div>
+          <h1 class="admin-view-title">Parcel Menu Manager</h1>
+          <p class="admin-view-sub">100% standalone takeaway menu with independent prices, KOT stations, stock status &amp; 1-click Copy from Delivery or Dine-In.</p>
+        </div>
+        <div class="header-cta-group">
+          <button type="button" class="btn btn-brand-primary" id="btn-prc-add-dish">
+            <i class="fa-solid fa-plus"></i> + Add Dish
+          </button>
+          <button type="button" class="btn btn-secondary-admin" id="btn-prc-open-copy-menu">
+            <i class="fa-solid fa-copy"></i> Copy Menu
+          </button>
+        </div>
+      </div>
+
+      <!-- COMPACT TOP PARCEL FEE BOX (Menu View — synced with Orders, GST & Charges, and Bill It) -->
+      <div class="prc-fee-quick-box" id="prc-fee-quick-bar-menu" data-prc-fee-bar>
+        <div class="prc-fee-quick-left">
+          <div class="prc-fee-title-wrap">
+            <i class="fa-solid fa-box-open"></i>
+            <strong>Parcel Fee</strong>
+          </div>
+          <label class="dinein-toggle-switch" title="Enable / Disable Parcel Fee">
+            <input type="checkbox" class="prc-quick-fee-enabled" id="prc-quick-fee-enabled-menu" checked>
+            <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+          </label>
+          <div class="prc-fee-amount-wrap">
+            <span>₹</span>
+            <input type="number" class="prc-quick-fee-amount" id="prc-quick-fee-amount-menu" min="0" max="10000" step="1" value="10" aria-label="Parcel Fee Amount">
+          </div>
+        </div>
+        <div class="prc-fee-quick-right">
+          <div class="prc-fee-mode-pills" role="group" aria-label="Parcel Fee Mode">
+            <button type="button" class="prc-fee-mode-pill" data-prc-fee-mode="per_item" title="Applied to every item (₹ rate × total qty)">
+              <span>Per Item</span>
+              <small>Rate × qty</small>
+            </button>
+            <button type="button" class="prc-fee-mode-pill active" data-prc-fee-mode="per_order" title="Flat fee applied once on the entire parcel order">
+              <span>Full Parcel</span>
+              <small>Flat on order</small>
+            </button>
+          </div>
+          <span class="prc-fee-hint" id="prc-fee-hint-menu">Flat ₹10 once on the full order</span>
+          <span class="prc-fee-saved-pill" id="prc-fee-saved-menu" style="display: none;">Saved ✓</span>
+        </div>
+      </div>
+
+      <div class="di-menu-toolbar-card">
+        <div class="di-menu-search-row">
+          <div class="orders-search-input-wrap di-menu-search-wrap">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" id="prc-menu-search" placeholder="Search dishes or categories for Parcel...">
+            <button type="button" class="btn-clear-search" id="btn-prc-menu-clear-search" style="display: none;" aria-label="Clear search">✕</button>
+          </div>
+          <div class="di-station-pills" id="prc-menu-station-pills">
+            <button type="button" class="di-pill active" data-station="all">All Stations</button>
+            <button type="button" class="di-pill" data-station="Main Kitchen">Main Kitchen</button>
+            <button type="button" class="di-pill" data-station="Tandoor">Tandoor</button>
+            <button type="button" class="di-pill" data-station="Beverages">Beverages</button>
+            <button type="button" class="di-pill" data-station="Desserts">Desserts</button>
+          </div>
+        </div>
+        <div class="di-category-bar">
+          <div class="di-category-pills" id="prc-menu-category-pills">
+            <button type="button" class="di-cat-pill active" data-category="all">All Categories</button>
+          </div>
+          <div class="di-cat-mgmt-actions">
+            <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-prc-add-category">
+              <i class="fa-solid fa-folder-plus"></i> + Add Category
+            </button>
+            <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-prc-manage-categories">
+              <i class="fa-solid fa-sliders"></i> Manage Categories
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="di-menu-empty-state" id="prc-menu-empty-state" style="display: none;">
+        <div class="di-menu-empty-icon"><i class="fa-solid fa-bag-shopping"></i></div>
+        <h3>Set Up Your Independent Parcel Menu</h3>
+        <p>Clone your Delivery or Dine-In dishes instantly (preserving photos, portions &amp; categories) or create a fresh Parcel menu.</p>
+        <div class="di-menu-empty-actions">
+          <button type="button" class="btn btn-brand-primary" id="btn-prc-menu-empty-copy-delivery">
+            <i class="fa-solid fa-motorcycle"></i> Copy Full Menu from Delivery
+          </button>
+          <button type="button" class="btn btn-secondary-admin" id="btn-prc-menu-empty-copy-dinein">
+            <i class="fa-solid fa-utensils"></i> Copy Full Menu from Dine-In
+          </button>
+          <button type="button" class="btn btn-secondary-admin" id="btn-prc-menu-empty-create-scratch">
+            <i class="fa-solid fa-plus"></i> Create from Scratch
+          </button>
+        </div>
+      </div>
+
+      <div class="di-menu-list-card" id="prc-menu-list-card">
+        <div class="di-menu-table-head">
+          <span>Dish &amp; Category</span>
+          <span>Parcel Price (₹)</span>
+          <span>KOT Station</span>
+          <span>In Stock</span>
+          <span>Actions</span>
+        </div>
+        <div class="di-menu-rows" id="prc-menu-rows"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- PARCEL VIEW 3: GST, PARCEL FEE & EXTRA CHARGES + PREVIEW       -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-parcel-gst">
+      <div class="admin-view-header">
+        <div>
+          <h1 class="admin-view-title">Parcel GST &amp; Charges</h1>
+          <p class="admin-view-sub">Configure Walk-In Parcel GST schemes, packaging/parcel fee rules, extra charges, and UPI QR receipt formatting.</p>
+        </div>
+        <div class="header-cta-group">
+          <button type="button" class="btn btn-brand-primary" id="btn-prc-save-gst-top">
+            <i class="fa-solid fa-floppy-disk"></i> Save GST &amp; Charges
+          </button>
+        </div>
+      </div>
+
+      <div class="di-gst-layout">
+        <div class="di-gst-editor-col">
+          <!-- Card 1: GST Configuration -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-percent"></i> GST Configuration</h3>
+                <p>Choose your Parcel counter GST scheme, tax mode, and statutory invoice identifiers.</p>
+              </div>
+              <label class="dinein-toggle-switch" title="Enable GST on Parcel Bills">
+                <input type="checkbox" id="prc-gst-enabled" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+
+            <div class="di-form-grid">
+              <div class="di-field di-field-full">
+                <label for="prc-gst-scheme">Tax Scheme</label>
+                <select id="prc-gst-scheme">
+                  <option value="regular_5">Regular Standalone (5% — 2.5% CGST + 2.5% SGST)</option>
+                  <option value="specified_18">Specified Hotel Premises (18% — 9% CGST + 9% SGST)</option>
+                  <option value="composition">Composition Scheme (0% charged to customer — Bill of Supply)</option>
+                  <option value="custom">Custom Rate</option>
+                </select>
+              </div>
+
+              <div class="di-field di-field-full">
+                <label>Calculation Mode</label>
+                <div class="di-segmented-control" id="prc-gst-mode-group">
+                  <button type="button" class="di-seg-btn active" data-gst-mode="exclusive">Tax Exclusive (Added on Top)</button>
+                  <button type="button" class="di-seg-btn" data-gst-mode="inclusive">Tax Inclusive (Back-Calculated)</button>
+                </div>
+              </div>
+
+              <div class="di-field">
+                <label for="prc-cgst-percent">CGST %</label>
+                <input type="number" id="prc-cgst-percent" min="0" max="28" step="0.25" value="2.5">
+              </div>
+              <div class="di-field">
+                <label for="prc-sgst-percent">SGST %</label>
+                <input type="number" id="prc-sgst-percent" min="0" max="28" step="0.25" value="2.5">
+              </div>
+
+              <div class="di-field">
+                <label for="prc-gstin">GSTIN</label>
+                <input type="text" id="prc-gstin" maxlength="20" placeholder="e.g. 29ABCDE1234F1Z5">
+              </div>
+              <div class="di-field">
+                <label for="prc-fssai">FSSAI No.</label>
+                <input type="text" id="prc-fssai" maxlength="20" placeholder="e.g. 11223344556677">
+              </div>
+
+              <div class="di-field">
+                <label for="prc-sac-code">SAC Code</label>
+                <input type="text" id="prc-sac-code" maxlength="16" value="996331" placeholder="996331">
+              </div>
+              <div class="di-field">
+                <label for="prc-invoice-prefix">Invoice Prefix</label>
+                <input type="text" id="prc-invoice-prefix" maxlength="24" value="SMM-PRC-" placeholder="SMM-PRC-">
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: Dedicated Parcel Fee Configuration -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-box-open"></i> Parcel / Packaging Fee</h3>
+                <p>Charge a per-item packaging rate or flat fee per parcel order (synced live with top bar).</p>
+              </div>
+              <label class="dinein-toggle-switch" title="Enable Parcel Fee">
+                <input type="checkbox" id="prc-fee-enabled" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+
+            <div class="di-form-grid">
+              <div class="di-field di-field-full">
+                <label>Fee Calculation Mode</label>
+                <div class="di-segmented-control" id="prc-gst-fee-mode-group">
+                  <button type="button" class="di-seg-btn" data-prc-gst-fee-mode="per_item">Per Item (₹ × total qty)</button>
+                  <button type="button" class="di-seg-btn active" data-prc-gst-fee-mode="per_order">Full Parcel (Flat ₹ once)</button>
+                </div>
+              </div>
+              <div class="di-field">
+                <label for="prc-fee-amount">Parcel Fee Amount (₹)</label>
+                <input type="number" id="prc-fee-amount" min="0" max="10000" step="1" value="10">
+              </div>
+              <div class="di-field di-checkbox-field">
+                <label class="di-checkbox-label">
+                  <input type="checkbox" id="prc-fee-taxable" checked>
+                  <span>Apply GST on Parcel Fee (Taxable)</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3: Other / Custom Charges & Round Off -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-receipt"></i> Other / Custom Charges</h3>
+                <p>Optional carry bag or container surcharges (% or flat ₹).</p>
+              </div>
+              <button type="button" class="btn btn-secondary-admin" id="btn-prc-add-extra-charge">
+                <i class="fa-solid fa-plus"></i> + Add Charge
+              </button>
+            </div>
+
+            <div class="di-extra-charges-list" id="prc-extra-charges-list"></div>
+
+            <div class="di-roundoff-row">
+              <div>
+                <strong>Auto Round-Off Grand Total to nearest ₹1</strong>
+                <span>Automatically adjusts paise differences to the closest whole rupee.</span>
+              </div>
+              <label class="dinein-toggle-switch" title="Auto Round-Off Grand Total">
+                <input type="checkbox" id="prc-auto-round-off" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Card 4: UPI QR & Receipt Footer -->
+          <div class="di-config-card">
+            <div class="di-config-card-header">
+              <div>
+                <h3><i class="fa-solid fa-qrcode"></i> UPI QR &amp; Receipt Footer</h3>
+                <p>Configure Dynamic UPI QR payment &amp; closing footer message on 80mm thermal receipts.</p>
+              </div>
+              <label class="dinein-toggle-switch" title="Show Dynamic UPI QR Code on Bills">
+                <input type="checkbox" id="prc-qr-enabled" checked>
+                <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+              </label>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="prc-upi-id">UPI ID (VPA)</label>
+                <input type="text" id="prc-upi-id" placeholder="e.g. smmtaj@okaxis" maxlength="80">
+              </div>
+              <div class="form-group">
+                <label for="prc-upi-payee-name">Payee / Business Name</label>
+                <input type="text" id="prc-upi-payee-name" value="SMM Taj Imperia" maxlength="60">
+              </div>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="prc-bill-footer-note">Receipt Footer Note</label>
+              <input type="text" id="prc-bill-footer-note" value="Thank you! Enjoy your takeaway!" maxlength="160">
+            </div>
+          </div>
+
+          <div class="di-gst-save-bar">
+            <button type="button" class="btn btn-brand-primary di-save-gst-btn" id="btn-prc-save-gst">
+              <i class="fa-solid fa-floppy-disk"></i> Save GST &amp; Charges
+            </button>
+          </div>
+        </div>
+
+        <aside class="di-gst-preview-col">
+          <div class="di-preview-sticky-wrap">
+            <div class="di-preview-label-row">
+              <span><i class="fa-solid fa-bolt"></i> LIVE SAMPLE PARCEL BILL PREVIEW</span>
+              <span class="di-preview-sub">Updates as you type</span>
+            </div>
+            <div class="di-thermal-receipt" id="prc-live-bill-preview"></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- PARCEL VIEW 4: BILL IT (COUNTER SETTLEMENT & 80MM QR RECEIPT)  -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-parcel-bill">
+      <div class="di-hero-strip di-bill-hero-strip">
+        <div class="di-hero-metrics">
+          <div class="di-hero-stat">
+            <span class="di-hero-label">Unpaid / Active Parcels</span>
+            <strong class="di-hero-value">
+              <span id="prc-bill-hero-unpaid-count">0</span> Parcels · <span id="prc-bill-hero-unpaid-value">₹0</span>
+            </strong>
+          </div>
+          <div class="di-hero-stat di-hero-stat-wide">
+            <span class="di-hero-label">Settled Today</span>
+            <strong class="di-hero-value" id="prc-bill-hero-settled-total">₹0</strong>
+            <div class="di-hero-mode-splits">
+              <span>Cash: <strong id="prc-bill-hero-cash">₹0</strong></span>
+              <span>UPI: <strong id="prc-bill-hero-upi">₹0</strong></span>
+              <span>Card: <strong id="prc-bill-hero-card">₹0</strong></span>
+            </div>
+          </div>
+        </div>
+        <div class="di-hero-actions">
+          <button type="button" class="btn di-btn-hero-gold" id="btn-prc-export-csv">
+            <i class="fa-solid fa-file-csv"></i> <span>Export Today's CSV</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="di-bill-subtabs">
+        <button type="button" class="di-pill active" id="btn-prc-bill-tab-active" data-prc-bill-tab="active">
+          Active &amp; Created Orders <span class="di-inline-count" id="prc-bill-active-tab-count">0</span>
+        </button>
+        <button type="button" class="di-pill" id="btn-prc-bill-tab-settled" data-prc-bill-tab="settled">
+          Settled / Collected Today <span class="di-inline-count" id="prc-bill-settled-tab-count">0</span>
+        </button>
+      </div>
+
+      <div id="prc-bill-pane-active" class="di-bill-desk-grid">
+        <div class="di-bill-picker-col">
+          <div class="orders-search-input-wrap di-bill-search-wrap">
+            <i class="fa-solid fa-bolt"></i>
+            <input type="text" id="prc-bill-token-search" placeholder="Type token e.g. 4 or PRC-004...">
+            <button type="button" class="btn-clear-search" id="btn-prc-bill-clear-search" style="display: none;" aria-label="Clear token search">✕</button>
+          </div>
+          <div class="di-station-pills" id="prc-bill-status-pills">
+            <button type="button" class="di-pill active" data-prc-bill-filter="all">All</button>
+            <button type="button" class="di-pill" data-prc-bill-filter="unpaid">Unpaid</button>
+            <button type="button" class="di-pill" data-prc-bill-filter="ready">Ready</button>
+            <button type="button" class="di-pill" data-prc-bill-filter="in_kitchen">In Kitchen</button>
+            <button type="button" class="di-pill" data-prc-bill-filter="rejected">Rejected</button>
+          </div>
+          <div class="di-bill-table-list" id="prc-bill-order-list"></div>
+        </div>
+
+        <div class="di-bill-checkout-col" id="prc-bill-checkout-panel">
+          <div class="di-bill-empty-selection" id="prc-bill-empty-selection">
+            <i class="fa-solid fa-bag-shopping"></i>
+            <h3>Select a Parcel Order to Bill</h3>
+            <p>Pick any created parcel token on the left, or type its token number above and press Enter.</p>
+          </div>
+
+          <div id="prc-bill-selected-wrap" style="display: none;">
+            <div class="di-bill-selected-head" id="prc-bill-selected-head">
+              <div>
+                <div class="di-bill-selected-title-row">
+                  <h2 id="prc-bill-selected-token">PRC-001</h2>
+                  <span class="di-bill-status-badge" id="prc-bill-selected-status">In Kitchen</span>
+                  <span class="di-bill-status-badge" id="prc-bill-selected-pay-status">Unpaid</span>
+                  <span class="di-bill-invoice-chip" id="prc-bill-selected-invoice" style="display: none;">SMM-PRC-0001</span>
+                </div>
+                <p class="di-bill-selected-meta" id="prc-bill-selected-meta">Elapsed 0m</p>
+              </div>
+              <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-prc-bill-mark-collected" style="display: none;">
+                <i class="fa-solid fa-check-double"></i> Mark Collected
+              </button>
+            </div>
+
+            <!-- Rejection Notice Panel (when rejected by /kitchen-in) -->
+            <div class="prc-bill-rejected-panel" id="prc-bill-rejected-panel" style="display: none;"></div>
+
+            <div class="di-bill-items-box" id="prc-bill-items-box"></div>
+
+            <div class="di-bill-cashier-controls" id="prc-bill-cashier-controls">
+              <div class="di-bill-discount-row">
+                <label class="di-bill-ctrl-label">Discount</label>
+                <div class="di-bill-discount-inputs">
+                  <select id="prc-bill-discount-type" aria-label="Parcel Discount type">
+                    <option value="flat">₹ Flat</option>
+                    <option value="percent">% Off</option>
+                  </select>
+                  <input type="number" id="prc-bill-discount-value" min="0" step="1" value="0" placeholder="0" aria-label="Parcel Discount amount">
+                  <input type="text" id="prc-bill-discount-reason" placeholder="Reason (optional)" maxlength="80" aria-label="Parcel Discount reason">
+                </div>
+              </div>
+            </div>
+
+            <div class="di-bill-totals-box" id="prc-bill-totals-box"></div>
+
+            <div class="di-bill-actions-card" id="prc-bill-actions-card">
+              <button type="button" class="btn btn-brand-primary di-bill-fire-btn" id="btn-prc-fire-bill-qr">
+                <i class="fa-solid fa-qrcode"></i> Fire Bill &amp; Print 80mm QR Receipt
+              </button>
+
+              <div class="di-settle-bar">
+                <div class="di-bill-pay-modes" id="prc-bill-pay-modes" role="group" aria-label="Parcel Payment Mode">
+                  <button type="button" class="di-pay-mode-btn active" data-prc-pay-mode="cash"><i class="fa-solid fa-money-bill-wave"></i> Cash</button>
+                  <button type="button" class="di-pay-mode-btn" data-prc-pay-mode="upi"><i class="fa-solid fa-mobile-screen"></i> UPI</button>
+                  <button type="button" class="di-pay-mode-btn" data-prc-pay-mode="card"><i class="fa-regular fa-credit-card"></i> Card</button>
+                  <button type="button" class="di-pay-mode-btn" data-prc-pay-mode="split"><i class="fa-solid fa-arrows-split-up-and-left"></i> Split</button>
+                </div>
+
+                <div class="di-bill-split-wrap" id="prc-bill-split-wrap" style="display: none;">
+                  <div class="di-bill-split-field">
+                    <label for="prc-bill-split-cash">Cash (₹)</label>
+                    <input type="number" id="prc-bill-split-cash" min="0" step="1" value="0">
+                  </div>
+                  <div class="di-bill-split-field">
+                    <label for="prc-bill-split-upi">UPI (₹)</label>
+                    <input type="number" id="prc-bill-split-upi" min="0" step="1" value="0">
+                  </div>
+                  <div class="di-bill-split-check" id="prc-bill-split-check">Match Grand Total</div>
+                </div>
+
+                <div class="prc-settle-btns-row">
+                  <button type="button" class="btn btn-secondary-admin prc-btn-mark-paid-only" id="btn-prc-mark-paid">
+                    <i class="fa-solid fa-check"></i> Mark Paid
+                  </button>
+                  <button type="button" class="btn di-btn-settle-primary" id="btn-prc-mark-paid-collected">
+                    <i class="fa-solid fa-circle-check"></i> Mark Paid &amp; Collected
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="prc-bill-pane-settled" class="di-bill-settled-pane" style="display: none;">
+        <div class="di-bill-settled-toolbar">
+          <div class="di-station-pills" id="prc-bill-date-pills">
+            <button type="button" class="di-pill active" data-prc-date-filter="today">Today</button>
+            <button type="button" class="di-pill" data-prc-date-filter="yesterday">Yesterday</button>
+          </div>
+          <div class="di-bill-custom-date-wrap">
+            <label for="prc-bill-date-input">Date:</label>
+            <input type="date" id="prc-bill-date-input">
+          </div>
+        </div>
+        <div class="di-bill-settled-list" id="prc-bill-settled-list"></div>
+      </div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- INVENTORY VIEW 1: RAW STOCK (WEIGHT / QUANTITY / BOTH)         -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-inventory-stock">
+      <div class="di-migration-banner" id="inv-migration-banner" style="display: none;" role="alert">
+        <div class="di-migration-banner-icon"><i class="fa-solid fa-database"></i></div>
+        <div class="di-migration-banner-text">
+          <strong>Inventory Migration Needed</strong>
+          <span>Run <code>supabase_migration_42_inventory_module.sql</code> and <code>supabase_migration_43_inventory_enhancements.sql</code> in Supabase SQL Editor to enable live raw stock, supplier contacts, capacity bars, purchases, wastage &amp; kitchen alerts.</span>
+        </div>
+        <button type="button" class="btn btn-brand-primary" id="btn-inv-retry-bootstrap">Retry Connection</button>
+      </div>
+
+      <div class="di-migration-banner inv-m44-banner" id="inv-m44-banner" style="display: none;" role="status">
+        <div class="di-migration-banner-icon"><i class="fa-solid fa-layer-group"></i></div>
+        <div class="di-migration-banner-text">
+          <strong>Enable Custom Categories &amp; Item Photos</strong>
+          <span>Run <code>supabase_migration_44_inventory_categories_and_images.sql</code> in Supabase SQL Editor so custom categories and R2 item photos persist to the database.</span>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+          <button type="button" class="btn btn-brand-primary btn-di-sm" id="btn-inv-retry-m44">Recheck</button>
+          <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-inv-dismiss-m44">Dismiss</button>
+        </div>
+      </div>
+
+      <div class="inv-sehri-cmd-header">
+        <div class="inv-sehri-cmd-left">
+          <div class="inv-sehri-cmd-icon" aria-hidden="true">
+            <i class="fa-solid fa-boxes-stacked"></i>
+          </div>
+          <div class="inv-sehri-cmd-copy">
+            <div class="inv-sehri-cmd-title-row">
+              <h2 class="inv-sehri-cmd-title">Kitchen Inventory &amp; Stock</h2>
+              <span class="inv-sehri-live-pill">LIVE STOCK</span>
+            </div>
+            <p class="inv-sehri-cmd-sub">Track Weight, Quantity or Both with live stock value, min alerts &amp; instant Chef status sync.</p>
+            <div class="inv-sehri-fin-strip">
+              <span class="inv-sehri-fin-chip">
+                <i class="fa-solid fa-cart-shopping"></i>
+                Today's Purchases: <strong id="inv-kpi-today-purchases">₹0</strong>
+              </span>
+              <span class="inv-sehri-fin-chip">
+                <i class="fa-solid fa-indian-rupee-sign"></i>
+                Est. Stock Value: <strong id="inv-kpi-stock-value">₹0</strong>
+              </span>
+              <span class="inv-sehri-fin-chip is-restock-alert" id="inv-hero-restock-hint" style="display: none;"></span>
+            </div>
+          </div>
+        </div>
+        <div class="inv-sehri-cmd-actions">
+          <button type="button" class="inv-fb-btn inv-fb-btn-cream" id="btn-inv-seed-staples-hero" style="display: none;">
+            <i class="fa-solid fa-wand-magic-sparkles"></i> Quick Seed Starter Staples
+          </button>
+          <button type="button" class="inv-fb-btn inv-fb-btn-amber" id="btn-inv-hero-order-list" style="display: none;" title="Copy categorized WhatsApp restock list">
+            <i class="fa-brands fa-whatsapp"></i> Order List (<span id="inv-hero-order-count">0</span>)
+          </button>
+          <button type="button" class="inv-fb-btn inv-fb-btn-cream" id="btn-inv-hero-add-category">
+            <i class="fa-solid fa-folder-plus"></i> Add Category
+          </button>
+          <button type="button" class="inv-fb-btn inv-fb-btn-coral" id="btn-inv-add-item">
+            <i class="fa-solid fa-plus"></i> Add Item
+          </button>
+        </div>
+      </div>
+
+      <div class="inv-sehri-control-card">
+        <div class="inv-hero-strip inv-sehri-kpi-grid">
+          <div class="di-hero-stat is-clickable inv-kpi-card is-all is-filter-active" id="inv-kpi-card-all" data-inv-status-kpi="all" role="button" tabindex="0" title="Show all tracked items">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">ALL ITEMS</span>
+              <span class="di-hero-stat-icon is-free"><i class="fa-solid fa-boxes-stacked"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-kpi-total">0</div>
+            <div class="inv-kpi-sub" id="inv-kpi-cat-sub">0 categories</div>
+          </div>
+          <div class="di-hero-stat is-clickable inv-kpi-card is-in" id="inv-kpi-card-in" data-inv-status-kpi="in_stock" role="button" tabindex="0" title="Filter In Stock items">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">IN STOCK</span>
+              <span class="di-hero-stat-icon is-in"><i class="fa-solid fa-circle-check"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-kpi-in">0</div>
+            <div class="inv-kpi-sub">Available now</div>
+          </div>
+          <div class="di-hero-stat is-clickable inv-kpi-card is-low" id="inv-kpi-card-low" data-inv-status-kpi="low" role="button" tabindex="0" title="Filter Running Low items">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">RUNNING LOW</span>
+              <span class="di-hero-stat-icon inv-kpi-icon-low"><i class="fa-solid fa-triangle-exclamation"></i></span>
+            </div>
+            <div class="di-hero-stat-val inv-kpi-low" id="inv-kpi-low">0</div>
+            <div class="inv-kpi-sub">Below min par</div>
+          </div>
+          <div class="di-hero-stat is-clickable inv-kpi-card is-oos" id="inv-kpi-card-oos" data-inv-status-kpi="out_of_stock" role="button" tabindex="0" title="Filter Out of Stock items">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">OUT OF STOCK</span>
+              <span class="di-hero-stat-icon inv-kpi-icon-oos"><i class="fa-solid fa-circle-xmark"></i></span>
+            </div>
+            <div class="di-hero-stat-val inv-kpi-oos" id="inv-kpi-oos">0</div>
+            <div class="inv-kpi-sub">Needs restock</div>
+          </div>
+        </div>
+
+        <div class="di-menu-search-row inv-stock-toolbar-row">
+          <div class="orders-search-input-wrap di-menu-search-wrap">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" id="inv-stock-search" placeholder="Search raw items, packaging, beverages, or linked dishes...">
+            <button type="button" class="btn-clear-search" id="btn-inv-clear-search" style="display: none;" aria-label="Clear inventory search">✕</button>
+          </div>
+          <div class="inv-toolbar-controls">
+            <div class="inv-sort-pills" id="inv-stock-sort" role="group" aria-label="Sort inventory items">
+              <button type="button" class="inv-sort-pill active" data-inv-sort="alerts_first">Alerts First</button>
+              <button type="button" class="inv-sort-pill" data-inv-sort="lowest_pct">Lowest %</button>
+              <button type="button" class="inv-sort-pill" data-inv-sort="highest_val">Value ↓</button>
+              <button type="button" class="inv-sort-pill" data-inv-sort="name_asc">A–Z</button>
+            </div>
+            <div class="inv-view-toggle" id="inv-view-mode-toggle" role="group" aria-label="Switch inventory layout">
+              <button type="button" class="inv-view-btn active" data-inv-view="cards" title="Full card view" aria-label="Full card view" aria-pressed="true">
+                <i class="fa-solid fa-grip"></i>
+              </button>
+              <button type="button" class="inv-view-btn" data-inv-view="compact" title="Compact row view" aria-label="Compact row view" aria-pressed="false">
+                <i class="fa-solid fa-list"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="di-category-bar inv-sehri-cat-bar">
+          <div class="di-category-pills" id="inv-category-pills">
+            <button type="button" class="di-cat-pill active" data-inv-cat="all">All</button>
+            <button type="button" class="di-cat-pill inv-add-cat-pill" id="btn-inv-add-category">
+              <i class="fa-solid fa-plus"></i> Add Category
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="di-menu-empty-state" id="inv-stock-empty" style="display: none;"></div>
+      <div class="inv-items-grid" id="inv-items-grid"></div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- INVENTORY VIEW 2: PURCHASES LEDGER                             -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-inventory-purchases">
+      <div class="inv-sehri-cmd-header">
+        <div class="inv-sehri-cmd-left">
+          <div class="inv-sehri-cmd-icon" aria-hidden="true">
+            <i class="fa-solid fa-cart-shopping"></i>
+          </div>
+          <div class="inv-sehri-cmd-copy">
+            <div class="inv-sehri-cmd-title-row">
+              <h2 class="inv-sehri-cmd-title">Purchases &amp; Expense Ledger</h2>
+              <span class="inv-sehri-live-pill">PURCHASE LOG</span>
+            </div>
+            <p class="inv-sehri-cmd-sub">Record supplier bills by Weight, Qty or Both — tracked across Cash Drawer, UPI/Bank &amp; Credit (Udhar).</p>
+          </div>
+        </div>
+        <div class="inv-sehri-cmd-actions">
+          <button type="button" class="inv-fb-btn inv-fb-btn-coral" id="btn-inv-open-purchase">
+            <i class="fa-solid fa-plus"></i> + Log Purchase
+          </button>
+        </div>
+      </div>
+
+      <div class="inv-sehri-control-card">
+        <div class="inv-sehri-kpi-grid">
+          <div class="inv-kpi-card is-charcoal">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">TOTAL PURCHASES</span>
+              <span class="di-hero-stat-icon is-value"><i class="fa-solid fa-cart-shopping"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-pur-hero-total">₹0</div>
+            <div class="inv-kpi-sub">Selected period</div>
+          </div>
+          <div class="inv-kpi-card is-in">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">CASH DRAWER</span>
+              <span class="di-hero-stat-icon is-free"><i class="fa-solid fa-money-bill-wave"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-pur-hero-cash">₹0</div>
+            <div class="inv-kpi-sub">Paid in cash</div>
+          </div>
+          <div class="inv-kpi-card is-neutral">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">UPI / BANK</span>
+              <span class="di-hero-stat-icon is-billed"><i class="fa-solid fa-building-columns"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-pur-hero-upi-bank">₹0</div>
+            <div class="inv-kpi-sub">Digital settlement</div>
+          </div>
+          <div class="inv-kpi-card is-low">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">CREDIT (UDHAR)</span>
+              <span class="di-hero-stat-icon inv-kpi-icon-low"><i class="fa-solid fa-file-invoice"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-pur-hero-credit">₹0</div>
+            <div class="inv-kpi-sub">Supplier balance</div>
+          </div>
+        </div>
+
+        <div class="di-menu-search-row">
+          <div class="di-station-pills" id="inv-pur-date-pills">
+            <button type="button" class="di-pill active" data-inv-pur-date="today">Today</button>
+            <button type="button" class="di-pill" data-inv-pur-date="yesterday">Yesterday</button>
+            <button type="button" class="di-pill" data-inv-pur-date="all">All Recent</button>
+          </div>
+          <div class="di-bill-custom-date-wrap">
+            <label for="inv-pur-date-input">Date:</label>
+            <input type="date" id="inv-pur-date-input">
+          </div>
+        </div>
+        <div class="di-station-pills" id="inv-pur-pay-pills">
+          <button type="button" class="di-pill active" data-inv-pur-pay="all">All Modes</button>
+          <button type="button" class="di-pill" data-inv-pur-pay="cash_drawer">Cash Drawer</button>
+          <button type="button" class="di-pill" data-inv-pur-pay="upi">UPI</button>
+          <button type="button" class="di-pill" data-inv-pur-pay="bank">Bank</button>
+          <button type="button" class="di-pill" data-inv-pur-pay="credit_udhar">Credit (Udhar)</button>
+        </div>
+      </div>
+
+      <div class="inv-tx-list" id="inv-purchases-list"></div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- INVENTORY VIEW 3: WASTAGE & DEDUCTION LOG                      -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-inventory-wastage">
+      <div class="inv-sehri-cmd-header">
+        <div class="inv-sehri-cmd-left">
+          <div class="inv-sehri-cmd-icon" aria-hidden="true">
+            <i class="fa-solid fa-trash-can"></i>
+          </div>
+          <div class="inv-sehri-cmd-copy">
+            <div class="inv-sehri-cmd-title-row">
+              <h2 class="inv-sehri-cmd-title">Wastage &amp; Usage Ledger</h2>
+              <span class="inv-sehri-live-pill">LOSS AUDIT</span>
+            </div>
+            <p class="inv-sehri-cmd-sub">Monitor spoilage, damaged stock, and daily kitchen deductions with estimated rupee loss.</p>
+          </div>
+        </div>
+        <div class="inv-sehri-cmd-actions">
+          <button type="button" class="inv-fb-btn inv-fb-btn-coral" id="btn-inv-open-wastage">
+            <i class="fa-solid fa-plus"></i> + Log Wastage
+          </button>
+        </div>
+      </div>
+
+      <div class="inv-sehri-control-card">
+        <div class="inv-sehri-kpi-grid is-cols-3">
+          <div class="inv-kpi-card is-oos">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">WASTAGE ENTRIES</span>
+              <span class="di-hero-stat-icon inv-kpi-icon-oos"><i class="fa-solid fa-trash-can"></i></span>
+            </div>
+            <div class="di-hero-stat-val inv-kpi-oos" id="inv-waste-hero-count">0</div>
+            <div class="inv-kpi-sub">Spoilage &amp; damage</div>
+          </div>
+          <div class="inv-kpi-card is-low">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">EST. COST LOST</span>
+              <span class="di-hero-stat-icon is-value"><i class="fa-solid fa-indian-rupee-sign"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-waste-hero-cost">₹0</div>
+            <div class="inv-kpi-sub">Based on avg cost</div>
+          </div>
+          <div class="inv-kpi-card is-neutral">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">USAGE LOGS</span>
+              <span class="di-hero-stat-icon is-occupied"><i class="fa-solid fa-kitchen-set"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-waste-hero-usage">0</div>
+            <div class="inv-kpi-sub">Prep deductions</div>
+          </div>
+        </div>
+
+        <div class="di-menu-search-row">
+          <div class="di-station-pills" id="inv-waste-date-pills">
+            <button type="button" class="di-pill active" data-inv-waste-date="today">Today</button>
+            <button type="button" class="di-pill" data-inv-waste-date="yesterday">Yesterday</button>
+            <button type="button" class="di-pill" data-inv-waste-date="all">All Recent</button>
+          </div>
+          <div class="di-bill-custom-date-wrap">
+            <label for="inv-waste-date-input">Date:</label>
+            <input type="date" id="inv-waste-date-input">
+          </div>
+        </div>
+        <div class="di-station-pills" id="inv-waste-type-pills">
+          <button type="button" class="di-pill active" data-inv-waste-filter="wastage">Wastage Only</button>
+          <button type="button" class="di-pill" data-inv-waste-filter="all_deductions">All Deductions (Wastage + Usage)</button>
+        </div>
+      </div>
+
+      <div class="inv-tx-list" id="inv-wastage-list"></div>
+    </section>
+
+    <!-- ============================================================== -->
+    <!-- INVENTORY VIEW 4: RESTOCK ALERTS & WHATSAPP BAZAAR LIST        -->
+    <!-- ============================================================== -->
+    <section class="admin-view di-view" id="view-inventory-alerts">
+      <div class="inv-sehri-cmd-header">
+        <div class="inv-sehri-cmd-left">
+          <div class="inv-sehri-cmd-icon" aria-hidden="true">
+            <i class="fa-solid fa-bell"></i>
+          </div>
+          <div class="inv-sehri-cmd-copy">
+            <div class="inv-sehri-cmd-title-row">
+              <h2 class="inv-sehri-cmd-title">Restock Alerts &amp; Bazaar List</h2>
+              <span class="inv-sehri-live-pill">LIVE ALERTS</span>
+            </div>
+            <p class="inv-sehri-cmd-sub">Prioritized out-of-stock &amp; low-par ingredients — call or WhatsApp suppliers, or copy your bazaar checklist.</p>
+          </div>
+        </div>
+        <div class="inv-sehri-cmd-actions">
+          <button type="button" class="inv-fb-btn inv-fb-btn-forest" id="btn-inv-copy-whatsapp">
+            <i class="fa-brands fa-whatsapp"></i> Copy WhatsApp Bazaar List
+          </button>
+        </div>
+      </div>
+
+      <div class="inv-sehri-control-card">
+        <div class="inv-sehri-kpi-grid is-cols-3">
+          <div class="inv-kpi-card is-oos">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">OUT OF STOCK</span>
+              <span class="di-hero-stat-icon inv-kpi-icon-oos"><i class="fa-solid fa-circle-exclamation"></i></span>
+            </div>
+            <div class="di-hero-stat-val inv-kpi-oos" id="inv-alert-hero-oos">0</div>
+            <div class="inv-kpi-sub">Urgent restock</div>
+          </div>
+          <div class="inv-kpi-card is-low">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">LOW STOCK</span>
+              <span class="di-hero-stat-icon inv-kpi-icon-low"><i class="fa-solid fa-triangle-exclamation"></i></span>
+            </div>
+            <div class="di-hero-stat-val inv-kpi-low" id="inv-alert-hero-low">0</div>
+            <div class="inv-kpi-sub">At or below min par</div>
+          </div>
+          <div class="inv-kpi-card is-charcoal">
+            <div class="inv-kpi-top">
+              <span class="di-hero-stat-label">CHEF FLAGS</span>
+              <span class="di-hero-stat-icon is-occupied"><i class="fa-solid fa-bell"></i></span>
+            </div>
+            <div class="di-hero-stat-val" id="inv-alert-hero-chef">0</div>
+            <div class="inv-kpi-sub">Live from Kitchen-In</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="inv-alerts-list" id="inv-alerts-list"></div>
+    </section>
+
   </main>
 
   <!-- ============================================================== -->
@@ -2265,7 +3808,7 @@
   <!-- Navigation bar with separate Offers and Delivery buttons       -->
   <!-- ============================================================== -->
   <nav class="mobile-floating-bar admin-floating-bar" id="admin-floating-bar" aria-label="Admin Navigation">
-    <div class="floating-capsule admin-two-btn-capsule admin-three-btn-capsule admin-four-btn-capsule admin-five-btn-capsule">
+    <div class="floating-capsule admin-two-btn-capsule admin-three-btn-capsule admin-four-btn-capsule admin-five-btn-capsule" id="admin-capsule-delivery">
       
       <!-- BUTTON 1: Live Orders -->
       <button class="capsule-nav-btn admin-nav-btn active" id="capsule-btn-orders" data-target="view-orders" aria-label="Live Orders Hub">
@@ -2332,6 +3875,146 @@
         <span class="capsule-label">Corners</span>
       </button>
 
+    </div>
+
+    <!-- DINE-IN FLOATING LEFT SIDEBAR (4 Stacked Tabs: Tables | Menu | GST & Charges | Bill It) -->
+    <div class="floating-capsule admin-dinein-capsule is-ws-hidden" id="admin-capsule-dinein" style="display: none;">
+      <!-- TAB 1: Tables -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn di-nav-btn active" id="capsule-btn-dinein-tables" data-dinein-target="view-dinein-tables" aria-label="Dine-In Floor Tables">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M4 5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zm10 0a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2V5zM4 15a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4zm10 0a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2v-4z"/>
+          </svg>
+          <span class="capsule-badge-pill" id="capsule-dinein-tables-badge" style="display: none;">0</span>
+        </div>
+        <span class="capsule-label">Tables</span>
+      </button>
+
+      <!-- TAB 2: Dine-In Menu -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn di-nav-btn" id="capsule-btn-dinein-menu" data-dinein-target="view-dinein-menu" aria-label="Dine-In Menu and Pricing">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-9.03C11.34 12.84 13 11.12 13 9V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">Menu</span>
+      </button>
+
+      <!-- TAB 3: GST & Charges -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn di-nav-btn" id="capsule-btn-dinein-gst" data-dinein-target="view-dinein-gst" aria-label="Dine-In GST and Charges">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 3H5c-1.1 0-2 .9-2 2v14l3-1.5L9 19l3-1.5L15 19l3-1.5L21 19V5c0-1.1-.9-2-2-2zM8.5 7A1.5 1.5 0 1 1 7 8.5 1.5 1.5 0 0 1 8.5 7zm7 8a1.5 1.5 0 1 1 1.5-1.5 1.5 1.5 0 0 1-1.5 1.5zM9.2 15.5 14.8 8.5l1.4 1.1-5.6 7z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">GST &amp; Charges</span>
+      </button>
+
+      <!-- TAB 4: Bill It -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn di-nav-btn" id="capsule-btn-dinein-bill" data-dinein-target="view-dinein-bill" aria-label="Dine-In Cashier Bill It">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/>
+          </svg>
+          <span class="capsule-badge-pill" id="capsule-dinein-bill-badge" style="display: none;">0</span>
+        </div>
+        <span class="capsule-label">Bill It</span>
+      </button>
+
+      <!-- TAB 5: Waiters -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn di-nav-btn" id="capsule-btn-dinein-waiters" data-dinein-target="view-dinein-waiters" aria-label="Dine-In Waiters">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 12c2.7 0 4.8-2.1 4.8-4.8S14.7 2.4 12 2.4 7.2 4.5 7.2 7.2 9.3 12 12 12zm0 2.4c-3.2 0-9.6 1.6-9.6 4.8v2.4h19.2v-2.4c0-3.2-6.4-4.8-9.6-4.8z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">Waiters</span>
+      </button>
+    </div>
+
+    <!-- PARCEL FLOATING LEFT SIDEBAR (4 Stacked Tabs: Orders | Menu | GST & Charges | Bill It) -->
+    <div class="floating-capsule admin-dinein-capsule admin-parcel-capsule is-ws-hidden" id="admin-capsule-parcel" style="display: none;">
+      <!-- TAB 1: Orders -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn prc-nav-btn active" id="capsule-btn-parcel-orders" data-parcel-target="view-parcel" aria-label="Parcel Counter Orders">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M18 6h-2c0-2.21-1.79-4-4-4S8 3.79 8 6H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6-2c1.1 0 2 .9 2 2h-4c0-1.1.9-2 2-2zm6 16H6V8h2v2c0 .55.45 1 1 1s1-.45 1-1V8h4v2c0 .55.45 1 1 1s1-.45 1-1V8h2v12z"/>
+          </svg>
+          <span class="capsule-badge-pill" id="capsule-parcel-orders-badge" style="display: none;">0</span>
+        </div>
+        <span class="capsule-label">Orders</span>
+      </button>
+
+      <!-- TAB 2: Menu -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn prc-nav-btn" id="capsule-btn-parcel-menu" data-parcel-target="view-parcel-menu" aria-label="Parcel Menu">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M11 9H9V2H7v7H5V2H3v7c0 2.12 1.66 3.84 3.75 3.97V22h2.5v-9.03C11.34 12.84 13 11.12 13 9V2h-2v7zm5-3v8h2.5v8H21V2c-2.76 0-5 2.24-5 4z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">Menu</span>
+      </button>
+
+      <!-- TAB 3: GST & Charges -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn prc-nav-btn" id="capsule-btn-parcel-gst" data-parcel-target="view-parcel-gst" aria-label="Parcel GST and Charges">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 3H5c-1.1 0-2 .9-2 2v14l3-1.5L9 19l3-1.5L15 19l3-1.5L21 19V5c0-1.1-.9-2-2-2zM8.5 7A1.5 1.5 0 1 1 7 8.5 1.5 1.5 0 0 1 8.5 7zm7 8a1.5 1.5 0 1 1 1.5-1.5 1.5 1.5 0 0 1-1.5 1.5zM9.2 15.5 14.8 8.5l1.4 1.1-5.6 7z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">GST &amp; Charges</span>
+      </button>
+
+      <!-- TAB 4: Bill It -->
+      <button type="button" class="capsule-nav-btn admin-nav-btn prc-nav-btn" id="capsule-btn-parcel-bill" data-parcel-target="view-parcel-bill" aria-label="Parcel Bill It">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/>
+          </svg>
+          <span class="capsule-badge-pill" id="capsule-parcel-bill-badge" style="display: none;">0</span>
+        </div>
+        <span class="capsule-label">Bill It</span>
+      </button>
+    </div>
+
+    <!-- INVENTORY FLOATING LEFT SIDEBAR (4 Stacked Tabs: Raw Stock | Purchases | Wastage | Alerts) -->
+    <div class="floating-capsule admin-dinein-capsule admin-inventory-capsule is-ws-hidden" id="admin-capsule-inventory" style="display: none;">
+      <button type="button" class="capsule-nav-btn admin-nav-btn inv-nav-btn active" id="capsule-btn-inv-stock" data-inventory-target="view-inventory-stock" aria-label="Raw Stock Inventory">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zM10 4h4v2h-4V4zm10 16H4V8h16v12z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">Raw Stock</span>
+      </button>
+
+      <button type="button" class="capsule-nav-btn admin-nav-btn inv-nav-btn" id="capsule-btn-inv-purchases" data-inventory-target="view-inventory-purchases" aria-label="Inventory Purchases">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zM1 2v2h2l3.6 7.59-1.35 2.45c-.16.28-.25.61-.25.96 0 1.1.9 2 2 2h12v-2H7.42c-.14 0-.25-.11-.25-.25l.03-.12.9-1.63h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1.003 1.003 0 0 0 20 4H5.21l-.94-2H1zm16 16c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">Purchases</span>
+      </button>
+
+      <button type="button" class="capsule-nav-btn admin-nav-btn inv-nav-btn" id="capsule-btn-inv-wastage" data-inventory-target="view-inventory-wastage" aria-label="Inventory Wastage">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>
+          </svg>
+        </div>
+        <span class="capsule-label">Wastage</span>
+      </button>
+
+      <button type="button" class="capsule-nav-btn admin-nav-btn inv-nav-btn" id="capsule-btn-inv-alerts" data-inventory-target="view-inventory-alerts" aria-label="Inventory Restock Alerts">
+        <div class="capsule-icon-bubble">
+          <svg class="capsule-svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/>
+          </svg>
+          <span class="capsule-badge-pill" id="capsule-inventory-alerts-badge" style="display: none;">0</span>
+        </div>
+        <span class="capsule-label">Alerts</span>
+      </button>
     </div>
 
     <!-- Quick action circle button (Customer Store preview - Temporarily Hidden) -->
@@ -3702,6 +5385,1527 @@
 
         <div class="modal-card-actions">
           <button type="button" class="btn btn-modal-cancel" id="btn-quick-place-cancel">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- DINE-IN SLIDE-OVER TABLE ORDER DRAWER                          -->
+  <!-- ============================================================== -->
+  <div class="di-drawer-backdrop" id="di-table-drawer-backdrop" aria-hidden="true">
+    <aside class="di-table-drawer" id="di-table-drawer" role="dialog" aria-modal="true" aria-labelledby="di-drawer-table-title">
+      <div class="di-drawer-header">
+        <div class="di-drawer-title-group">
+          <div class="di-drawer-title-row">
+            <h2 id="di-drawer-table-title">Table T1</h2>
+            <span class="di-drawer-status-pill" id="di-drawer-status-pill">Available</span>
+            <span class="di-drawer-invoice-pill" id="di-drawer-invoice-pill" style="display: none;"></span>
+          </div>
+          <p class="di-drawer-sub" id="di-drawer-table-sub">Main Hall • 4 Seats</p>
+        </div>
+        <div class="di-drawer-header-actions">
+          <button type="button" class="btn btn-secondary-admin di-drawer-sm-btn" id="btn-di-drawer-print-bill" style="display: none;" title="Print Thermal Bill">
+            <i class="fa-solid fa-print"></i> Print Bill
+          </button>
+          <button type="button" class="btn btn-secondary-admin di-drawer-sm-btn" id="btn-di-drawer-void-session" style="display: none;" title="Void / Clear Table Session">
+            <i class="fa-solid fa-ban"></i> Void Table
+          </button>
+          <button type="button" class="di-drawer-close" id="btn-di-drawer-close" aria-label="Close Table Drawer">✕</button>
+        </div>
+      </div>
+
+      <div class="di-drawer-body">
+        <!-- Left Side: Searchable Dine-In Menu -->
+        <div class="di-drawer-menu-pane">
+          <div class="di-drawer-search-wrap">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" id="di-drawer-menu-search" placeholder="Search dishes to add...">
+            <button type="button" class="btn-clear-search" id="btn-di-drawer-clear-search" style="display: none;">✕</button>
+          </div>
+          <div class="di-drawer-cat-pills" id="di-drawer-cat-pills"></div>
+          <div class="di-drawer-menu-grid" id="di-drawer-menu-grid"></div>
+        </div>
+
+        <!-- Right Side: Unsent Cart, Fired KOTs & Live Bill Breakdown -->
+        <div class="di-drawer-order-pane">
+          <div class="di-drawer-scroll">
+            <!-- Unsent Cart -->
+            <div class="di-pane-block">
+              <div class="di-pane-block-head">
+                <h4><i class="fa-solid fa-cart-plus"></i> Current KOT Cart</h4>
+                <button type="button" class="di-link-btn" id="btn-di-clear-cart" style="display: none;">Clear</button>
+              </div>
+              <div id="di-drawer-cart-list" class="di-cart-list"></div>
+            </div>
+
+            <!-- Collapsible Fired KOTs -->
+            <div class="di-pane-block" id="di-fired-kots-block">
+              <button type="button" class="di-collapsible-head" id="btn-di-toggle-fired-kots" aria-expanded="true">
+                <span><i class="fa-solid fa-fire-burner"></i> Fired KOTs (<span id="di-fired-kots-count">0</span>)</span>
+                <i class="fa-solid fa-chevron-down" id="di-fired-kots-chevron"></i>
+              </button>
+              <div id="di-fired-kots-list" class="di-fired-kots-list"></div>
+            </div>
+
+            <!-- Live Bill Breakdown -->
+            <div class="di-pane-block di-bill-breakdown-card">
+              <div class="di-pane-block-head">
+                <h4><i class="fa-solid fa-file-invoice-dollar"></i> Live Bill Breakdown</h4>
+                <span class="di-bill-doc-tag" id="di-drawer-bill-doc-tag">TAX INVOICE</span>
+              </div>
+              <div id="di-drawer-bill-breakdown" class="di-bill-breakdown"></div>
+            </div>
+          </div>
+
+          <!-- Inline Settle Payment Mode Bar (Shown when clicking Settle) -->
+          <div class="di-settle-panel" id="di-settle-panel" style="display: none;">
+            <div class="di-settle-head">
+              <strong>Settle <span id="di-settle-amount-label">₹0</span></strong>
+              <button type="button" class="di-link-btn" id="btn-di-settle-cancel">Cancel</button>
+            </div>
+            <div class="di-settle-modes">
+              <button type="button" class="di-settle-mode-btn active" data-pay-mode="cash"><i class="fa-solid fa-money-bill-wave"></i> Cash</button>
+              <button type="button" class="di-settle-mode-btn" data-pay-mode="upi"><i class="fa-solid fa-qrcode"></i> UPI</button>
+              <button type="button" class="di-settle-mode-btn" data-pay-mode="split"><i class="fa-solid fa-code-branch"></i> Split</button>
+            </div>
+            <div class="di-split-inputs" id="di-split-inputs" style="display: none;">
+              <div class="di-field">
+                <label for="di-split-cash-input">Cash (₹)</label>
+                <input type="number" id="di-split-cash-input" min="0" step="1" value="0">
+              </div>
+              <div class="di-field">
+                <label for="di-split-upi-input">UPI (₹)</label>
+                <input type="number" id="di-split-upi-input" min="0" step="1" value="0">
+              </div>
+            </div>
+            <button type="button" class="btn btn-brand-primary di-confirm-settle-btn" id="btn-di-confirm-settle">
+              <i class="fa-solid fa-circle-check"></i> Confirm Settlement &amp; Free Table
+            </button>
+          </div>
+
+          <!-- Drawer Action Footer -->
+          <div class="di-drawer-footer">
+            <button type="button" class="btn btn-brand-primary di-action-kot" id="btn-di-fire-kot" disabled>
+              <i class="fa-solid fa-fire"></i> Fire KOT
+            </button>
+            <button type="button" class="btn btn-secondary-admin di-action-bill" id="btn-di-generate-bill" disabled>
+              <i class="fa-solid fa-receipt"></i> Generate Bill
+            </button>
+            <button type="button" class="btn di-action-settle" id="btn-di-open-settle" disabled>
+              <i class="fa-solid fa-indian-rupee-sign"></i> Settle
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: ADD / EDIT DINE-IN FLOOR SECTION                        -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-section-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-section-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🪑</div>
+        <div>
+          <h3 class="modal-card-title" id="di-section-modal-title">Add Floor Section</h3>
+          <p class="modal-card-sub">Organize tables into dining halls or lounges.</p>
+        </div>
+      </div>
+      <form id="form-di-section" class="admin-form" novalidate>
+        <input type="hidden" id="di-section-edit-id" value="">
+        <div class="form-group">
+          <label for="di-section-name-input">Section Name *</label>
+          <input type="text" id="di-section-name-input" placeholder="e.g. Rooftop, VIP Lounge" maxlength="60" required>
+        </div>
+        <div class="form-group">
+          <label for="di-section-desc-input">Description (Optional)</label>
+          <input type="text" id="di-section-desc-input" placeholder="e.g. Family A/C dining area" maxlength="200">
+        </div>
+        <div class="form-group">
+          <label for="di-section-sort-input">Display Order</label>
+          <input type="number" id="di-section-sort-input" min="0" step="1" value="0">
+        </div>
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-di-delete-section" style="display: none;">Delete Section</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-section">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-di-save-section">Save Section</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: ADD / EDIT DINE-IN TABLE                                -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-table-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-table-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🍽️</div>
+        <div>
+          <h3 class="modal-card-title" id="di-table-modal-title">Add Dining Table</h3>
+          <p class="modal-card-sub">Assign table label, seat capacity, and floor section.</p>
+        </div>
+      </div>
+      <form id="form-di-table" class="admin-form" novalidate>
+        <input type="hidden" id="di-table-edit-id" value="">
+        <div class="form-group">
+          <label for="di-table-section-select">Floor Section *</label>
+          <select id="di-table-section-select" required></select>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-table-number-input">Table Label / No. *</label>
+            <input type="text" id="di-table-number-input" placeholder="e.g. T7, AC-5" maxlength="24" required>
+          </div>
+          <div class="form-group">
+            <label for="di-table-capacity-input">Seats *</label>
+            <input type="number" id="di-table-capacity-input" min="1" max="40" step="1" value="4" required>
+          </div>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-table-sort-input">Sort Order</label>
+            <input type="number" id="di-table-sort-input" min="0" step="1" value="0">
+          </div>
+          <div class="form-group" style="display: flex; align-items: flex-end;">
+            <label class="di-checkbox-label" style="margin-bottom: 10px;">
+              <input type="checkbox" id="di-table-active-input" checked>
+              <span>Table Active</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-di-delete-table" style="display: none;">Delete Table</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-table">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-di-save-table">Save Table</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: COPY MENU FROM DELIVERY INTO DINE-IN                    -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-copy-menu-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-copy-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">📋</div>
+        <div>
+          <h3 class="modal-card-title">Copy Menu from Delivery</h3>
+          <p class="modal-card-sub">Clone Delivery categories, dishes, images &amp; portions into your standalone Dine-In menu.</p>
+        </div>
+      </div>
+
+      <form id="form-di-copy-menu" class="admin-form" novalidate>
+        <div class="di-copy-source-banner" id="di-copy-source-summary">Loading Delivery catalog...</div>
+
+        <div class="di-copy-mode-options">
+          <label class="di-copy-mode-card">
+            <input type="radio" name="di-copy-mode" value="merge" checked>
+            <div>
+              <strong>Copy Missing Items Only (Safe Merge)</strong>
+              <p>Adds any Delivery categories and dishes not yet in Dine-In. Preserves your existing custom Dine-In prices, KOT stations, and Dine-In-only dishes.</p>
+            </div>
+          </label>
+
+          <label class="di-copy-mode-card is-danger">
+            <input type="radio" name="di-copy-mode" value="replace">
+            <div>
+              <strong>Replace Entire Dine-In Menu with Delivery</strong>
+              <p>Clears all current Dine-In categories &amp; dishes and clones a fresh copy from Delivery. Online Delivery menu is never changed.</p>
+            </div>
+          </label>
+        </div>
+
+        <div class="di-copy-replace-warn" id="di-copy-replace-warn" style="display: none;">
+          <label class="di-checkbox-label">
+            <input type="checkbox" id="di-copy-confirm-replace">
+            <span>I understand this will replace all current Dine-In categories and dishes.</span>
+          </label>
+        </div>
+
+        <div class="modal-card-actions">
+          <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-copy">Cancel</button>
+          <button type="submit" class="btn btn-brand-primary" id="btn-di-confirm-copy-menu">
+            <i class="fa-solid fa-copy"></i> Copy Menu Now
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: MANAGE DINE-IN CATEGORIES                               -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-categories-backdrop">
+    <div class="admin-modal-card di-wide-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-cats-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🗂️</div>
+        <div>
+          <h3 class="modal-card-title">Manage Dine-In Categories</h3>
+          <p class="modal-card-sub">Create, rename, reorder, toggle visibility, or remove Dine-In menu categories.</p>
+        </div>
+        <button type="button" class="btn btn-brand-primary btn-di-sm" id="btn-di-cats-modal-add" style="margin-left: auto;">
+          <i class="fa-solid fa-plus"></i> + Add Category
+        </button>
+      </div>
+      <div class="di-cats-manager-list" id="di-cats-manager-list"></div>
+      <div class="modal-card-actions">
+        <button type="button" class="btn btn-modal-cancel" id="btn-di-cats-done">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: ADD / EDIT DINE-IN CATEGORY                             -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-category-backdrop">
+    <div class="admin-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-cat-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🗂️</div>
+        <div>
+          <h3 class="modal-card-title" id="di-cat-modal-title">Add Dine-In Category</h3>
+          <p class="modal-card-sub">Manage Dine-In category title, display order, emoji, and photo.</p>
+        </div>
+      </div>
+
+      <form id="form-di-category" class="admin-form" novalidate>
+        <input type="hidden" id="di-cat-edit-id" value="">
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-cat-name-input">Category Name *</label>
+            <input type="text" id="di-cat-name-input" placeholder="e.g. Signature Shawarma, Beverages" maxlength="80" required>
+          </div>
+          <div class="form-group">
+            <label for="di-cat-sort-input">Sort Order</label>
+            <input type="number" id="di-cat-sort-input" min="0" step="1" value="1">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="di-cat-subtitle-input">Subtitle (Optional)</label>
+          <input type="text" id="di-cat-subtitle-input" placeholder="e.g. Served piping hot to the table" maxlength="140">
+        </div>
+
+        <div class="form-group">
+          <label>Category Emoji Icon</label>
+          <div class="emoji-picker-container">
+            <input type="text" id="di-cat-emoji-input" class="emoji-preview-input" value="🍽️" maxlength="6">
+            <div class="quick-emojis-list" id="di-cat-quick-emojis">
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🍽️</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🍗</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🍔</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🌯</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🥤</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🍰</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🍜</button>
+              <button type="button" class="btn-quick-emoji di-quick-emoji">🍚</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="image-section-header-row">
+            <label for="di-cat-image-input">Category Image (Upload, URL, or Ctrl+V Paste)</label>
+          </div>
+          <div style="display: flex; gap: 12px; align-items: center;">
+            <div class="cat-img-preview-circle" id="di-cat-preview-dropzone" style="width: 60px; height: 60px; min-width: 60px; border-radius: 50%; overflow: hidden; border: 2px solid #D97706; background: #F3F4F6; display: flex; align-items: center; justify-content: center;">
+              <img id="di-cat-image-preview" src="" alt="Preview" style="width: 100%; height: 100%; object-fit: cover; display: none;">
+              <span id="di-cat-image-fallback-emoji" style="font-size: 1.6rem;">🍽️</span>
+            </div>
+            <div style="flex: 1; display: flex; gap: 8px; flex-wrap: wrap;">
+              <input type="text" id="di-cat-image-input" placeholder="Image URL or upload" style="flex: 1; min-width: 140px;">
+              <label for="di-cat-file-upload" class="btn btn-secondary-admin" style="cursor: pointer; margin: 0;">
+                <i class="fa-solid fa-cloud-arrow-up"></i> Upload
+              </label>
+              <button type="button" class="btn btn-secondary-admin" id="btn-di-paste-cat-image">
+                <i class="fa-regular fa-paste"></i> Paste
+              </button>
+              <input type="file" id="di-cat-file-upload" accept="image/*" style="display: none;">
+            </div>
+          </div>
+        </div>
+
+        <div class="di-roundoff-row">
+          <div>
+            <strong>Category Active on Dine-In Menu</strong>
+            <span>Hide without deleting if temporarily not served on Dine-In tables.</span>
+          </div>
+          <label class="dinein-toggle-switch" title="Toggle Category Active">
+            <input type="checkbox" id="di-cat-active-input" checked>
+            <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+          </label>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-di-delete-category" style="display: none;">Delete Category</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-cat">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-di-save-cat">Save Category</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: ADD / EDIT DINE-IN DISH (FULL PARITY + KOT STATION)     -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-dish-backdrop">
+    <div class="admin-modal-card dish-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-dish-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🍽️</div>
+        <div>
+          <h3 class="modal-card-title" id="di-dish-modal-title">Add Dine-In Dish</h3>
+          <p class="modal-card-sub" id="di-dish-modal-sub">Independent Dine-In dish configuration with portions, variants, add-ons, and KOT routing.</p>
+        </div>
+      </div>
+
+      <form id="form-di-dish" class="admin-form" novalidate>
+        <input type="hidden" id="di-dish-edit-id" value="">
+
+        <div class="di-dish-toggles-strip">
+          <div class="di-dish-toggle-box">
+            <span>Dine-In Available</span>
+            <label class="dinein-toggle-switch" title="Available for Dine-In">
+              <input type="checkbox" id="di-dish-available-input" checked>
+              <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+            </label>
+          </div>
+          <div class="di-dish-toggle-box">
+            <span>🍱 Combo Meal</span>
+            <label class="dinein-toggle-switch" title="Mark as Combo Meal">
+              <input type="checkbox" id="di-dish-is-combo-input">
+              <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+            </label>
+          </div>
+          <div class="di-dish-toggle-box">
+            <span>Half / Full Portions</span>
+            <label class="dinein-toggle-switch" title="Enable Half & Full Portions">
+              <input type="checkbox" id="di-dish-has-portions-input">
+              <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-dish-name-input">Dish Name *</label>
+            <input type="text" id="di-dish-name-input" placeholder="e.g. Mineral Water 1L, Mutton Rogan Josh" maxlength="120" required>
+          </div>
+          <div class="form-group">
+            <label for="di-dish-category-select">Dine-In Category</label>
+            <select id="di-dish-category-select"></select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-dish-station-select">KOT Kitchen Station *</label>
+            <select id="di-dish-station-select">
+              <option value="Main Kitchen">Main Kitchen</option>
+              <option value="Tandoor">Tandoor</option>
+              <option value="Beverages">Beverages</option>
+              <option value="Desserts">Desserts</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="di-dish-diet-input">Food Type</label>
+            <select id="di-dish-diet-input">
+              <option value="Veg">Veg</option>
+              <option value="Non-Veg">Non-Veg</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="di-dish-portions-editor" class="dish-portions-editor" style="display: none;">
+          <div class="dish-portions-top-bar">
+            <span class="dish-portions-heading"><i class="fa-solid fa-sliders"></i> Half &amp; Full Dine-In Pricing</span>
+            <label class="dish-default-portion-wrap" for="di-dish-default-portion-select">
+              <span>Default:</span>
+              <select id="di-dish-default-portion-select">
+                <option value="full">Full (Default)</option>
+                <option value="half">Half (Default)</option>
+              </select>
+            </label>
+          </div>
+          <div class="dish-portion-cards-grid">
+            <div class="dish-portion-box">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge half-badge">Half Plate</span>
+                <label class="dish-portion-stock-toggle">
+                  <input type="checkbox" id="di-dish-half-instock" checked>
+                  <span>In Stock</span>
+                </label>
+              </div>
+              <div class="form-row-2" style="margin-bottom: 0;">
+                <div class="form-group" style="margin: 0;">
+                  <label for="di-dish-half-price-input">Half Price (₹) *</label>
+                  <input type="number" id="di-dish-half-price-input" step="any" min="0" placeholder="180">
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label for="di-dish-half-original-price-input">Regular (₹)</label>
+                  <input type="number" id="di-dish-half-original-price-input" step="any" min="0" placeholder="220">
+                </div>
+              </div>
+            </div>
+            <div class="dish-portion-box">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge full-badge">Full Plate</span>
+                <label class="dish-portion-stock-toggle">
+                  <input type="checkbox" id="di-dish-full-instock" checked>
+                  <span>In Stock</span>
+                </label>
+              </div>
+              <div class="form-row-2" style="margin-bottom: 0;">
+                <div class="form-group" style="margin: 0;">
+                  <label for="di-dish-full-price-input">Full Price (₹) *</label>
+                  <input type="number" id="di-dish-full-price-input" step="any" min="0" placeholder="320">
+                </div>
+                <div class="form-group" style="margin: 0;">
+                  <label for="di-dish-full-original-price-input">Regular (₹)</label>
+                  <input type="number" id="di-dish-full-original-price-input" step="any" min="0" placeholder="360">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-dish-price-input">Dine-In Base Price (₹) *</label>
+            <input type="number" id="di-dish-price-input" step="any" min="0" placeholder="240" required>
+          </div>
+          <div class="form-group">
+            <label for="di-dish-original-price-input">Regular / Strike Price (₹)</label>
+            <input type="number" id="di-dish-original-price-input" step="any" min="0" placeholder="Optional">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-dish-badge-input">Badge / Tag</label>
+            <select id="di-dish-badge-input">
+              <option value="">None</option>
+              <option value="🔥 Bestseller">🔥 Bestseller</option>
+              <option value="👑 House Signature">👑 House Signature</option>
+              <option value="✨ Chef Specialty">✨ Chef Specialty</option>
+              <option value="🔥 Value Combo">🔥 Value Combo</option>
+              <option value="🌿 Vegetarian">🌿 Vegetarian</option>
+              <option value="Custom">Custom Text...</option>
+            </select>
+            <input type="text" id="di-dish-badge-custom-input" placeholder="Custom badge text" style="display: none; margin-top: 8px;" maxlength="48">
+          </div>
+          <div class="form-group">
+            <label for="di-dish-time-input">Prep Time</label>
+            <input type="text" id="di-dish-time-input" value="15 Min" placeholder="e.g. 12 - 15 mins" maxlength="32">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-dish-calories-input">Calories (kcal)</label>
+            <input type="text" id="di-dish-calories-input" placeholder="e.g. 420 kcal" maxlength="32">
+          </div>
+          <div class="form-group">
+            <label for="di-dish-sort-input">Display Sort Order</label>
+            <input type="number" id="di-dish-sort-input" min="0" step="1" value="0">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="di-dish-short-desc-input">Short Highlight (Optional)</label>
+          <input type="text" id="di-dish-short-desc-input" placeholder="Brief table subtitle..." maxlength="240">
+        </div>
+
+        <div class="form-group">
+          <label for="di-dish-desc-input">Full Description</label>
+          <textarea id="di-dish-desc-input" rows="2" placeholder="Describe flavor, cut, preparation, or accompaniments..."></textarea>
+        </div>
+
+        <div class="form-group combo-items-builder-group" id="di-dish-combo-items-group" style="display: none;">
+          <div class="combo-items-label-row">
+            <label for="di-dish-combo-item-input">🍱 Combo Included Items</label>
+          </div>
+          <div class="combo-item-input-row">
+            <input type="text" id="di-dish-combo-item-input" placeholder="e.g. Half Alfaham + 2 Kubboos" maxlength="120" autocomplete="off">
+            <button type="button" class="btn-add-combo-item" id="btn-di-add-combo-item">
+              <i class="fa-solid fa-plus"></i> Add
+            </button>
+          </div>
+          <div class="combo-chips-list" id="di-dish-combo-chips-list"></div>
+        </div>
+
+        <div class="form-group dish-variants-builder-group">
+          <div class="variants-header-row">
+            <label>Serving Variants / Add-On Options (Optional)</label>
+            <div class="variants-quick-actions">
+              <button type="button" class="btn-variant-preset" id="btn-di-preset-half-full">+ Half / Full</button>
+              <button type="button" class="btn-variant-preset" id="btn-di-add-variant"><i class="fa-solid fa-plus"></i> Add Variant</button>
+            </div>
+          </div>
+          <div class="dish-variants-list" id="di-dish-variants-list"></div>
+        </div>
+
+        <div class="form-group">
+          <label for="di-dish-addons-input">Kitchen Modifiers / Spice Options (Comma-separated)</label>
+          <input type="text" id="di-dish-addons-input" placeholder="e.g. Mild, Medium, Extra Spicy">
+        </div>
+
+        <div class="form-group image-selection-group">
+          <div class="image-section-header-row">
+            <label for="di-dish-image-input">Food Photo (Independent R2 Upload, URL, or Ctrl+V Paste)</label>
+            <span class="paste-shortcut-badge"><i class="fa-regular fa-clipboard"></i> Ctrl+V to paste photo</span>
+          </div>
+          <div class="image-preview-and-options">
+            <div class="dish-img-preview-box" id="di-dish-preview-dropzone">
+              <img id="di-dish-preview-img" src="" alt="Preview" style="display: none;">
+              <div id="di-dish-empty-preview" class="dish-empty-preview">
+                <i class="fa-regular fa-image"></i>
+                <span>No Photo</span>
+              </div>
+            </div>
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 8px;">
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="di-dish-image-input" placeholder="Image URL or upload" style="flex: 1; min-width: 160px;">
+                <label for="di-dish-file-upload" class="btn btn-secondary-admin" style="cursor: pointer; margin: 0;">
+                  <i class="fa-solid fa-cloud-arrow-up"></i> Upload
+                </label>
+                <button type="button" class="btn btn-secondary-admin" id="btn-di-paste-dish-image">
+                  <i class="fa-regular fa-paste"></i> Paste
+                </button>
+                <button type="button" class="btn btn-secondary-admin" id="btn-di-clear-dish-image">Clear</button>
+                <input type="file" id="di-dish-file-upload" accept="image/*" style="display: none;">
+              </div>
+              <div id="di-dish-upload-status" style="display: none; font-size: 0.78rem; color: #D97706;">
+                <i class="fa-solid fa-circle-notch fa-spin"></i> Uploading to Cloudflare R2...
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-di-delete-dish" style="display: none;">Delete Dish</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-dish">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-di-save-dish">Save Dine-In Dish</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: 80MM THERMAL RECEIPT & DYNAMIC UPI QR                   -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-receipt-backdrop">
+    <div class="admin-modal-card di-receipt-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-receipt-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🧾</div>
+        <div>
+          <h3 class="modal-card-title" id="di-receipt-modal-title">Dine-In Tax Invoice &amp; UPI QR</h3>
+          <p class="modal-card-sub" id="di-receipt-modal-sub">80mm thermal receipt ready to print or share on WhatsApp.</p>
+        </div>
+      </div>
+
+      <div class="di-receipt-paper-wrap">
+        <div class="di-thermal-receipt di-thermal-receipt-modal" id="di-receipt-modal-body"></div>
+      </div>
+
+      <div class="modal-card-actions di-receipt-modal-actions">
+        <button type="button" class="btn btn-secondary-admin" id="btn-di-copy-whatsapp">
+          <i class="fa-brands fa-whatsapp"></i> Copy Bill Summary
+        </button>
+        <button type="button" class="btn btn-brand-primary" id="btn-di-print-receipt">
+          <i class="fa-solid fa-print"></i> Print 80mm Receipt
+        </button>
+        <button type="button" class="btn btn-modal-cancel" id="btn-di-close-receipt-footer">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: ADD / EDIT WAITER STAFF                                 -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-waiter-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-waiter-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🧑‍🍳</div>
+        <div>
+          <h3 class="modal-card-title" id="di-waiter-modal-title">Add Waiter Staff</h3>
+          <p class="modal-card-sub">Create a 4-digit PIN for /waiter floor ordering &amp; targeted Ready alarms.</p>
+        </div>
+      </div>
+
+      <form id="form-di-waiter" class="admin-form" novalidate>
+        <input type="hidden" id="di-waiter-edit-id" value="">
+
+        <div class="form-group">
+          <label for="di-waiter-name-input">Waiter Full Name *</label>
+          <input type="text" id="di-waiter-name-input" placeholder="e.g. Ravi, Imran" maxlength="60" required>
+        </div>
+
+        <div class="form-group">
+          <label for="di-waiter-pin-input">4-Digit Login PIN *</label>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="di-waiter-pin-input" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="1111" required style="flex: 1; font-weight: 800; letter-spacing: 0.18em;">
+            <button type="button" class="btn btn-secondary-admin" id="btn-di-gen-waiter-pin">
+              <i class="fa-solid fa-dice"></i> Generate PIN
+            </button>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="di-waiter-phone-input">Phone (Optional)</label>
+            <input type="tel" id="di-waiter-phone-input" placeholder="9876543210" maxlength="20">
+          </div>
+          <div class="form-group">
+            <label for="di-waiter-section-select">Assigned Section</label>
+            <select id="di-waiter-section-select">
+              <option value="">All Sections</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="di-roundoff-row">
+          <div>
+            <strong>Waiter Account Active</strong>
+            <span>Turning OFF blocks this waiter from logging into /waiter immediately.</span>
+          </div>
+          <label class="dinein-toggle-switch" title="Waiter Active">
+            <input type="checkbox" id="di-waiter-active-input" checked>
+            <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+          </label>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-di-delete-waiter" style="display: none;">Delete Waiter</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-waiter">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-di-save-waiter">Save Waiter</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: CASHIER / ADMIN CANCEL OR VOID DINE-IN KOT ITEM         -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-di-cancel-item-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-di-cancel-item-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🚨</div>
+        <div>
+          <h3 class="modal-card-title" id="di-cancel-item-title">Cancel / Void Dish</h3>
+          <p class="modal-card-sub" id="di-cancel-item-sub">Triggers urgent CANCELLED alarm on Kitchen Inside &amp; deducts from table bill.</p>
+        </div>
+      </div>
+
+      <form id="form-di-cancel-item" class="admin-form" novalidate>
+        <input type="hidden" id="di-cancel-item-id" value="">
+        <input type="hidden" id="di-cancel-session-id" value="">
+
+        <div id="di-cancel-prep-warn" class="di-cancel-prep-warn" style="display: none;">
+          <i class="fa-solid fa-bell"></i> Kitchen has already started or completed this dish — an urgent red CANCELLED alert will buzz the kitchen immediately.
+        </div>
+
+        <div id="di-cancel-qty-wrap" class="di-cancel-qty-box" style="display: none;">
+          <div>
+            <strong id="di-cancel-qty-summary">Cancel 1 of 2</strong>
+            <span style="display:block; font-size:0.75rem; color:var(--kv-muted);">Choose partial or full quantity to void</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <button type="button" class="btn btn-secondary-admin btn-sm" id="btn-di-cancel-qty-dec">−</button>
+            <strong id="di-cancel-qty-val" style="min-width: 24px; text-align: center;">1</strong>
+            <button type="button" class="btn btn-secondary-admin btn-sm" id="btn-di-cancel-qty-inc">+</button>
+            <button type="button" class="btn btn-secondary-admin btn-sm" id="btn-di-cancel-qty-all">All</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Quick Void Reason</label>
+          <div class="di-pills-group" id="di-cancel-reason-chips">
+            <button type="button" class="di-pill active" data-reason="Customer Changed Mind">Customer Changed Mind</button>
+            <button type="button" class="di-pill" data-reason="Wrong Entry">Wrong Entry</button>
+            <button type="button" class="di-pill" data-reason="Taking Too Long">Taking Too Long</button>
+            <button type="button" class="di-pill" data-reason="Item Out of Stock">Item Out of Stock</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="di-cancel-reason-input">Cancellation Reason *</label>
+          <input type="text" id="di-cancel-reason-input" value="Customer Changed Mind" placeholder="Enter reason for audit &amp; kitchen..." maxlength="140" required>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn btn-modal-cancel" id="btn-di-cancel-item-dismiss">Keep Dish</button>
+          <button type="submit" class="btn di-btn-danger" id="btn-di-confirm-cancel-item">
+            <i class="fa-solid fa-ban"></i> Confirm Cancel / Void
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- PARCEL MODALS (Copy Menu, Categories, Dish CRUD, Receipt QR)   -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop" id="modal-prc-copy-menu-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-prc-copy-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🛍️</div>
+        <div>
+          <h3 class="modal-card-title">Copy Menu to Parcel</h3>
+          <p class="modal-card-sub">Clone categories, photos, portions &amp; prices into your independent Parcel menu without altering source menus.</p>
+        </div>
+      </div>
+
+      <div class="di-field" style="margin-bottom: 14px;">
+        <label>Source Menu Channel</label>
+        <div class="di-segmented-control" id="prc-copy-source-group">
+          <button type="button" class="di-seg-btn active" data-copy-source="delivery">From Delivery</button>
+          <button type="button" class="di-seg-btn" data-copy-source="dine-in">From Dine-In</button>
+        </div>
+      </div>
+
+      <div class="di-copy-modes-list" id="prc-copy-modes-list">
+        <label class="di-copy-mode-card active">
+          <input type="radio" name="prc-copy-mode" value="merge" checked>
+          <div>
+            <strong>Copy Missing Items Only (Safe Merge)</strong>
+            <span>Clones categories and dishes not yet in Parcel. Keeps custom Parcel prices &amp; Parcel-only items untouched.</span>
+          </div>
+        </label>
+        <label class="di-copy-mode-card di-copy-mode-danger">
+          <input type="radio" name="prc-copy-mode" value="replace">
+          <div>
+            <strong>Replace Entire Parcel Menu</strong>
+            <span>Deletes existing Parcel dishes &amp; categories and imports a clean full copy from the selected menu.</span>
+          </div>
+        </label>
+      </div>
+
+      <div class="di-copy-warning-box" id="prc-copy-replace-warning" style="display: none;">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <span>This clears your current Parcel categories and items. Delivery and Dine-In menus remain untouched.</span>
+      </div>
+
+      <div class="modal-card-actions">
+        <button type="button" class="btn btn-modal-cancel" id="btn-prc-cancel-copy-menu">Cancel</button>
+        <button type="button" class="btn btn-brand-primary" id="btn-prc-confirm-copy-menu">
+          <i class="fa-solid fa-copy"></i> Start Copy
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div class="admin-modal-backdrop" id="modal-prc-categories-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-prc-cats-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">📂</div>
+        <div>
+          <h3 class="modal-card-title">Manage Parcel Categories</h3>
+          <p class="modal-card-sub">Create, rename, toggle visibility, or remove Parcel menu categories.</p>
+        </div>
+      </div>
+      <div style="display: flex; justify-content: flex-end; margin-bottom: 12px;">
+        <button type="button" class="btn btn-brand-primary btn-di-sm" id="btn-prc-cats-open-new">+ Add Category</button>
+      </div>
+      <div class="di-cats-manage-list" id="prc-cats-manage-list"></div>
+    </div>
+  </div>
+
+  <div class="admin-modal-backdrop" id="modal-prc-cat-form-backdrop">
+    <div class="admin-modal-card di-compact-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-prc-cat-form-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🏷️</div>
+        <div>
+          <h3 class="modal-card-title" id="prc-cat-modal-title">Add Parcel Category</h3>
+          <p class="modal-card-sub">Saved solely for Walk-In Parcel counter orders.</p>
+        </div>
+      </div>
+      <form id="form-prc-category" class="admin-form" novalidate>
+        <input type="hidden" id="prc-cat-edit-id" value="">
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="prc-cat-name-input">Category Name *</label>
+            <input type="text" id="prc-cat-name-input" placeholder="e.g. Takeaway Combos" maxlength="80" required>
+          </div>
+          <div class="form-group">
+            <label for="prc-cat-sort-input">Sort Order</label>
+            <input type="number" id="prc-cat-sort-input" min="0" step="1" value="0">
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="prc-cat-subtitle-input">Subtitle (Optional)</label>
+          <input type="text" id="prc-cat-subtitle-input" placeholder="e.g. Packed fresh for travel" maxlength="140">
+        </div>
+        <div class="form-group">
+          <label>Category Emoji Icon</label>
+          <div class="emoji-picker-container">
+            <input type="text" id="prc-cat-emoji-input" class="emoji-preview-input" value="🛍️" maxlength="6">
+            <div class="quick-emojis-list" id="prc-cat-quick-emojis">
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🛍️</button>
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🍽️</button>
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🍗</button>
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🍚</button>
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🌯</button>
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🥤</button>
+              <button type="button" class="btn-quick-emoji prc-quick-emoji">🍰</button>
+            </div>
+          </div>
+        </div>
+        <div class="di-roundoff-row">
+          <div>
+            <strong>Category Active on Parcel Menu</strong>
+            <span>Hide temporarily without deleting items inside it.</span>
+          </div>
+          <label class="dinein-toggle-switch" title="Toggle Category Active">
+            <input type="checkbox" id="prc-cat-active-input" checked>
+            <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+          </label>
+        </div>
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-prc-delete-category" style="display: none;">Delete Category</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-prc-cancel-cat">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-prc-save-cat">Save Category</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="admin-modal-backdrop" id="modal-prc-dish-backdrop">
+    <div class="admin-modal-card dish-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-prc-dish-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🛍️</div>
+        <div>
+          <h3 class="modal-card-title" id="prc-dish-modal-title">Add Parcel Dish</h3>
+          <p class="modal-card-sub">Independent Parcel item configuration with Half/Full portions &amp; KOT station routing.</p>
+        </div>
+      </div>
+
+      <form id="form-prc-dish" class="admin-form" novalidate>
+        <input type="hidden" id="prc-dish-edit-id" value="">
+
+        <div class="di-dish-toggles-strip">
+          <div class="di-dish-toggle-box">
+            <span>In Stock (Parcel)</span>
+            <label class="dinein-toggle-switch" title="In Stock for Parcel">
+              <input type="checkbox" id="prc-dish-available-input" checked>
+              <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+            </label>
+          </div>
+          <div class="di-dish-toggle-box">
+            <span>🍱 Combo Meal</span>
+            <label class="dinein-toggle-switch" title="Mark as Combo">
+              <input type="checkbox" id="prc-dish-is-combo-input">
+              <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+            </label>
+          </div>
+          <div class="di-dish-toggle-box">
+            <span>Half / Full Portions</span>
+            <label class="dinein-toggle-switch" title="Enable Half & Full Portions">
+              <input type="checkbox" id="prc-dish-has-portions-input">
+              <span class="dinein-toggle-track"><span class="dinein-toggle-knob"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="prc-dish-name-input">Dish Name *</label>
+            <input type="text" id="prc-dish-name-input" placeholder="e.g. Chicken Biryani Family Pack" maxlength="120" required>
+          </div>
+          <div class="form-group">
+            <label for="prc-dish-category-select">Parcel Category</label>
+            <select id="prc-dish-category-select"></select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="prc-dish-station-select">KOT Kitchen Station *</label>
+            <select id="prc-dish-station-select">
+              <option value="Main Kitchen">Main Kitchen</option>
+              <option value="Tandoor">Tandoor</option>
+              <option value="Beverages">Beverages</option>
+              <option value="Desserts">Desserts</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="prc-dish-diet-input">Food Type</label>
+            <select id="prc-dish-diet-input">
+              <option value="Veg">Veg</option>
+              <option value="Non-Veg">Non-Veg</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="prc-dish-portions-editor" class="dish-portions-editor" style="display: none;">
+          <div class="dish-portions-top-bar">
+            <span class="dish-portions-heading"><i class="fa-solid fa-sliders"></i> Half &amp; Full Parcel Pricing</span>
+            <label class="dish-default-portion-wrap" for="prc-dish-default-portion-select">
+              <span>Default:</span>
+              <select id="prc-dish-default-portion-select">
+                <option value="full">Full (Default)</option>
+                <option value="half">Half (Default)</option>
+              </select>
+            </label>
+          </div>
+          <div class="dish-portion-cards-grid">
+            <div class="dish-portion-box">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge half-badge">Half Pack</span>
+                <label class="dish-portion-stock-toggle">
+                  <input type="checkbox" id="prc-dish-half-instock" checked>
+                  <span>In Stock</span>
+                </label>
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label for="prc-dish-half-price-input">Half Price (₹) *</label>
+                <input type="number" id="prc-dish-half-price-input" step="any" min="0" placeholder="180">
+              </div>
+            </div>
+            <div class="dish-portion-box">
+              <div class="dish-portion-box-head">
+                <span class="dish-portion-badge full-badge">Full Pack</span>
+                <label class="dish-portion-stock-toggle">
+                  <input type="checkbox" id="prc-dish-full-instock" checked>
+                  <span>In Stock</span>
+                </label>
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label for="prc-dish-full-price-input">Full Price (₹) *</label>
+                <input type="number" id="prc-dish-full-price-input" step="any" min="0" placeholder="320">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="prc-dish-price-input">Parcel Price (₹) *</label>
+            <input type="number" id="prc-dish-price-input" step="any" min="0" placeholder="240" required>
+          </div>
+          <div class="form-group">
+            <label for="prc-dish-sort-input">Display Sort Order</label>
+            <input type="number" id="prc-dish-sort-input" min="0" step="1" value="0">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="prc-dish-desc-input">Description</label>
+          <textarea id="prc-dish-desc-input" rows="2" placeholder="Describe portion, packaging, or sides..."></textarea>
+        </div>
+
+        <div class="form-group image-selection-group">
+          <div class="image-section-header-row">
+            <label for="prc-dish-image-input">Food Photo (Independent R2 Upload or URL)</label>
+          </div>
+          <div class="image-preview-and-options">
+            <div class="dish-img-preview-box" id="prc-dish-preview-dropzone">
+              <img id="prc-dish-preview-img" src="" alt="Preview" style="display: none;">
+              <div id="prc-dish-empty-preview" class="dish-empty-preview">
+                <i class="fa-regular fa-image"></i>
+                <span>No Photo</span>
+              </div>
+            </div>
+            <div style="flex: 1; display: flex; flex-direction: column; gap: 8px;">
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="prc-dish-image-input" placeholder="Image URL or upload" style="flex: 1; min-width: 160px;">
+                <label for="prc-dish-file-upload" class="btn btn-secondary-admin" style="cursor: pointer; margin: 0;">
+                  <i class="fa-solid fa-cloud-arrow-up"></i> Upload
+                </label>
+                <button type="button" class="btn btn-secondary-admin" id="btn-prc-clear-dish-image">Clear</button>
+                <input type="file" id="prc-dish-file-upload" accept="image/*" style="display: none;">
+              </div>
+              <div id="prc-dish-upload-status" style="display: none; font-size: 0.78rem; color: #D97706;">
+                <i class="fa-solid fa-circle-notch fa-spin"></i> Uploading to Cloudflare R2...
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-prc-delete-dish" style="display: none;">Delete Dish</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-prc-cancel-dish">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-prc-save-dish">Save Dish</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: 80MM PARCEL THERMAL + DYNAMIC UPI QR RECEIPT -->
+  <div class="admin-modal-backdrop" id="modal-prc-receipt-backdrop">
+    <div class="admin-modal-card di-receipt-modal-card">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-prc-receipt-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🧾</div>
+        <div>
+          <h3 class="modal-card-title" id="prc-receipt-modal-title">Parcel Bill Receipt</h3>
+          <p class="modal-card-sub" id="prc-receipt-modal-sub">80mm Thermal Tax Invoice &amp; Dynamic UPI QR</p>
+        </div>
+      </div>
+
+      <div class="di-receipt-paper-wrap">
+        <div class="di-thermal-receipt di-thermal-receipt-modal" id="prc-receipt-modal-body"></div>
+      </div>
+
+      <div class="modal-card-actions di-receipt-modal-actions">
+        <button type="button" class="btn btn-secondary-admin" id="btn-prc-copy-whatsapp">
+          <i class="fa-brands fa-whatsapp"></i> Copy Bill Summary
+        </button>
+        <button type="button" class="btn btn-brand-primary" id="btn-prc-print-receipt">
+          <i class="fa-solid fa-print"></i> Print 80mm Receipt
+        </button>
+        <button type="button" class="btn btn-modal-cancel" id="btn-prc-close-receipt-footer">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- INVENTORY MODALS: ADD/EDIT ITEM, LOG PURCHASE, LOG WASTAGE     -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop inv-sehri-backdrop" id="modal-inv-item-backdrop">
+    <div class="admin-modal-card dish-modal-card inv-sehri-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-inv-item-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">📦</div>
+        <div>
+          <p class="inv-sehri-modal-eyebrow">KITCHEN INVENTORY ITEM</p>
+          <h3 class="modal-card-title" id="inv-item-modal-title">Add Inventory Item</h3>
+          <p class="modal-card-sub" id="inv-item-modal-sub">Track raw stock by Weight/Volume, Quantity, or Both.</p>
+        </div>
+      </div>
+
+      <form id="form-inv-item" class="admin-form" novalidate>
+        <input type="hidden" id="inv-item-edit-id" value="">
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="inv-item-name">Item Name *</label>
+            <input type="text" id="inv-item-name" placeholder="e.g. Paneer, Onion, Parcel Box 500ml" maxlength="120" required>
+          </div>
+          <div class="form-group">
+            <label for="inv-item-category">Category *</label>
+            <div class="inv-modal-cat-row">
+              <select id="inv-item-category">
+                <option value="Vegs">Vegs</option>
+                <option value="Meat">Meat</option>
+                <option value="Dairy">Dairy</option>
+                <option value="Dry & Masala">Dry &amp; Masala</option>
+                <option value="Packaging">Packaging</option>
+                <option value="Beverages">Beverages</option>
+                <option value="Other">Other</option>
+              </select>
+              <button type="button" class="btn btn-secondary-admin btn-di-sm inv-inline-new-cat-btn" id="btn-inv-item-new-cat" title="Create new category">
+                <i class="fa-solid fa-plus"></i> New
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <div class="image-section-header-row">
+            <label for="inv-item-image-input">Item Photo (Optional — Stored in Cloudflare R2)</label>
+          </div>
+          <div class="inv-image-uploader-row">
+            <div class="inv-modal-thumb-preview" id="inv-item-preview-dropzone">
+              <img id="inv-item-image-preview" src="" alt="Item preview" style="display: none;">
+              <span id="inv-item-image-fallback"><i class="fa-solid fa-box-open"></i></span>
+            </div>
+            <div class="inv-image-uploader-controls">
+              <input type="text" id="inv-item-image-input" placeholder="Paste R2 / image URL or upload photo..." maxlength="1000">
+              <label for="inv-item-file-upload" class="btn btn-secondary-admin btn-di-sm" style="cursor: pointer; margin: 0;">
+                <i class="fa-solid fa-cloud-arrow-up"></i> Upload
+              </label>
+              <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-inv-paste-image">
+                <i class="fa-regular fa-paste"></i> Paste
+              </button>
+              <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-inv-clear-image" style="display: none;" title="Remove item photo">
+                <i class="fa-solid fa-trash-can"></i>
+              </button>
+              <input type="file" id="inv-item-file-upload" accept="image/*" style="display: none;">
+            </div>
+          </div>
+          <div class="inv-upload-status" id="inv-item-upload-status" style="display: none;"></div>
+        </div>
+
+        <div class="form-group">
+          <label>Tracking Mode *</label>
+          <div class="di-segmented-control" id="inv-tracking-mode-seg">
+            <button type="button" class="di-seg-btn active" data-inv-track-mode="weight">Weight / Volume</button>
+            <button type="button" class="di-seg-btn" data-inv-track-mode="quantity">Quantity</button>
+            <button type="button" class="di-seg-btn" data-inv-track-mode="both">Both (Qty + Weight)</button>
+          </div>
+        </div>
+
+        <!-- Quantity Inputs (Shown in quantity or both mode) -->
+        <div class="inv-mode-section" id="inv-qty-fields-wrap" style="display: none;">
+          <div class="inv-mode-section-title"><i class="fa-solid fa-cubes"></i> Quantity / Count Tracking</div>
+          <div class="inv-form-row-2-2">
+            <div class="form-group">
+              <label for="inv-qty-value">Current Qty</label>
+              <input type="number" id="inv-qty-value" step="any" min="0" placeholder="e.g. 48">
+            </div>
+            <div class="form-group">
+              <label for="inv-qty-unit">Qty Unit</label>
+              <select id="inv-qty-unit">
+                <option value="pcs">pcs</option>
+                <option value="pack">pack</option>
+                <option value="box">box</option>
+                <option value="bottle">bottle</option>
+                <option value="tray">tray</option>
+                <option value="bag">bag</option>
+                <option value="cylinder">cylinder</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="inv-min-par-qty">Min Alert Qty</label>
+              <input type="number" id="inv-min-par-qty" step="any" min="0" value="0" placeholder="e.g. 10">
+            </div>
+            <div class="form-group">
+              <label for="inv-full-qty-capacity">Full Capacity (Bar Max)</label>
+              <input type="number" id="inv-full-qty-capacity" step="any" min="0" placeholder="Auto from stock">
+            </div>
+          </div>
+        </div>
+
+        <!-- Weight Inputs (Shown in weight or both mode) -->
+        <div class="inv-mode-section" id="inv-weight-fields-wrap">
+          <div class="inv-mode-section-title"><i class="fa-solid fa-scale-balanced"></i> Weight / Volume Tracking</div>
+          <div class="inv-form-row-2-2">
+            <div class="form-group">
+              <label for="inv-weight-value">Current Weight / Vol</label>
+              <input type="number" id="inv-weight-value" step="any" min="0" placeholder="e.g. 12.5">
+            </div>
+            <div class="form-group">
+              <label for="inv-weight-unit">Weight Unit</label>
+              <select id="inv-weight-unit">
+                <option value="kg">kg</option>
+                <option value="g">g</option>
+                <option value="L">L</option>
+                <option value="ml">ml</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="inv-min-par-weight">Min Alert Weight</label>
+              <input type="number" id="inv-min-par-weight" step="any" min="0" value="0" placeholder="e.g. 3">
+            </div>
+            <div class="form-group">
+              <label for="inv-full-weight-capacity">Full Capacity (Bar Max)</label>
+              <input type="number" id="inv-full-weight-capacity" step="any" min="0" placeholder="Auto from stock">
+            </div>
+          </div>
+        </div>
+
+        <!-- Optional Ratio Helper (Shown only in both mode) -->
+        <div class="inv-mode-section" id="inv-ratio-fields-wrap" style="display: none;">
+          <div class="form-row-2">
+            <div class="form-group">
+              <label for="inv-unit-weight-ratio">Weight per 1 Unit (Optional Auto-Calc)</label>
+              <input type="number" id="inv-unit-weight-ratio" step="any" min="0" placeholder="e.g. 0.5">
+            </div>
+            <div class="form-group">
+              <label>Auto-Calc Helper</label>
+              <div class="inv-ratio-preview" id="inv-ratio-preview">Optional: e.g. 1 pack = 0.5 kg</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="inv-item-supplier-name">Default Supplier Name (Admin Only)</label>
+            <input type="text" id="inv-item-supplier-name" placeholder="e.g. Ramanagara Mandi" maxlength="100">
+          </div>
+          <div class="form-group">
+            <label for="inv-item-supplier-phone">Supplier Phone / WhatsApp</label>
+            <input type="tel" id="inv-item-supplier-phone" placeholder="e.g. 9876543210" maxlength="30">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="inv-avg-unit-cost">Owner Avg Unit Cost (₹ <span id="inv-avg-cost-unit-hint">per kg</span> — Hidden from Kitchen)</label>
+          <input type="number" id="inv-avg-unit-cost" step="any" min="0" value="0" placeholder="0">
+        </div>
+
+        <div class="form-group">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+            <label for="inv-linked-dish-search" style="margin: 0;">Linked Menu Dishes (Optional Chef 1-Tap Pause)</label>
+            <span class="inv-linked-count-chip" id="inv-linked-dishes-count">0 linked</span>
+          </div>
+          <div class="inv-linked-controls">
+            <input type="text" id="inv-linked-dish-search" placeholder="Search dishes...">
+            <input type="text" id="inv-linked-dish-custom" placeholder="Or type dish name..." maxlength="120">
+            <button type="button" class="btn btn-secondary-admin btn-di-sm" id="btn-inv-add-custom-dish">+ Link</button>
+          </div>
+          <div class="inv-linked-dishes-grid" id="inv-linked-dishes-grid"></div>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-inv-delete-item" style="display: none;">Delete Item</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-inv-cancel-item">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-inv-save-item">Save Item</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: LOG PURCHASE / QUICK RESTOCK -->
+  <div class="admin-modal-backdrop inv-sehri-backdrop" id="modal-inv-purchase-backdrop">
+    <div class="admin-modal-card di-compact-modal inv-sehri-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-inv-pur-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🛒</div>
+        <div>
+          <p class="inv-sehri-modal-eyebrow">RESTOCK &amp; EXPENSE BILL</p>
+          <h3 class="modal-card-title">Log Inventory Purchase</h3>
+          <p class="modal-card-sub" id="inv-pur-stock-preview">Select an item to add stock and record cost.</p>
+        </div>
+      </div>
+
+      <form id="form-inv-purchase" class="admin-form" novalidate>
+        <div class="form-group">
+          <label for="inv-pur-item-select">Inventory Item *</label>
+          <select id="inv-pur-item-select" required></select>
+        </div>
+
+        <div id="inv-pur-ratio-hint" class="inv-ratio-hint" style="display: none;"></div>
+
+        <div class="form-row-2">
+          <div class="form-group" id="inv-pur-qty-wrap">
+            <label for="inv-pur-qty-add">Qty Added (<span id="inv-pur-qty-unit-lbl">pcs</span>)</label>
+            <div class="inv-input-stepper-wrap">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="pur-qty:-1" aria-label="Decrease quantity added">−</button>
+              <input type="number" id="inv-pur-qty-add" step="any" min="0" placeholder="0">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="pur-qty:1" aria-label="Increase quantity added">+</button>
+            </div>
+          </div>
+          <div class="form-group" id="inv-pur-weight-wrap">
+            <label for="inv-pur-weight-add">Weight / Vol Added (<span id="inv-pur-weight-unit-lbl">kg</span>)</label>
+            <div class="inv-input-stepper-wrap">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="pur-weight:-1" aria-label="Decrease weight added">−</button>
+              <input type="number" id="inv-pur-weight-add" step="any" min="0" placeholder="0">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="pur-weight:1" aria-label="Increase weight added">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="inv-pur-total-cost">Total Purchase Cost (₹)</label>
+          <input type="number" id="inv-pur-total-cost" step="any" min="0" placeholder="0">
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="inv-pur-supplier">Supplier Name (Optional)</label>
+            <input type="text" id="inv-pur-supplier" placeholder="e.g. Ramanagara Mandi" maxlength="100">
+          </div>
+          <div class="form-group">
+            <label for="inv-pur-supplier-phone">Supplier Number (Optional)</label>
+            <input type="tel" id="inv-pur-supplier-phone" placeholder="e.g. 9876543210" maxlength="30">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Payment Mode</label>
+          <div class="inv-pay-modes-grid" id="inv-pur-pay-mode-group">
+            <button type="button" class="di-pay-mode-btn active" data-inv-pay="cash_drawer">Cash Drawer</button>
+            <button type="button" class="di-pay-mode-btn" data-inv-pay="upi">UPI</button>
+            <button type="button" class="di-pay-mode-btn" data-inv-pay="bank">Bank</button>
+            <button type="button" class="di-pay-mode-btn" data-inv-pay="credit_udhar">Credit (Udhar)</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="inv-pur-note">Note (Optional)</label>
+          <input type="text" id="inv-pur-note" placeholder="Bill # or quality note..." maxlength="180">
+        </div>
+
+        <div class="modal-card-actions">
+          <button type="button" class="btn btn-modal-cancel" id="btn-inv-cancel-purchase">Cancel</button>
+          <button type="submit" class="btn btn-brand-primary" id="btn-inv-save-purchase">
+            <i class="fa-solid fa-check"></i> Save Purchase
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: LOG WASTAGE / KITCHEN USAGE -->
+  <div class="admin-modal-backdrop inv-sehri-backdrop" id="modal-inv-waste-backdrop">
+    <div class="admin-modal-card di-compact-modal inv-sehri-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-inv-waste-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">📉</div>
+        <div>
+          <p class="inv-sehri-modal-eyebrow">STOCK DEDUCTION AUDIT</p>
+          <h3 class="modal-card-title">Log Wastage / Usage</h3>
+          <p class="modal-card-sub" id="inv-waste-stock-preview">Deduct spoiled, damaged, or used stock.</p>
+        </div>
+      </div>
+
+      <form id="form-inv-waste" class="admin-form" novalidate>
+        <div class="form-group">
+          <label>Deduction Type</label>
+          <div class="di-segmented-control" id="inv-waste-type-group">
+            <button type="button" class="di-seg-btn active" data-inv-waste-type="wastage">Wastage / Spoilage</button>
+            <button type="button" class="di-seg-btn" data-inv-waste-type="usage">Kitchen Usage</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="inv-waste-item-select">Inventory Item *</label>
+          <select id="inv-waste-item-select" required></select>
+        </div>
+
+        <div id="inv-waste-ratio-hint" class="inv-ratio-hint" style="display: none;"></div>
+
+        <div class="form-row-2">
+          <div class="form-group" id="inv-waste-qty-wrap">
+            <label for="inv-waste-qty-sub">Qty Deducted (<span id="inv-waste-qty-unit-lbl">pcs</span>)</label>
+            <div class="inv-input-stepper-wrap">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="waste-qty:-1" aria-label="Decrease quantity deducted">−</button>
+              <input type="number" id="inv-waste-qty-sub" step="any" min="0" placeholder="0">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="waste-qty:1" aria-label="Increase quantity deducted">+</button>
+            </div>
+          </div>
+          <div class="form-group" id="inv-waste-weight-wrap">
+            <label for="inv-waste-weight-sub">Weight / Vol Deducted (<span id="inv-waste-weight-unit-lbl">kg</span>)</label>
+            <div class="inv-input-stepper-wrap">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="waste-weight:-1" aria-label="Decrease weight deducted">−</button>
+              <input type="number" id="inv-waste-weight-sub" step="any" min="0" placeholder="0">
+              <button type="button" class="inv-modal-step-btn" data-inv-modal-step="waste-weight:1" aria-label="Increase weight deducted">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Quick Reason</label>
+          <div class="di-pills-group" id="inv-waste-reason-chips">
+            <button type="button" class="di-pill active" data-inv-reason="Spoiled / Expired">Spoiled / Expired</button>
+            <button type="button" class="di-pill" data-inv-reason="Spilled / Dropped">Spilled / Dropped</button>
+            <button type="button" class="di-pill" data-inv-reason="Damaged Packaging">Damaged Packaging</button>
+            <button type="button" class="di-pill" data-inv-reason="Daily Kitchen Prep">Daily Kitchen Prep</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="inv-waste-reason">Reason / Details</label>
+          <input type="text" id="inv-waste-reason" value="Spoiled / Expired" placeholder="Enter reason..." maxlength="180">
+        </div>
+
+        <div class="modal-card-actions">
+          <button type="button" class="btn btn-modal-cancel" id="btn-inv-cancel-waste">Cancel</button>
+          <button type="submit" class="btn di-btn-danger" id="btn-inv-save-waste">
+            <i class="fa-solid fa-minus"></i> Confirm Deduction
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: MANAGE INVENTORY CATEGORIES                             -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop inv-sehri-backdrop" id="modal-inv-categories-backdrop">
+    <div class="admin-modal-card di-compact-modal inv-sehri-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-inv-cats-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🏷️</div>
+        <div>
+          <p class="inv-sehri-modal-eyebrow">ORGANIZE CATEGORIES</p>
+          <h3 class="modal-card-title">Inventory Categories</h3>
+          <p class="modal-card-sub">Create, rename, or remove raw stock categories.</p>
+        </div>
+        <button type="button" class="inv-fb-btn inv-fb-btn-coral inv-fb-btn-sm" id="btn-inv-cats-modal-add" style="margin-left: auto;">
+          <i class="fa-solid fa-plus"></i> Add Category
+        </button>
+      </div>
+      <div class="di-cats-manager-list" id="inv-cats-manager-list"></div>
+      <div class="modal-card-actions">
+        <button type="button" class="btn btn-modal-cancel" id="btn-inv-cats-done">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================== -->
+  <!-- MODAL: CREATE / RENAME INVENTORY CATEGORY                      -->
+  <!-- ============================================================== -->
+  <div class="admin-modal-backdrop inv-sehri-backdrop" id="modal-inv-category-backdrop">
+    <div class="admin-modal-card di-compact-modal inv-sehri-modal">
+      <div class="sheet-drag-handle-bar"><div class="sheet-drag-pill"></div></div>
+      <button type="button" class="admin-modal-close" id="btn-inv-cat-modal-close">✕</button>
+      <div class="modal-card-header">
+        <div class="modal-header-icon">🗂️</div>
+        <div>
+          <p class="inv-sehri-modal-eyebrow">INVENTORY CATEGORY</p>
+          <h3 class="modal-card-title" id="inv-cat-modal-title">Create Inventory Category</h3>
+          <p class="modal-card-sub" id="inv-cat-modal-sub">Organize raw stock, sauces, cleaning supplies, or packaging cleanly.</p>
+        </div>
+      </div>
+
+      <form id="form-inv-category" class="admin-form" novalidate>
+        <input type="hidden" id="inv-cat-edit-id" value="">
+
+        <div class="form-group">
+          <label for="inv-cat-name-input">Category Name *</label>
+          <input type="text" id="inv-cat-name-input" placeholder="e.g. Sauces & Oils, Cleaning, Frozen" maxlength="60" required>
+          <p class="inv-field-hint" id="inv-cat-rename-hint" style="display: none;">Renaming also updates every inventory item currently in this category.</p>
+        </div>
+
+        <div class="modal-card-actions di-modal-actions-spread">
+          <button type="button" class="btn di-btn-danger" id="btn-inv-delete-category" style="display: none;">Delete Category</button>
+          <div style="display: flex; gap: 10px; margin-left: auto;">
+            <button type="button" class="btn btn-modal-cancel" id="btn-inv-cancel-cat">Cancel</button>
+            <button type="submit" class="btn btn-brand-primary" id="btn-inv-save-cat">Save Category</button>
+          </div>
         </div>
       </form>
     </div>

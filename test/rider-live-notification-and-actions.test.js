@@ -2,6 +2,7 @@ import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import vercelOrderActionHandler, {
@@ -618,5 +619,256 @@ describe('SMM Taj Imperia Rider Live Notification, Instant Accept GPS & Progress
     assert.match(deliveryJs, /🛵 New Delivery/);
     assert.match(deliveryJs, /Pickup ready • \$\{payText\} — Tap Accept to take this order/);
     assert.match(deliveryJs, /Pickup Point/);
+  });
+
+  test('6. Pending tab renderPortal() renders Take Order CTA without ReferenceError when gpsReady is true (main, outside corner, multi-stop)', async () => {
+    const deliveryJs = fs.readFileSync(path.join(ROOT, 'delivery.js'), 'utf8');
+    const {
+      RESTAURANT_COORDINATES,
+      cleanDeliveryAddress,
+      formatDisplayOrderId,
+      normalizeComboItems,
+      resolveOrderDirectPickupStops
+    } = await import('../dataService.js');
+    const { escapeHtml } = await import('../securityUtils.js');
+
+    const helperStart = deliveryJs.indexOf('function getOrderPickupTargets(order)');
+    const helperEnd = deliveryJs.indexOf('const initDeliveryApp = () => {');
+    assert.ok(helperStart !== -1 && helperEnd > helperStart, 'Must locate pickup target helpers in delivery.js');
+    const helperCode = deliveryJs.slice(helperStart, helperEnd);
+
+    const mapMarker = 'riderOrdersList.innerHTML = sortedReadyOrders.map((order) => {';
+    const mapStart = deliveryJs.indexOf(mapMarker);
+    const mapEndMarker = '      }).join(\'\');';
+    const mapEnd = deliveryJs.indexOf(mapEndMarker, mapStart);
+    assert.ok(mapStart !== -1 && mapEnd > mapStart, 'Must locate sortedReadyOrders.map block in delivery.js');
+    const mapExpression = deliveryJs
+      .slice(mapStart + 'riderOrdersList.innerHTML = '.length, mapEnd + mapEndMarker.length - 1);
+
+    const sandbox = {
+      KITCHEN_INFO: {
+        name: 'SMM Taj Imperia Central Kitchen',
+        address: 'Ramanagara Hub',
+        lat: RESTAURANT_COORDINATES.lat,
+        lng: RESTAURANT_COORDINATES.lng
+      },
+      RESTAURANT_COORDINATES,
+      resolveOrderDirectPickupStops,
+      escapeHtml,
+      cleanDeliveryAddress,
+      formatDisplayOrderId,
+      normalizeComboItems,
+      isCashOnDelivery: (o) => !o.isPaidOnline,
+      extractCashAmount: (t) => Number(String(t || '').replace(/[^0-9.]/g, '')) || 0,
+      getOrderDropCoordinates: (o) => ({
+        lat: o.lat || 12.7245,
+        lng: o.lng || 77.279,
+        hasCustomerCoords: true
+      }),
+      calculateDistanceKm: () => 2.1,
+      isPaidMidDeliveryOrder: () => false,
+      renderRiderCornerStatusChips: () => '',
+      dataService: {
+        getCornerById: (cid) => (
+          cid === 'juice-1'
+            ? { id: 'juice-1', name: 'Fresh Juice Corner', addressLabel: 'Station Road', lat: 12.725, lng: 77.281 }
+            : null
+        ),
+        calculateRoadDistanceSync: () => 2.1,
+        calculateOrderPayout: () => ({ amount: 35, formula: '₹25 base + ₹10/km' }),
+        getDishById: () => null,
+        getRiderMaxActiveOrders: () => 1
+      },
+      currentRider: { pin: '3141', name: 'Imran K.' },
+      successfulDeliveredCount: 0,
+      payoutCfg: {},
+      existingActiveOrder: null,
+      gpsReady: true,
+      riderLiveLocation: { lat: RESTAURANT_COORDINATES.lat, lng: RESTAURANT_COORDINATES.lng, hasGps: true },
+      sortedReadyOrders: [
+        {
+          id: '#TAJ-701',
+          pickupCode: '4101',
+          status: 'ready_for_pickup',
+          customerName: 'Aarav',
+          total: '₹280',
+          items: [{ name: 'Chicken Roll', quantity: 1 }],
+          pickupLocationType: 'smm_main',
+          addressDetails: { distanceKm: 2.1 }
+        },
+        {
+          id: '#TAJ-702',
+          pickupCode: '4102',
+          status: 'ready_for_pickup',
+          customerName: 'Neha',
+          total: '₹190',
+          items: [{ name: 'Mango Shake', quantity: 1 }],
+          pickupLocationType: 'outside_corner',
+          addressDetails: {
+            distanceKm: 1.8,
+            cornerAccounting: { 'juice-1': { pickupMode: 'rider_direct' } }
+          }
+        },
+        {
+          id: '#TAJ-703',
+          pickupCode: '4103',
+          status: 'ready_for_pickup',
+          customerName: 'Riya',
+          total: '₹420',
+          items: [{ name: 'Burger', quantity: 1 }],
+          pickupLocationType: 'multi_corner',
+          cornerStatuses: {
+            main: { status: 'ready', type: 'main' },
+            'juice-1': { status: 'ready', cornerId: 'juice-1', cornerName: 'Fresh Juice Corner', handoverMode: 'rider_direct' }
+          },
+          addressDetails: {
+            distanceKm: 2.4,
+            directCornerIds: ['juice-1']
+          }
+        },
+        {
+          id: '#TAJ-704',
+          pickupCode: '4104',
+          status: 'cooking',
+          customerName: 'Kiran',
+          total: '₹150',
+          items: [{ name: 'Fries', quantity: 1 }],
+          pickupLocationType: 'smm_main'
+        }
+      ]
+    };
+
+    const html = vm.runInNewContext(`${helperCode}\n${mapExpression}`, sandbox);
+    assert.match(html, /data-action="start-delivery" data-id="#TAJ-701"[\s\S]*<span>Take Order<\/span>/);
+    assert.match(html, /title="One-tap to take order and head to restaurant"/);
+    assert.match(html, /data-action="start-delivery" data-id="#TAJ-702"[\s\S]*<span>Take Order<\/span>/);
+    assert.match(html, /title="One-tap to take order and head to Fresh Juice Corner"/);
+    assert.match(html, /data-action="start-delivery" data-id="#TAJ-703"[\s\S]*<span>Take Order<\/span>/);
+    assert.match(html, /title="One-tap to take order and head to Fresh Juice Corner \+ SMM Taj Main"/);
+    assert.match(html, /<span>Preparing in Kitchen<\/span>/);
+
+    // Also verify gpsReady === false renders Sync GPS & Take Order cleanly
+    sandbox.gpsReady = false;
+    const htmlNoGps = vm.runInNewContext(`${helperCode}\n${mapExpression}`, sandbox);
+    assert.match(htmlNoGps, /data-action="start-delivery" data-id="#TAJ-701"[\s\S]*<span>Sync GPS & Take Order<\/span>/);
+
+    // Also verify status-sync notification click navigates rider to Pending ('ready') tab
+    assert.match(
+      deliveryJs,
+      /function handleRiderOrderStatusSync\(payload\)[\s\S]*sendSystemNotification\([\s\S]*onClick:\s*\(\)\s*=>\s*\{[\s\S]*stopRiderAlarm\(\);[\s\S]*cur\.status === 'ready_for_pickup'[\s\S]*activeTab = 'ready';/
+    );
+  });
+
+  test('7. When GPS is already synced, ready CTA flips to Take Order and requestLiveGpsSyncForPickup short-circuits without requesting GPS', () => {
+    const deliveryJs = fs.readFileSync(path.join(ROOT, 'delivery.js'), 'utf8');
+
+    const extractFn = (src, fnName) => {
+      const marker = `function ${fnName}(`;
+      const start = src.indexOf(marker);
+      assert.notEqual(start, -1, `Could not find ${marker}`);
+      let pIdx = src.indexOf('(', start);
+      let pDepth = 0;
+      for (; pIdx < src.length; pIdx++) {
+        if (src[pIdx] === '(') pDepth++;
+        else if (src[pIdx] === ')') {
+          pDepth--;
+          if (pDepth === 0) break;
+        }
+      }
+      let idx = src.indexOf('{', pIdx);
+      let depth = 0;
+      let inStr = null;
+      let escaped = false;
+      for (; idx < src.length; idx++) {
+        const ch = src[idx];
+        if (inStr) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === inStr) inStr = null;
+          continue;
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+          inStr = ch;
+          continue;
+        }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) return src.slice(start, idx + 1);
+        }
+      }
+      assert.fail(`Unclosed function ${fnName}`);
+    };
+
+    const syncButtonsCode = extractFn(deliveryJs, 'syncReadyPickupButtonsWithGpsState');
+    const requestSyncCode = extractFn(deliveryJs, 'requestLiveGpsSyncForPickup');
+
+    const makeMockButton = ({ disabled = false } = {}) => {
+      const classes = new Set(['btn-row-pickup', 'needs-gps-sync']);
+      const iconEl = { className: 'fa-solid fa-location-crosshairs' };
+      const textEl = { textContent: 'Sync GPS & Take Order' };
+      return {
+        disabled,
+        title: 'Tap to Sync Live GPS & Take Order',
+        classList: {
+          toggle: (cls, force) => (force ? classes.add(cls) : classes.delete(cls)),
+          contains: (cls) => classes.has(cls)
+        },
+        getAttribute: (attr) => (attr === 'data-ready-title' ? 'One-tap to take order and head to restaurant' : null),
+        querySelector: (sel) => (sel === 'i' ? iconEl : (sel === 'span' ? textEl : null)),
+        _iconEl: iconEl,
+        _textEl: textEl
+      };
+    };
+
+    const readyBtn = makeMockButton({ disabled: false });
+    const inFlightBtn = makeMockButton({ disabled: true });
+    const toastLog = [];
+    const badgeCalls = [];
+    let geoCalls = 0;
+    let onSyncedCalled = false;
+
+    const sandbox = {
+      activeTab: 'ready',
+      riderOrdersList: {
+        querySelectorAll: () => [readyBtn, inFlightBtn]
+      },
+      navigator: {
+        geolocation: {
+          getCurrentPosition: () => { geoCalls += 1; }
+        }
+      },
+      riderLiveLocation: { lat: 12.72, lng: 77.28, accuracy: 9, hasGps: true, lastUpdated: Date.now() },
+      gpsLastFailureReason: 'acquiring',
+      pendingNativeResolutionCallback: () => {},
+      isManualGpsSyncInFlight: false,
+      stopGpsAutoRetryLoop: () => {},
+      isRiderGpsSyncedAndFresh: () => true,
+      updateGpsStatusBadge: (status, label) => { badgeCalls.push({ status, label }); },
+      showToast: (msg, type) => { toastLog.push({ msg, type }); }
+    };
+
+    vm.runInNewContext(`${syncButtonsCode}\n${requestSyncCode}`, sandbox);
+
+    // 1. syncReadyPickupButtonsWithGpsState(true) converts stale Sync GPS & Take Order button to Take Order
+    sandbox.syncReadyPickupButtonsWithGpsState(true);
+    assert.equal(readyBtn.classList.contains('needs-gps-sync'), false);
+    assert.equal(readyBtn._iconEl.className, 'fa-solid fa-bolt');
+    assert.equal(readyBtn._textEl.textContent, 'Take Order');
+    assert.equal(readyBtn.title, 'One-tap to take order and head to restaurant');
+    // Disabled button remains untouched while order acceptance is in progress
+    assert.equal(inFlightBtn._textEl.textContent, 'Sync GPS & Take Order');
+
+    // 2. requestLiveGpsSyncForPickup short-circuits cleanly when GPS is already synced
+    sandbox.requestLiveGpsSyncForPickup(() => { onSyncedCalled = true; });
+    assert.equal(onSyncedCalled, true, 'Must execute onSynced immediately when GPS is already synced');
+    assert.equal(geoCalls, 0, 'Must not re-request geolocation when GPS is already synced');
+    assert.equal(toastLog.length, 0, 'Must not show Requesting live GPS location toast when already synced');
+    assert.deepEqual(badgeCalls, [{ status: 'active', label: 'Live GPS (±9m)' }]);
+
+    // 3. Structural invariants: updatePickupGpsGateUI & handlers keep button synced and check cached native fix
+    assert.match(deliveryJs, /function updatePickupGpsGateUI\(\)[\s\S]*syncReadyPickupButtonsWithGpsState\(gpsReady\);/);
+    assert.match(deliveryJs, /function handleStartDelivery\([\s\S]*consumeNativeCachedLocationSnapshot\(\)/);
+    assert.match(deliveryJs, /function executeOneTapOrderAccept\([\s\S]*consumeNativeCachedLocationSnapshot\(\)/);
   });
 });

@@ -5,6 +5,13 @@
 
 import { dataService, extractPhoneFromOrder, cleanDeliveryAddress, formatDisplayOrderId, DEFAULT_PAYOUT_CONFIG, normalizeComboItems, getDishPortions } from './dataService.js';
 import {
+  normalizeReportChannel,
+  computeDeliveryChannelReport,
+  computeDineInChannelReport,
+  computeParcelChannelReport,
+  computeAllChannelsCombinedReport
+} from './ownerReportCalculations.js';
+import {
   escapeHtml,
   sanitizePhone,
   isStaffSessionActive,
@@ -224,6 +231,21 @@ let calRangeStart = new Date();
 let calRangeEnd = new Date();
 let reportOrderSearchQuery = '';
 let reportStatusFilter = 'all';
+let reportChannelFilter = 'all'; // 'all' | 'delivery' | 'dine_in' | 'parcel'
+let calIsAllTimePreset = false;
+const reportChannelAuditCache = {
+  rangeKey: '',
+  loading: false,
+  dineInSessions: [],
+  dineInItemsBySession: {},
+  parcelOrders: [],
+  parcelItemsByOrder: {},
+  dineInMigrationRequired: false,
+  parcelMigrationRequired: false,
+  lastError: null,
+  lastFetchedAt: 0
+};
+let reportAuditFetchSeq = 0;
 
 // ==============================================================
 // In-flight payout lock tracking to prevent race conditions during 15s polls
@@ -2226,7 +2248,7 @@ function renderOwnerPagination(totalOrders, totalPages, currentPage, startIndex,
 // ==============================================================
 // activeModalOrder is initialized in top-level state above so sync init never hits TDZ
 
-function openInvoiceModal(order) {
+function openInvoiceModal(order, options = {}) {
   activeModalOrder = order;
   const modal = document.getElementById('owner-invoice-modal');
   const modalId = document.getElementById('modal-invoice-id');
@@ -2336,6 +2358,136 @@ function openInvoiceModal(order) {
   `;
 
   updateOwnerInvoiceActionButtons(order, phone);
+  if (options?.readOnly) {
+    const btnCod = document.getElementById('btn-owner-modal-cod-block');
+    const btnRet = document.getElementById('btn-owner-modal-return-kitchen');
+    if (btnCod) btnCod.style.display = 'none';
+    if (btnRet) btnRet.style.display = 'none';
+  }
+  modal.style.display = 'flex';
+  ownerBackNav.pushStep('owner-modal-invoice', () => closeInvoiceModal());
+}
+
+function openChannelAuditBillModal(auditRow) {
+  if (!auditRow) return;
+  if (auditRow.channel === 'delivery' && auditRow.rawRecord) {
+    openInvoiceModal(auditRow.rawRecord, { readOnly: true });
+    return;
+  }
+
+  activeModalOrder = { id: auditRow.id, _readOnlyChannelAudit: true };
+  const modal = document.getElementById('owner-invoice-modal');
+  const modalId = document.getElementById('modal-invoice-id');
+  const modalTime = document.getElementById('modal-invoice-time');
+  const modalBody = document.getElementById('modal-invoice-body');
+  if (!modal || !modalBody) return;
+
+  const isDineIn = auditRow.channel === 'dine_in';
+  const dateStr = auditRow.timestampMs
+    ? new Date(auditRow.timestampMs).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+    : 'Settled Record';
+
+  if (modalId) modalId.textContent = `${auditRow.displayId || auditRow.id}`;
+  if (modalTime) modalTime.textContent = `${isDineIn ? 'Dine-In' : 'Walk-In Parcel'} • Settled on ${dateStr}`;
+
+  const items = Array.isArray(auditRow.items) ? auditRow.items : [];
+  const split = auditRow.paymentSplit || { mode: auditRow.paymentMode || 'cash', cash: 0, upi: 0, card: 0 };
+  const payLabel = split.mode === 'split'
+    ? `Split (Cash ₹${formatInr(split.cash)} + Digital ₹${formatInr((split.upi || 0) + (split.card || 0))})`
+    : split.mode === 'upi'
+      ? 'UPI QR / App'
+      : split.mode === 'card'
+        ? 'Card Machine'
+        : 'Counter Cash';
+
+  modalBody.innerHTML = `
+    <div style="background: #F8FAFC; padding: 14px; border-radius: 10px; border: 1px solid var(--owner-border);">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px;">
+        <span style="color: var(--owner-text-muted);">Channel:</span>
+        <span class="rep-ch-badge ${isDineIn ? 'ch-dine-in' : 'ch-parcel'}">
+          <i class="fa-solid ${isDineIn ? 'fa-utensils' : 'fa-bag-shopping'}"></i>
+          ${isDineIn ? 'Dine-In Table Bill' : 'Walk-In Parcel Counter'}
+        </span>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+        <span style="color: var(--owner-text-muted);">${isDineIn ? 'Table / Hall:' : 'Customer / Token:'}</span>
+        <strong style="color: var(--owner-text);">${escapeHtml(auditRow.customerOrTable || '--')}</strong>
+      </div>
+      ${auditRow.secondaryMeta ? `
+      <div style="display:flex; justify-content:space-between;">
+        <span style="color: var(--owner-text-muted);">${isDineIn ? 'Served By:' : 'Order Code / Phone:'}</span>
+        <span style="color: var(--owner-text); font-weight: 600;">${escapeHtml(auditRow.secondaryMeta)}</span>
+      </div>` : ''}
+    </div>
+
+    <div style="background: #F8FAFC; padding: 14px; border-radius: 10px; border: 1px solid var(--owner-border);">
+      <h4 style="margin: 0 0 10px 0; color: var(--owner-text); font-size: 0.88rem;"><i class="fa-solid fa-utensils"></i> Billed Items</h4>
+      <div style="display:flex; flex-direction:column; gap:8px;">
+        ${items.length > 0 ? items.map(it => `
+          <div style="display:flex; justify-content:space-between; font-size:0.84rem; gap:8px;">
+            <span><strong style="color:#D97706;">${Number(it.quantity || 1)}x</strong> ${escapeHtml(it.name || 'Dish')}</span>
+            <span style="font-weight:600; color: var(--owner-text);">₹${formatInr(Math.round((Number(it.price || 0) * Number(it.quantity || 1)) * 100) / 100)}</span>
+          </div>
+        `).join('') : '<div style="font-size:0.82rem; color:#94A3B8;">Itemized details not available</div>'}
+      </div>
+    </div>
+
+    <div style="background: #FEF3C7; padding: 14px; border-radius: 10px; border: 1px solid #FDE68A;">
+      <div style="display:flex; justify-content:space-between; font-size:0.84rem; color:#78350F; margin-bottom:4px;">
+        <span>Item Subtotal:</span>
+        <span style="font-weight:600;">₹${formatInr(auditRow.subtotal || 0)}</span>
+      </div>
+      ${(auditRow.cgst || 0) > 0 || (auditRow.sgst || 0) > 0 ? `
+      <div style="display:flex; justify-content:space-between; font-size:0.84rem; color:#78350F; margin-bottom:4px;">
+        <span>GST (CGST ₹${formatInr(auditRow.cgst || 0)} + SGST ₹${formatInr(auditRow.sgst || 0)}):</span>
+        <span style="font-weight:600;">+₹${formatInr((auditRow.cgst || 0) + (auditRow.sgst || 0))}</span>
+      </div>` : ''}
+      ${(auditRow.serviceCharge || 0) > 0 ? `
+      <div style="display:flex; justify-content:space-between; font-size:0.84rem; color:#78350F; margin-bottom:4px;">
+        <span>Service Charge:</span>
+        <span style="font-weight:600;">+₹${formatInr(auditRow.serviceCharge)}</span>
+      </div>` : ''}
+      ${(auditRow.parcelFee || 0) > 0 ? `
+      <div style="display:flex; justify-content:space-between; font-size:0.84rem; color:#78350F; margin-bottom:4px;">
+        <span>Parcel Packaging Fee:</span>
+        <span style="font-weight:600;">+₹${formatInr(auditRow.parcelFee)}</span>
+      </div>` : ''}
+      ${(auditRow.extraCharges || 0) > 0 ? `
+      <div style="display:flex; justify-content:space-between; font-size:0.84rem; color:#78350F; margin-bottom:4px;">
+        <span>Extra Charges:</span>
+        <span style="font-weight:600;">+₹${formatInr(auditRow.extraCharges)}</span>
+      </div>` : ''}
+      ${(auditRow.discount || 0) > 0 ? `
+      <div style="display:flex; justify-content:space-between; font-size:0.84rem; color:#047857; margin-bottom:4px;">
+        <span>Bill Discount:</span>
+        <span style="font-weight:600;">−₹${formatInr(auditRow.discount)}</span>
+      </div>` : ''}
+      ${(auditRow.roundOff || 0) !== 0 ? `
+      <div style="display:flex; justify-content:space-between; font-size:0.82rem; color:#78350F; margin-bottom:4px;">
+        <span>Round-off:</span>
+        <span style="font-weight:600;">${auditRow.roundOff > 0 ? '+' : ''}₹${auditRow.roundOff}</span>
+      </div>` : ''}
+      <div style="border-top: 1px dashed #FCD34D; margin: 6px 0;"></div>
+      <div style="display:flex; justify-content:space-between; font-size:1.05rem; font-weight:800; color:var(--owner-text);">
+        <span>Grand Total Settled:</span>
+        <span style="color:#B45309;">₹${formatInr(auditRow.amount || 0)}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-top:8px; font-size:0.82rem;">
+        <span style="color:#78350F;">Payment Settlement:</span>
+        <strong style="color:#0F766E;">${escapeHtml(payLabel)}</strong>
+      </div>
+      <div style="display:flex; justify-content:space-between; margin-top:4px; font-size:0.82rem;">
+        <span style="color:#78350F;">Record Mode:</span>
+        <strong style="color:#1E40AF;">🔒 100% Read-Only Verified Bill</strong>
+      </div>
+    </div>
+  `;
+
+  const btnCod = document.getElementById('btn-owner-modal-cod-block');
+  const btnRet = document.getElementById('btn-owner-modal-return-kitchen');
+  if (btnCod) btnCod.style.display = 'none';
+  if (btnRet) btnRet.style.display = 'none';
+
   modal.style.display = 'flex';
   ownerBackNav.pushStep('owner-modal-invoice', () => closeInvoiceModal());
 }
@@ -2884,7 +3036,8 @@ function initActions() {
           ? dataService.loadOrderHistory(true)
           : dataService.syncOrdersFromSupabase(true),
         dataService.syncRidersFromSupabase(true),
-        typeof dataService.syncCodBlocksFromSupabase === 'function' ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([])
+        typeof dataService.syncCodBlocksFromSupabase === 'function' ? dataService.syncCodBlocksFromSupabase(true) : Promise.resolve([]),
+        activeView === 'view-reports' ? ensureReportChannelAuditsLoaded(null, true) : Promise.resolve(false)
       ]);
       renderDashboard();
 
@@ -3984,6 +4137,9 @@ function switchOwnerView(viewId, recordStep = true) {
   if (viewId === 'view-reports') {
     ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
       if (loaded) renderDashboard();
+    });
+    ensureReportChannelAuditsLoaded().then((loaded) => {
+      if (loaded && activeView === 'view-reports') renderReportsView();
     });
   } else if (
     viewId === 'view-fleet' ||
@@ -5653,6 +5809,7 @@ function initCalendarReportsView() {
 
   if (btnJumpToday) {
     btnJumpToday.addEventListener('click', () => {
+      calIsAllTimePreset = false;
       const now = new Date();
       calCurrentYear = now.getFullYear();
       calCurrentMonth = now.getMonth();
@@ -5660,6 +5817,17 @@ function initCalendarReportsView() {
       calRangeStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       calRangeEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate());
       renderCalendarMonth(calCurrentYear, calCurrentMonth);
+      renderReportsView();
+    });
+  }
+
+  // 4-Channel Report Switcher Bars (All | Delivery | Dine-In | Parcel — 100% Read-Only)
+  const channelBars = document.getElementById('report-channel-bars');
+  if (channelBars) {
+    channelBars.addEventListener('click', (e) => {
+      const btn = e.target.closest('.report-channel-bar');
+      if (!btn) return;
+      reportChannelFilter = normalizeReportChannel(btn.getAttribute('data-rep-channel') || 'all');
       renderReportsView();
     });
   }
@@ -5691,6 +5859,7 @@ function initCalendarReportsView() {
       if (!inputStart || !inputStart.value) return;
       const parsedStart = new Date(inputStart.value + 'T00:00:00');
       if (isNaN(parsedStart.getTime())) return;
+      calIsAllTimePreset = false;
 
       if (calMode === 'single') {
         calSelectedDate = parsedStart;
@@ -5782,6 +5951,7 @@ function applyCalendarPreset(preset) {
   const endGroup = document.getElementById('report-input-end-group');
 
   if (preset === 'today') {
+    calIsAllTimePreset = false;
     calMode = 'single';
     if (btnModeSingle) btnModeSingle.classList.add('active');
     if (btnModeRange) btnModeRange.classList.remove('active');
@@ -5790,6 +5960,7 @@ function applyCalendarPreset(preset) {
     calCurrentYear = now.getFullYear();
     calCurrentMonth = now.getMonth();
   } else if (preset === 'yesterday') {
+    calIsAllTimePreset = false;
     calMode = 'single';
     if (btnModeSingle) btnModeSingle.classList.add('active');
     if (btnModeRange) btnModeRange.classList.remove('active');
@@ -5800,6 +5971,7 @@ function applyCalendarPreset(preset) {
     calCurrentYear = yest.getFullYear();
     calCurrentMonth = yest.getMonth();
   } else if (preset === 'last7') {
+    calIsAllTimePreset = false;
     calMode = 'range';
     if (btnModeRange) btnModeRange.classList.add('active');
     if (btnModeSingle) btnModeSingle.classList.remove('active');
@@ -5810,6 +5982,7 @@ function applyCalendarPreset(preset) {
     calCurrentYear = now.getFullYear();
     calCurrentMonth = now.getMonth();
   } else if (preset === 'thismonth') {
+    calIsAllTimePreset = false;
     calMode = 'range';
     if (btnModeRange) btnModeRange.classList.add('active');
     if (btnModeSingle) btnModeSingle.classList.remove('active');
@@ -5819,6 +5992,7 @@ function applyCalendarPreset(preset) {
     calCurrentYear = now.getFullYear();
     calCurrentMonth = now.getMonth();
   } else if (preset === 'lastmonth') {
+    calIsAllTimePreset = false;
     calMode = 'range';
     if (btnModeRange) btnModeRange.classList.add('active');
     if (btnModeSingle) btnModeSingle.classList.remove('active');
@@ -5830,6 +6004,7 @@ function applyCalendarPreset(preset) {
     calCurrentYear = lastMonthStart.getFullYear();
     calCurrentMonth = lastMonthStart.getMonth();
   } else if (preset === 'all') {
+    calIsAllTimePreset = true;
     calMode = 'range';
     if (btnModeRange) btnModeRange.classList.add('active');
     if (btnModeSingle) btnModeSingle.classList.remove('active');
@@ -5974,6 +6149,7 @@ function renderCalendarMonth(year, month) {
  * Handles day cell click
  */
 function handleCalendarDayClick(date) {
+  calIsAllTimePreset = false;
   const inputStart = document.getElementById('report-input-start');
   const inputEnd = document.getElementById('report-input-end');
 
@@ -6068,16 +6244,175 @@ export function getCalendarReportDateBounds() {
 
     const startStr = s.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
     const endStr = e.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-    const label = `${startStr} – ${endStr} (${daysCount} Days Full Report)`;
+    const label = calIsAllTimePreset
+      ? 'All-Time Cumulative Audit'
+      : `${startStr} – ${endStr} (${daysCount} Days Full Report)`;
 
     return {
       start,
       end,
       label,
-      typeTag: "DATE RANGE FULL REPORT",
-      isSingleDay: false
+      typeTag: calIsAllTimePreset ? 'ALL-TIME CUMULATIVE AUDIT' : 'DATE RANGE FULL REPORT',
+      isSingleDay: false,
+      allTime: Boolean(calIsAllTimePreset)
     };
   }
+}
+
+function getReportBoundsRangeKey(bounds) {
+  if (!bounds) return '';
+  if (bounds.allTime) return 'ALL_TIME';
+  const s = bounds.start instanceof Date ? bounds.start.toISOString() : String(bounds.start || '');
+  const e = bounds.end instanceof Date ? bounds.end.toISOString() : String(bounds.end || '');
+  return `${s}__${e}`;
+}
+
+function updateReportChannelSyncChip(labelText, isBusy = false) {
+  const chip = document.getElementById('rep-channel-sync-chip');
+  if (!chip) return;
+  chip.innerHTML = `<i class="fa-solid ${isBusy ? 'fa-spinner fa-spin' : 'fa-check-double'}"></i> ${escapeHtml(labelText)}`;
+}
+
+async function ensureReportChannelAuditsLoaded(boundsOverride = null, force = false) {
+  const bounds = boundsOverride || getCalendarReportDateBounds();
+  const rangeKey = getReportBoundsRangeKey(bounds);
+  if (!force && reportChannelAuditCache.rangeKey === rangeKey && !reportChannelAuditCache.loading) {
+    return true;
+  }
+
+  let token = '';
+  try {
+    token = (typeof ensureAdminToken === 'function')
+      ? await ensureAdminToken('owner')
+      : (typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem('quickbite_owner_token') || sessionStorage.getItem('quickbite_admin_token') || '') : '');
+  } catch {
+    token = '';
+  }
+  if (!token) {
+    updateReportChannelSyncChip('Unlock Portal to Sync', false);
+    return false;
+  }
+
+  const seq = ++reportAuditFetchSeq;
+  reportChannelAuditCache.loading = true;
+  reportChannelAuditCache.rangeKey = rangeKey;
+  updateReportChannelSyncChip('Syncing Dine-In & Parcel...', true);
+
+  const qs = new URLSearchParams({ action: 'owner_report_audit' });
+  if (bounds.allTime) {
+    qs.set('allTime', '1');
+  } else {
+    qs.set('startIso', bounds.start.toISOString());
+    qs.set('endIso', bounds.end.toISOString());
+  }
+
+  const reqOpts = {
+    method: 'GET',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'x-admin-token': token
+    }
+  };
+
+  try {
+    const [diRes, prRes] = await Promise.allSettled([
+      fetch(`/api/dine-in?${qs.toString()}`, reqOpts).then(r => r.json().then(d => ({ ok: r.ok, data: d }))),
+      fetch(`/api/parcel?${qs.toString()}`, reqOpts).then(r => r.json().then(d => ({ ok: r.ok, data: d })))
+    ]);
+
+    if (seq !== reportAuditFetchSeq) return false;
+
+    if (diRes.status === 'fulfilled' && diRes.value?.ok && diRes.value.data?.success) {
+      reportChannelAuditCache.dineInSessions = Array.isArray(diRes.value.data.sessions) ? diRes.value.data.sessions : [];
+      reportChannelAuditCache.dineInItemsBySession = diRes.value.data.itemsBySession || {};
+      reportChannelAuditCache.dineInMigrationRequired = Boolean(diRes.value.data.migrationRequired);
+    } else {
+      reportChannelAuditCache.dineInSessions = [];
+      reportChannelAuditCache.dineInItemsBySession = {};
+    }
+
+    if (prRes.status === 'fulfilled' && prRes.value?.ok && prRes.value.data?.success) {
+      reportChannelAuditCache.parcelOrders = Array.isArray(prRes.value.data.orders) ? prRes.value.data.orders : [];
+      reportChannelAuditCache.parcelItemsByOrder = prRes.value.data.itemsByOrder || {};
+      reportChannelAuditCache.parcelMigrationRequired = Boolean(prRes.value.data.migrationRequired);
+    } else {
+      reportChannelAuditCache.parcelOrders = [];
+      reportChannelAuditCache.parcelItemsByOrder = {};
+    }
+
+    reportChannelAuditCache.lastError = null;
+    reportChannelAuditCache.lastFetchedAt = Date.now();
+    reportChannelAuditCache.loading = false;
+    updateReportChannelSyncChip('All Channels Ready', false);
+    return true;
+  } catch (err) {
+    if (seq === reportAuditFetchSeq) {
+      reportChannelAuditCache.loading = false;
+      reportChannelAuditCache.lastError = err?.message || 'Channel audit sync failed';
+      updateReportChannelSyncChip('Sync Retry Ready', false);
+    }
+    return false;
+  }
+}
+
+export function getActiveChannelAuditBundle() {
+  const bounds = getCalendarReportDateBounds();
+  const payoutConfig = typeof dataService.getPayoutConfig === 'function' ? dataService.getPayoutConfig() : DEFAULT_PAYOUT_CONFIG;
+  const registeredRiders = (typeof dataService !== 'undefined' && typeof dataService.getRiders === 'function')
+    ? (dataService.getRiders() || [])
+    : [];
+  const allDeliveryOrders = (typeof dataService !== 'undefined' && typeof dataService.getOrders === 'function')
+    ? (dataService.getOrders() || [])
+    : [];
+
+  const deliveryRep = computeDeliveryChannelReport({
+    orders: allDeliveryOrders,
+    riders: registeredRiders,
+    payoutConfig,
+    bounds,
+    splitOrderMainVsCornerAmount,
+    isOnlineOrderPayment,
+    computePeriodPayoutDrawerSplit,
+    getOrderAuditTimestampMs
+  });
+
+  const dineInRep = computeDineInChannelReport({
+    sessions: reportChannelAuditCache.dineInSessions,
+    itemsBySession: reportChannelAuditCache.dineInItemsBySession,
+    bounds
+  });
+
+  const parcelRep = computeParcelChannelReport({
+    orders: reportChannelAuditCache.parcelOrders,
+    itemsByOrder: reportChannelAuditCache.parcelItemsByOrder,
+    bounds
+  });
+
+  const allRep = computeAllChannelsCombinedReport({
+    delivery: deliveryRep,
+    dineIn: dineInRep,
+    parcel: parcelRep
+  });
+
+  const ch = normalizeReportChannel(reportChannelFilter);
+  const activeRep = ch === 'delivery'
+    ? deliveryRep
+    : ch === 'dine_in'
+      ? dineInRep
+      : ch === 'parcel'
+        ? parcelRep
+        : allRep;
+
+  return {
+    bounds,
+    payoutConfig,
+    channel: ch,
+    activeRep,
+    allRep,
+    deliveryRep,
+    dineInRep,
+    parcelRep
+  };
 }
 
 /**
@@ -6097,10 +6432,41 @@ export function getOrdersForCalendarReport() {
 /**
  * Master renderer for View 6: Sales Calendar & Financial Audit Reports
  */
+export function setReportChannelFilter(channel) {
+  reportChannelFilter = normalizeReportChannel(channel);
+}
+
 function renderReportsView() {
   try {
-    const bounds = getCalendarReportDateBounds();
-    const orders = getOrdersForCalendarReport();
+    const bundle = getActiveChannelAuditBundle();
+    const {
+      bounds,
+      payoutConfig,
+      channel,
+      activeRep,
+      allRep,
+      deliveryRep,
+      dineInRep,
+      parcelRep
+    } = bundle;
+
+    // Lazy background fetch for Dine-In & Parcel audits when date horizon changes (Zero polling)
+    const isReportsActive = activeView === 'view-reports' || document.getElementById('view-reports')?.classList.contains('active');
+    if (isReportsActive) {
+      const rangeKey = getReportBoundsRangeKey(bounds);
+      if (reportChannelAuditCache.rangeKey !== rangeKey && !reportChannelAuditCache.loading) {
+        ensureReportChannelAuditsLoaded(bounds).then((ok) => {
+          if (ok && (activeView === 'view-reports' || document.getElementById('view-reports')?.classList.contains('active'))) {
+            renderReportsView();
+          }
+        });
+      }
+      if ((bounds.allTime || !bounds.isSingleDay) && !ownerHistoryLoaded) {
+        ensureOwnerHistoricalOrdersLoaded().then((loaded) => {
+          if (loaded) renderReportsView();
+        });
+      }
+    }
 
     // 1. Update Horizon Meta
     const rangeLabel = document.getElementById('cal-active-range-label');
@@ -6111,8 +6477,8 @@ function renderReportsView() {
     const bannerTime = document.getElementById('report-banner-timestamp');
 
     if (rangeLabel) rangeLabel.textContent = bounds.label;
-    if (rangeSub) rangeSub.textContent = bounds.isSingleDay ? 'Single day sales & rider payout audit' : 'Date range full report';
-    if (bannerTag) bannerTag.textContent = bounds.typeTag;
+    if (rangeSub) rangeSub.textContent = bounds.isSingleDay ? 'Single day cross-channel audit' : 'Date range cross-channel full report';
+    if (bannerTag) bannerTag.textContent = `${bounds.typeTag} • ${activeRep.channelLabel.toUpperCase()}`;
     if (bannerDate) bannerDate.textContent = bounds.label;
     if (bannerTime) bannerTime.textContent = `Generated: ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
 
@@ -6122,55 +6488,115 @@ function renderReportsView() {
     if (barTypeTag) barTypeTag.textContent = bounds.typeTag;
     if (barDateDisplay) barDateDisplay.textContent = bounds.label;
 
-    // 2. Financial Aggregations
-    let totalRevenue = 0;
-    let codRevenue = 0;
-    let onlineRevenue = 0;
-    let codCount = 0;
-    let onlineCount = 0;
-    let totalFleetKms = 0;
-    const deliveredOrders = [];
+    // 1B. Update 4-Channel Switcher Bars (All | Delivery | Dine-In | Parcel)
+    const channelBarsEl = document.getElementById('report-channel-bars');
+    if (channelBarsEl) {
+      channelBarsEl.querySelectorAll('.report-channel-bar').forEach(btn => {
+        const barCh = normalizeReportChannel(btn.getAttribute('data-rep-channel') || 'all');
+        const isActive = barCh === channel;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      });
+    }
 
-    orders.forEach(o => {
-      const status = String(o.status || '').toLowerCase();
-      const { mainShare: rawTotal } = splitOrderMainVsCornerAmount(o);
-      const isOnline = isOnlineOrderPayment(o);
+    const totalAllRev = allRep.revenue || 0;
+    const calcPct = (v) => (totalAllRev > 0 ? Math.round((v / totalAllRev) * 100) : 0);
 
-      if (status === 'delivered') {
-        deliveredOrders.push(o);
-        totalRevenue = Math.round((totalRevenue + rawTotal) * 100) / 100;
+    const setBar = (revId, subId, badgeId, revVal, subText, badgeText) => {
+      const rEl = document.getElementById(revId);
+      const sEl = document.getElementById(subId);
+      const bEl = document.getElementById(badgeId);
+      if (rEl) rEl.textContent = `₹${formatInr(revVal)}`;
+      if (sEl) sEl.textContent = subText;
+      if (bEl) bEl.textContent = badgeText;
+    };
 
-        if (isOnline) {
-          onlineRevenue = Math.round((onlineRevenue + rawTotal) * 100) / 100;
-          onlineCount++;
-        } else {
-          codRevenue = Math.round((codRevenue + rawTotal) * 100) / 100;
-          codCount++;
-        }
+    setBar(
+      'rep-bar-all-rev',
+      'rep-bar-all-sub',
+      'rep-bar-all-badge',
+      allRep.revenue,
+      `${allRep.count} total settled bills`,
+      '100%'
+    );
+    setBar(
+      'rep-bar-delivery-rev',
+      'rep-bar-delivery-sub',
+      'rep-bar-delivery-badge',
+      deliveryRep.revenue,
+      `${deliveryRep.count} delivered order${deliveryRep.count === 1 ? '' : 's'}`,
+      `${calcPct(deliveryRep.revenue)}%`
+    );
+    setBar(
+      'rep-bar-dinein-rev',
+      'rep-bar-dinein-sub',
+      'rep-bar-dinein-badge',
+      dineInRep.revenue,
+      `${dineInRep.count} settled table${dineInRep.count === 1 ? '' : 's'}`,
+      `${calcPct(dineInRep.revenue)}%`
+    );
+    setBar(
+      'rep-bar-parcel-rev',
+      'rep-bar-parcel-sub',
+      'rep-bar-parcel-badge',
+      parcelRep.revenue,
+      `${parcelRep.count} settled parcel${parcelRep.count === 1 ? '' : 's'}`,
+      `${calcPct(parcelRep.revenue)}%`
+    );
 
-        const dist = Number(o.addressDetails?.distanceKm || o.distance_km || o.distanceKm || 0);
-        totalFleetKms += dist;
+    // 2. Dynamic KPI Titles & Metrics for Selected Channel
+    const titleByChannel = {
+      all: {
+        rev: 'TOTAL COMBINED SALES',
+        cash: 'ALL CASH COLLECTED',
+        online: 'ALL UPI / ONLINE / CARD',
+        rider: 'PAID TO RIDERS',
+        drawer: 'NET CASH IN DRAWER',
+        retention: 'NET SALES RETENTION',
+        retentionSub: 'Combined Sales minus Rider Delivery Pay'
+      },
+      delivery: {
+        rev: 'DELIVERY SALES EARNINGS',
+        cash: 'CASH (COD) COLLECTED',
+        online: 'UPI & ONLINE (BANK)',
+        rider: 'PAID TO RIDERS',
+        drawer: 'NET CASH IN DRAWER',
+        retention: 'NET SALES RETENTION',
+        retentionSub: 'Delivery Sales minus Rider Delivery Pay'
+      },
+      dine_in: {
+        rev: 'DINE-IN BILL SALES',
+        cash: 'DINE-IN CASH COLLECTED',
+        online: 'DINE-IN UPI & CARD',
+        rider: 'RIDER PAYOUTS (N/A)',
+        drawer: 'NET DINE-IN DRAWER CASH',
+        retention: 'NET DINE-IN RETENTION',
+        retentionSub: '100% Retained (No Rider Expense)'
+      },
+      parcel: {
+        rev: 'PARCEL COUNTER SALES',
+        cash: 'PARCEL CASH COLLECTED',
+        online: 'PARCEL UPI & CARD',
+        rider: 'RIDER PAYOUTS (N/A)',
+        drawer: 'NET PARCEL DRAWER CASH',
+        retention: 'NET PARCEL RETENTION',
+        retentionSub: '100% Retained (Walk-In Takeaway)'
       }
-    });
+    }[channel];
 
-    const aov = deliveredOrders.length > 0 ? Math.round(totalRevenue / deliveredOrders.length) : 0;
-    const codPercent = totalRevenue > 0 ? Math.round((codRevenue / totalRevenue) * 100) : 0;
-    const onlinePercent = totalRevenue > 0 ? (100 - codPercent) : 0;
+    const setElText = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
 
-    // 3. Rider Payouts Calculation for this period (delivered + undelivered)
-    const payoutConfig = dataService.getPayoutConfig();
-    const registeredRiders = (typeof dataService !== 'undefined' && dataService.getRiders) ? (dataService.getRiders() || []) : [];
-    const payoutOrders = (orders || []).filter(o => o && (String(o.status || '').toLowerCase() === 'delivered' || String(o.status || '').toLowerCase() === 'undelivered'));
-    const {
-      totalPayouts: totalRiderPayouts,
-      upiPayouts,
-      cashDrawerPayouts
-    } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig, bounds);
+    setElText('rep-title-revenue', titleByChannel.rev);
+    setElText('rep-title-cash', titleByChannel.cash);
+    setElText('rep-title-online', titleByChannel.online);
+    setElText('rep-title-rider', titleByChannel.rider);
+    setElText('rep-title-drawer', titleByChannel.drawer);
+    setElText('rep-title-retention', titleByChannel.retention);
+    setElText('rep-retention-sub', titleByChannel.retentionSub);
 
-    const netDrawerCash = Math.round((codRevenue - cashDrawerPayouts) * 100) / 100;
-    const netRetention = Math.round((totalRevenue - totalRiderPayouts) * 100) / 100;
-
-    // 4. Update KPI Metric Cards
     const elTotalRev = document.getElementById('rep-total-revenue');
     const elDelivCount = document.getElementById('rep-delivered-count');
     const elAov = document.getElementById('rep-aov');
@@ -6187,22 +6613,44 @@ function renderReportsView() {
     const elDrawerMath = document.getElementById('rep-drawer-math');
     const elNetRetention = document.getElementById('rep-net-retention');
 
-    if (elTotalRev) elTotalRev.textContent = `₹${formatInr(totalRevenue)}`;
-    if (elDelivCount) elDelivCount.textContent = `${deliveredOrders.length} delivered orders`;
-    if (elAov) elAov.textContent = `AOV: ₹${aov}`;
+    const countNoun = channel === 'delivery'
+      ? 'delivered orders'
+      : channel === 'dine_in'
+        ? 'settled table bills'
+        : channel === 'parcel'
+          ? 'settled parcel bills'
+          : 'total settled bills';
 
-    if (elCodRev) elCodRev.textContent = `₹${formatInr(codRevenue)}`;
-    if (elCodCount) elCodCount.textContent = `${codCount} cash orders`;
-    if (elCodPct) elCodPct.textContent = `${codPercent}% of Sales`;
+    if (elTotalRev) elTotalRev.textContent = `₹${formatInr(activeRep.revenue)}`;
+    if (elDelivCount) elDelivCount.textContent = `${activeRep.count} ${countNoun}`;
+    if (elAov) elAov.textContent = `AOV: ₹${formatInr(activeRep.aov)}`;
 
-    if (elOnlineRev) elOnlineRev.textContent = `₹${formatInr(onlineRevenue)}`;
-    if (elOnlineCount) elOnlineCount.textContent = `${onlineCount} UPI/online orders`;
-    if (elOnlinePct) elOnlinePct.textContent = `${onlinePercent}% of Sales`;
+    const splitSuffix = activeRep.splitCount > 0 ? ` (incl. ${activeRep.splitCount} split)` : '';
+    if (elCodRev) elCodRev.textContent = `₹${formatInr(activeRep.cashRevenue)}`;
+    if (elCodCount) elCodCount.textContent = `${activeRep.cashCount} cash${splitSuffix}`;
+    if (elCodPct) elCodPct.textContent = `${activeRep.cashPercent}% of Sales`;
 
-    if (elRiderPayout) elRiderPayout.textContent = `₹${formatInr(totalRiderPayouts)}`;
-    if (elRiderDeliv) elRiderDeliv.textContent = `${deliveredOrders.length} deliveries`;
-    if (elFleetKms) elFleetKms.textContent = `${totalFleetKms.toFixed(1)} km driven`;
+    if (elOnlineRev) elOnlineRev.textContent = `₹${formatInr(activeRep.digitalRevenue)}`;
+    if (elOnlineCount) elOnlineCount.textContent = `${activeRep.digitalCount} digital${splitSuffix}`;
+    if (elOnlinePct) elOnlinePct.textContent = `${activeRep.digitalPercent}% of Sales`;
 
+    if (elRiderPayout) elRiderPayout.textContent = `₹${formatInr(activeRep.riderPayouts)}`;
+    if (elRiderDeliv) {
+      elRiderDeliv.textContent = (channel === 'dine_in' || channel === 'parcel')
+        ? `0 deliveries (No riders)`
+        : `${activeRep.payoutDeliveriesCount ?? deliveryRep.count} deliveries`;
+    }
+    if (elFleetKms) {
+      if (channel === 'dine_in') {
+        elFleetKms.textContent = `Service Charge: ₹${formatInr(dineInRep.serviceCharge)}`;
+      } else if (channel === 'parcel') {
+        elFleetKms.textContent = `Parcel Fee: ₹${formatInr(parcelRep.parcelFee)}`;
+      } else {
+        elFleetKms.textContent = `${Number(activeRep.fleetKms || 0).toFixed(1)} km driven`;
+      }
+    }
+
+    const netDrawerCash = activeRep.netCashInDrawer || 0;
     if (elDrawerNet) {
       if (netDrawerCash >= 0) {
         elDrawerNet.textContent = `₹${formatInr(netDrawerCash)}`;
@@ -6213,29 +6661,126 @@ function renderReportsView() {
       }
     }
     if (elDrawerMath) {
-      elDrawerMath.textContent = upiPayouts > 0
-        ? `₹${formatInr(codRevenue)} Cash In − ₹${formatInr(cashDrawerPayouts)} Cash Payout (₹${formatInr(upiPayouts)} via UPI)`
-        : `₹${formatInr(codRevenue)} Cash In − ₹${formatInr(cashDrawerPayouts)} Payout`;
+      if (channel === 'dine_in' || channel === 'parcel') {
+        elDrawerMath.textContent = `₹${formatInr(activeRep.cashRevenue)} Counter Cash (100% stays in drawer)`;
+      } else {
+        elDrawerMath.textContent = activeRep.upiPayouts > 0
+          ? `₹${formatInr(activeRep.cashRevenue)} Cash In − ₹${formatInr(activeRep.cashDrawerPayouts)} Cash Payout (₹${formatInr(activeRep.upiPayouts)} via UPI)`
+          : `₹${formatInr(activeRep.cashRevenue)} Cash In − ₹${formatInr(activeRep.cashDrawerPayouts)} Payout`;
+      }
     }
 
-    if (elNetRetention) elNetRetention.textContent = `₹${formatInr(netRetention)}`;
-    if (bannerOrders) bannerOrders.textContent = `${deliveredOrders.length} Delivered (${orders.length} Total Orders)`;
+    if (elNetRetention) elNetRetention.textContent = `₹${formatInr(activeRep.netRetention)}`;
+    const horizonCountSummary = channel === 'all'
+      ? `${allRep.count} Settled (${deliveryRep.count} Del • ${dineInRep.count} Dine-In • ${parcelRep.count} Parcel)`
+      : channel === 'delivery'
+        ? `${deliveryRep.count} Delivered (${deliveryRep.totalRecordsCount} Total Orders)`
+        : channel === 'dine_in'
+          ? `${dineInRep.count} Settled Dine-In Bills`
+          : `${parcelRep.count} Settled Parcel Bills`;
+    if (bannerOrders) bannerOrders.textContent = horizonCountSummary;
+    setElText('rep-mobile-orders-line', `${activeRep.channelLabel} • ${horizonCountSummary}`);
 
-    // 5. Payment Split Bar
+    // 3. Payment Split Bar
     const barCash = document.getElementById('rep-bar-cash');
     const barOnline = document.getElementById('rep-bar-online');
     const legCash = document.getElementById('rep-legend-cash');
     const legOnline = document.getElementById('rep-legend-online');
 
-    if (barCash) barCash.style.width = `${codPercent}%`;
-    if (barOnline) barOnline.style.width = `${onlinePercent}%`;
-    if (legCash) legCash.textContent = `₹${formatInr(codRevenue)} (${codPercent}%)`;
-    if (legOnline) legOnline.textContent = `₹${formatInr(onlineRevenue)} (${onlinePercent}%)`;
+    setElText('rep-ratio-cash-label', channel === 'delivery' ? 'COD Cash' : 'Cash Collected');
+    setElText('rep-ratio-online-label', channel === 'delivery' ? 'Online & UPI' : 'UPI / Online / Card');
 
-    // 6. Sub-Tables
-    renderReportRiderTable(payoutOrders, payoutConfig);
-    renderReportDishesTable(deliveredOrders, totalRevenue);
-    renderReportOrdersTable();
+    if (barCash) barCash.style.width = `${activeRep.cashPercent}%`;
+    if (barOnline) barOnline.style.width = `${activeRep.digitalPercent}%`;
+    if (legCash) legCash.textContent = `₹${formatInr(activeRep.cashRevenue)} (${activeRep.cashPercent}%)`;
+    if (legOnline) legOnline.textContent = `₹${formatInr(activeRep.digitalRevenue)} (${activeRep.digitalPercent}%)`;
+
+    // 4. Tax, Fees, Discounts & Settlement Audit Math Strip
+    const mixWrap = document.getElementById('report-all-mix-wrap');
+    if (mixWrap) {
+      mixWrap.style.display = channel === 'all' ? 'block' : 'none';
+      if (channel === 'all') {
+        const shares = allRep.channelShares || {};
+        const dSh = shares.delivery || { revenue: deliveryRep.revenue, percent: 0 };
+        const diSh = shares.dine_in || { revenue: dineInRep.revenue, percent: 0 };
+        const pSh = shares.parcel || { revenue: parcelRep.revenue, percent: 0 };
+        setElText('rep-mix-del-txt', `₹${formatInr(dSh.revenue)} (${dSh.percent}%)`);
+        setElText('rep-mix-di-txt', `₹${formatInr(diSh.revenue)} (${diSh.percent}%)`);
+        setElText('rep-mix-pr-txt', `₹${formatInr(pSh.revenue)} (${pSh.percent}%)`);
+        const bDel = document.getElementById('rep-mix-bar-del');
+        const bDi = document.getElementById('rep-mix-bar-di');
+        const bPr = document.getElementById('rep-mix-bar-pr');
+        if (totalAllRev > 0) {
+          if (bDel) bDel.style.width = `${dSh.percent}%`;
+          if (bDi) bDi.style.width = `${diSh.percent}%`;
+          if (bPr) bPr.style.width = `${Math.max(0, 100 - dSh.percent - diSh.percent)}%`;
+        } else {
+          if (bDel) bDel.style.width = '34%';
+          if (bDi) bDi.style.width = '33%';
+          if (bPr) bPr.style.width = '33%';
+        }
+      }
+    }
+
+    setElText('rep-calc-mode-chip', `${activeRep.channelLabel} • 100% Read-Only`);
+    setElText('rep-calc-subtotal', `₹${formatInr(activeRep.subtotal)}`);
+    setElText('rep-calc-gst', `₹${formatInr(activeRep.gstTotal)}`);
+    setElText('rep-calc-gst-sub', `CGST ₹${formatInr(activeRep.cgst)} + SGST ₹${formatInr(activeRep.sgst)}`);
+    setElText('rep-calc-sc', `₹${formatInr((activeRep.serviceCharge || 0) + (activeRep.extraCharges || 0))}`);
+    setElText('rep-calc-sc-sub', `Service ₹${formatInr(activeRep.serviceCharge || 0)} • Extras ₹${formatInr(activeRep.extraCharges || 0)}`);
+    setElText(
+      'rep-calc-fees-label',
+      channel === 'delivery' ? 'Delivery Fees' : channel === 'parcel' ? 'Parcel Packaging Fee' : channel === 'dine_in' ? 'Extra Fees' : 'Delivery + Parcel Fees'
+    );
+    setElText('rep-calc-fees', `₹${formatInr((activeRep.deliveryFee || 0) + (activeRep.parcelFee || 0))}`);
+    setElText('rep-calc-fees-sub', `Delivery ₹${formatInr(activeRep.deliveryFee || 0)} • Parcel ₹${formatInr(activeRep.parcelFee || 0)}`);
+    setElText('rep-calc-discount', `−₹${formatInr(activeRep.discount)}`);
+    setElText('rep-calc-payments', `₹${formatInr((activeRep.upiRevenue || 0) + (activeRep.cardRevenue || 0))}`);
+    setElText(
+      'rep-calc-payments-sub',
+      `UPI/Online ₹${formatInr(activeRep.upiRevenue || 0)} • Card ₹${formatInr(activeRep.cardRevenue || 0)} • Split: ${activeRep.splitCount || 0}`
+    );
+
+    const plainBanner = document.getElementById('rep-plain-math-banner');
+    if (plainBanner) {
+      let msg = '';
+      if (channel === 'all') {
+        msg = `In Simple Words: Total ₹${formatInr(allRep.revenue)} (Delivery ₹${formatInr(deliveryRep.revenue)} + Dine-In ₹${formatInr(dineInRep.revenue)} + Parcel ₹${formatInr(parcelRep.revenue)}). Cash ₹${formatInr(allRep.cashRevenue)} − Rider Cash Pay ₹${formatInr(allRep.cashDrawerPayouts)} = ₹${formatInr(netDrawerCash)} Net Cash in Drawer.`;
+      } else if (channel === 'delivery') {
+        msg = `In Simple Words: Delivery Sales ₹${formatInr(deliveryRep.revenue)} (${deliveryRep.count} orders • ${Number(deliveryRep.fleetKms || 0).toFixed(1)} km). Cash ₹${formatInr(deliveryRep.cashRevenue)} − Rider Cash Pay ₹${formatInr(deliveryRep.cashDrawerPayouts)} = ₹${formatInr(netDrawerCash)} Net Drawer Cash.`;
+      } else if (channel === 'dine_in') {
+        msg = `In Simple Words: Dine-In Sales ₹${formatInr(dineInRep.revenue)} (Items ₹${formatInr(dineInRep.subtotal)} + GST ₹${formatInr(dineInRep.gstTotal)} + Service ₹${formatInr(dineInRep.serviceCharge)} − Discounts ₹${formatInr(dineInRep.discount)}). No Rider Payouts — all ₹${formatInr(dineInRep.cashRevenue)} cash stays in Drawer.`;
+      } else {
+        msg = `In Simple Words: Parcel Sales ₹${formatInr(parcelRep.revenue)} (Items ₹${formatInr(parcelRep.subtotal)} + Pkg Fee ₹${formatInr(parcelRep.parcelFee)} + GST ₹${formatInr(parcelRep.gstTotal)} − Discounts ₹${formatInr(parcelRep.discount)}). No Rider Payouts — all ₹${formatInr(parcelRep.cashRevenue)} cash stays in Drawer.`;
+      }
+      plainBanner.innerHTML = `<i class="fa-solid fa-circle-info"></i><span>${escapeHtml(msg)}</span>`;
+    }
+
+    // 4B. Adapt Audit Filter Pills for Active Channel
+    const statusPillsRow = document.getElementById('report-status-pills');
+    if (statusPillsRow) {
+      const splitPill = statusPillsRow.querySelector('[data-rep-status="split"]');
+      const cancPill = statusPillsRow.querySelector('[data-rep-status="cancelled"]');
+      if (splitPill) splitPill.style.display = channel === 'delivery' ? 'none' : '';
+      if (cancPill) cancPill.style.display = (channel === 'dine_in' || channel === 'parcel') ? 'none' : '';
+      if ((channel === 'delivery' && reportStatusFilter === 'split') || ((channel === 'dine_in' || channel === 'parcel') && reportStatusFilter === 'cancelled')) {
+        reportStatusFilter = 'all';
+        statusPillsRow.querySelectorAll('.order-filter-pill').forEach(p => {
+          p.classList.toggle('active', p.getAttribute('data-rep-status') === 'all');
+        });
+      }
+    }
+
+    // 5. Sub-Tables (Adapt Riders Accordion by Channel)
+    const ridersSection = document.getElementById('report-section-riders');
+    if (ridersSection) {
+      ridersSection.style.display = (channel === 'dine_in' || channel === 'parcel') ? 'none' : '';
+    }
+    if (channel === 'all' || channel === 'delivery') {
+      renderReportRiderTable(deliveryRep.payoutOrders, payoutConfig);
+    }
+    renderReportDishesTable(activeRep);
+    renderReportOrdersTable(activeRep);
   } catch (err) {
     console.error('[Owner] renderReportsView failed:', err);
   }
@@ -6373,41 +6918,26 @@ function updateReportRiderFooter(deliveries, kms, payouts, cash, net) {
 }
 
 /**
- * Renders the Menu Dish Sales breakdown table
+ * Renders the Menu Dish Sales breakdown table across the active channel (All / Delivery / Dine-In / Parcel)
  */
-function renderReportDishesTable(deliveredOrders, totalRevenue) {
+function renderReportDishesTable(reportArg = null) {
   const tbody = document.getElementById('report-dishes-tbody');
   const tfootQty = document.getElementById('rep-dishes-total-qty');
   const tfootRev = document.getElementById('rep-dishes-total-revenue');
+  const previewDishes = document.getElementById('rep-bar-preview-dishes');
   if (!tbody) return;
 
-  const dishMap = new Map();
-
-  deliveredOrders.forEach(o => {
-    const items = Array.isArray(o.items) ? o.items : [];
-    items.forEach(it => {
-      const name = it.name || 'Menu Dish';
-      const cat = it.category || 'Specialty';
-      const qty = Number(it.quantity || 1);
-      const price = Number(it.price || 0);
-      const itemTotal = price * qty;
-
-      if (!dishMap.has(name)) {
-        dishMap.set(name, { name, category: cat, quantity: 0, price, revenue: 0 });
-      }
-      const itemStat = dishMap.get(name);
-      itemStat.quantity += qty;
-      itemStat.revenue += itemTotal;
-      if (price > 0) itemStat.price = price;
-    });
-  });
-
-  const dishList = Array.from(dishMap.values()).sort((a, b) => b.revenue - a.revenue);
+  const rep = reportArg && Array.isArray(reportArg.dishes)
+    ? reportArg
+    : getActiveChannelAuditBundle().activeRep;
+  const dishList = Array.isArray(rep?.dishes) ? rep.dishes : [];
+  const totalRevenue = Number(rep?.revenue || 0) || 0;
 
   if (dishList.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #94A3B8;"><i class="fa-solid fa-utensils" style="font-size: 1.4rem; opacity: 0.5; margin-bottom: 6px; display: block;"></i>No itemized dish sales recorded for delivered orders in this period.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center" style="padding: 24px; color: #94A3B8;"><i class="fa-solid fa-utensils" style="font-size: 1.4rem; opacity: 0.5; margin-bottom: 6px; display: block;"></i>No itemized dish sales recorded for ${escapeHtml(rep?.channelLabel || 'selected channel')} in this period.</td></tr>`;
     if (tfootQty) tfootQty.textContent = '0 items';
     if (tfootRev) tfootRev.textContent = '₹0';
+    if (previewDishes) previewDishes.textContent = '0 Dishes Sold · ₹0';
     return;
   }
 
@@ -6415,16 +6945,20 @@ function renderReportDishesTable(deliveredOrders, totalRevenue) {
   let totalDishesRev = 0;
 
   tbody.innerHTML = dishList.map(dish => {
-    totalQty += dish.quantity;
-    totalDishesRev += dish.revenue;
+    totalQty += Number(dish.qty || 0);
+    totalDishesRev += Number(dish.revenue || 0);
+    const avgPrice = dish.qty > 0 ? Math.round((dish.revenue / dish.qty) * 100) / 100 : 0;
     const share = totalRevenue > 0 ? Math.round((dish.revenue / totalRevenue) * 100) : 0;
+    const chLabel = (Array.isArray(dish.channels) && dish.channels.length > 0)
+      ? dish.channels.join(' · ')
+      : (rep?.channelLabel || 'Menu');
 
     return `
       <tr>
         <td><strong>${escapeHtml(dish.name)}</strong></td>
-        <td><span class="report-meta-chip" style="font-size: 0.7rem;">${escapeHtml(dish.category)}</span></td>
-        <td class="text-center font-bold">${dish.quantity}</td>
-        <td class="text-right">₹${dish.price.toLocaleString('en-IN')}</td>
+        <td><span class="report-meta-chip" style="font-size: 0.7rem;">${escapeHtml(chLabel)}</span></td>
+        <td class="text-center font-bold">${dish.qty}</td>
+        <td class="text-right">₹${avgPrice.toLocaleString('en-IN')}</td>
         <td class="text-right font-bold num-gold">₹${Math.round(dish.revenue).toLocaleString('en-IN')}</td>
         <td class="text-right">${share}%</td>
       </tr>
@@ -6433,43 +6967,46 @@ function renderReportDishesTable(deliveredOrders, totalRevenue) {
 
   if (tfootQty) tfootQty.textContent = `${totalQty} items`;
   if (tfootRev) tfootRev.textContent = `₹${Math.round(totalDishesRev).toLocaleString('en-IN')}`;
-
-  const previewDishes = document.getElementById('rep-bar-preview-dishes');
   if (previewDishes) {
     previewDishes.textContent = `${dishList.length} Dishes (${totalQty} Items) · ₹${Math.round(totalDishesRev).toLocaleString('en-IN')}`;
   }
 }
 
 /**
- * Renders the Orders Audit table for the active date selection
+ * Renders the unified Read-Only Orders & Bills Audit table for the selected channel & date horizon
  */
-function renderReportOrdersTable() {
+function renderReportOrdersTable(reportArg = null) {
   const tbody = document.getElementById('report-orders-tbody');
   const countLabel = document.getElementById('rep-orders-count-label');
   if (!tbody) return;
 
-  const orders = getOrdersForCalendarReport();
+  const rep = reportArg && Array.isArray(reportArg.auditRows)
+    ? reportArg
+    : getActiveChannelAuditBundle().activeRep;
+  const rows = Array.isArray(rep?.auditRows) ? rep.auditRows : [];
 
-  // Filter by search & status
-  const filtered = orders.filter(o => {
-    if (!o) return false;
-    const status = String(o.status || '').toLowerCase();
-    const isOnline = isOnlineOrderPayment(o);
+  const filtered = rows.filter(row => {
+    if (!row) return false;
+    const status = String(row.status || '').toLowerCase();
+    const pay = row.paymentSplit || { mode: row.paymentMode || 'cash', cash: 0, digital: 0 };
 
-    // Status filter
-    if (reportStatusFilter === 'delivered' && status !== 'delivered') return false;
-    if (reportStatusFilter === 'cash' && isOnline) return false;
-    if (reportStatusFilter === 'online' && !isOnline) return false;
-    if (reportStatusFilter === 'cancelled' && status !== 'cancelled') return false;
+    if (reportStatusFilter === 'delivered' && status !== 'delivered' && status !== 'settled' && status !== 'collected') return false;
+    if (reportStatusFilter === 'cash' && pay.cash <= 0 && pay.mode !== 'cash') return false;
+    if (reportStatusFilter === 'online' && pay.digital <= 0 && !['upi', 'card', 'online'].includes(pay.mode)) return false;
+    if (reportStatusFilter === 'split' && pay.mode !== 'split') return false;
+    if (reportStatusFilter === 'cancelled' && status !== 'cancelled' && status !== 'rejected') return false;
 
-    // Search query
     if (reportOrderSearchQuery) {
       const q = reportOrderSearchQuery;
-      const idMatch = String(o.id || '').toLowerCase().includes(q) || String(o.cleanId || '').toLowerCase().includes(q);
-      const custMatch = String(o.customerName || '').toLowerCase().includes(q);
-      const phoneMatch = String(extractPhoneFromOrder(o) || '').includes(q);
-      const riderMatch = String(o.assignedRiderName || '').toLowerCase().includes(q);
-      if (!idMatch && !custMatch && !phoneMatch && !riderMatch) return false;
+      const haystack = [
+        row.displayId,
+        row.id,
+        row.customerOrTable,
+        row.secondaryMeta,
+        row.channelLabel,
+        ...(Array.isArray(row.items) ? row.items.map(it => it.name || '') : [])
+      ].filter(Boolean).join(' ').toLowerCase();
+      if (!haystack.includes(q)) return false;
     }
 
     return true;
@@ -6479,112 +7016,146 @@ function renderReportOrdersTable() {
 
   const previewOrders = document.getElementById('rep-bar-preview-orders');
   if (previewOrders) {
-    previewOrders.textContent = `${filtered.length} Orders (${orders.filter(o => String(o.status || '').toLowerCase() === 'delivered').length} Delivered)`;
+    previewOrders.textContent = `${filtered.length} Shown (${rep.count} Settled • ${rep.channelLabel})`;
   }
 
   if (filtered.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="9" class="text-center" style="padding: 30px; color: #94A3B8;"><i class="fa-solid fa-receipt" style="font-size: 1.6rem; opacity: 0.5; margin-bottom: 8px; display: block;"></i>No orders found matching this period and filter selection.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="text-center" style="padding: 30px; color: #94A3B8;"><i class="fa-solid fa-receipt" style="font-size: 1.6rem; opacity: 0.5; margin-bottom: 8px; display: block;"></i>No ${escapeHtml(rep.channelLabel || '')} records found matching this period and filter selection.</td></tr>`;
     return;
   }
 
-  tbody.innerHTML = filtered.map(o => {
-    const cleanId = formatDisplayOrderId(o.id, o.pickupCode);
-    const dateObj = o.createdAt ? new Date(o.createdAt) : new Date();
-    const timeStr = dateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-    const isOnline = isOnlineOrderPayment(o);
-    const rawTotal = Number(String(o.total || '0').replace(/[^0-9.]/g, '')) || 0;
-    const items = Array.isArray(o.items) ? o.items : [];
-    const itemsSummary = items.map(it => `${it.quantity || 1}x ${it.name}`).join(', ') || 'Item';
-    const status = String(o.status || 'accepted');
+  tbody.innerHTML = filtered.map((row, idx) => {
+    const dateObj = row.timestampMs ? new Date(row.timestampMs) : new Date();
+    const datePart = dateObj.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+    const timePart = dateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    const chClass = row.channel === 'dine_in' ? 'ch-dine-in' : row.channel === 'parcel' ? 'ch-parcel' : 'ch-delivery';
+    const chIcon = row.channel === 'dine_in' ? 'fa-utensils' : row.channel === 'parcel' ? 'fa-bag-shopping' : 'fa-motorcycle';
+
+    const items = Array.isArray(row.items) ? row.items : [];
+    const itemsSummary = items.map(it => `${it.quantity || 1}x ${it.name}`).join(', ') || 'Items';
+
+    const pay = row.paymentSplit || { mode: row.paymentMode || 'cash', cash: row.amount, digital: 0 };
+    let payChipText = 'Cash';
+    let payChipClass = 'num-amber';
+    let payIcon = 'fa-money-bill-wave';
+    if (pay.mode === 'split') {
+      payChipText = `Split (₹${formatInr(pay.cash)} + ₹${formatInr(pay.digital)})`;
+      payChipClass = 'num-purple';
+      payIcon = 'fa-code-branch';
+    } else if (pay.mode === 'card') {
+      payChipText = 'Card';
+      payChipClass = 'num-teal';
+      payIcon = 'fa-credit-card';
+    } else if (pay.mode === 'upi' || pay.mode === 'online') {
+      payChipText = row.channel === 'delivery' ? 'Online/UPI' : 'UPI';
+      payChipClass = 'num-teal';
+      payIcon = 'fa-qrcode';
+    } else if (row.channel === 'delivery') {
+      payChipText = 'COD Cash';
+    }
+
+    const status = String(row.status || 'settled').toLowerCase();
+    const statusChipClass = (status === 'delivered' || status === 'settled' || status === 'collected')
+      ? 'success'
+      : (status === 'cancelled' || status === 'rejected')
+        ? 'cancelled'
+        : 'pending';
 
     return `
       <tr>
-        <td><strong>${escapeHtml(cleanId)}</strong></td>
-        <td style="font-size: 0.78rem; color: #64748B;">${escapeHtml(timeStr)}</td>
         <td>
-          <div style="font-weight: 600;">${escapeHtml(o.customerName || 'Online Guest')}</div>
-          <div style="font-size: 0.72rem; color: #94A3B8;">${escapeHtml(extractPhoneFromOrder(o) || 'No phone')}</div>
+          <div style="display:flex; flex-direction:column; gap:3px;">
+            <span class="rep-ch-badge ${chClass}"><i class="fa-solid ${chIcon}"></i> ${escapeHtml(row.channelLabel)}</span>
+            <strong style="font-size:0.84rem;">${escapeHtml(row.displayId)}</strong>
+          </div>
+        </td>
+        <td style="font-size: 0.76rem; color: #64748B;">
+          <div>${escapeHtml(timePart)}</div>
+          <div style="font-size:0.7rem; color:#94A3B8;">${escapeHtml(datePart)}</div>
+        </td>
+        <td>
+          <div style="font-weight: 600;">${escapeHtml(row.customerOrTable)}</div>
+          <div style="font-size: 0.72rem; color: #94A3B8;">${escapeHtml(row.secondaryMeta || '—')}</div>
         </td>
         <td style="max-width: 220px; font-size: 0.78rem; color: #475569;" title="${escapeHtml(itemsSummary)}">${escapeHtml(itemsSummary)}</td>
         <td>
-          <span class="report-meta-chip ${isOnline ? 'num-teal' : 'num-amber'}" style="font-size: 0.7rem;">
-            <i class="fa-solid ${isOnline ? 'fa-credit-card' : 'fa-money-bill-wave'}"></i>
-            ${isOnline ? 'Online/UPI' : 'COD Cash'}
+          <span class="report-meta-chip ${payChipClass}" style="font-size: 0.7rem;">
+            <i class="fa-solid ${payIcon}"></i> ${escapeHtml(payChipText)}
           </span>
         </td>
-        <td style="font-size: 0.8rem;">${o.assignedRiderName ? `<i class="fa-solid fa-motorcycle" style="color: #7C3AED;"></i> ${escapeHtml(o.assignedRiderName)}` : '<span style="color: #94A3B8;">Unassigned</span>'}</td>
-        <td class="text-right font-bold" style="font-size: 0.92rem;">₹${rawTotal.toLocaleString('en-IN')}</td>
-        <td class="text-center"><span class="status-chip ${status === 'delivered' ? 'success' : (status === 'cancelled' ? 'cancelled' : 'pending')}">${escapeHtml(status)}</span></td>
+        <td style="font-size: 0.8rem;">${escapeHtml(row.secondaryMeta || (row.channel === 'dine_in' ? 'Dine-In Hall' : row.channel === 'parcel' ? 'Walk-In Counter' : 'Unassigned'))}</td>
+        <td class="text-right font-bold" style="font-size: 0.92rem;">₹${formatInr(row.amount)}</td>
+        <td class="text-center"><span class="status-chip ${statusChipClass}">${escapeHtml(status)}</span></td>
         <td class="text-center">
-          <button type="button" class="btn-cal-order-receipt" data-order-id="${escapeHtml(o.id)}" style="background: #F1F5F9; border: 1px solid #CBD5E1; color: #0F172A; border-radius: 6px; padding: 4px 8px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">
-            <i class="fa-solid fa-receipt"></i> Invoice
+          <button type="button" class="btn-cal-order-receipt" data-row-idx="${idx}" style="background: #F1F5F9; border: 1px solid #CBD5E1; color: #0F172A; border-radius: 6px; padding: 4px 8px; font-size: 0.74rem; font-weight: 700; cursor: pointer;">
+            <i class="fa-solid fa-eye"></i> View
           </button>
         </td>
       </tr>
     `;
   }).join('');
 
-  // Bind invoice button clicks
   tbody.querySelectorAll('.btn-cal-order-receipt').forEach(btn => {
     btn.addEventListener('click', () => {
-      const orderId = btn.getAttribute('data-order-id');
-      const order = orders.find(o => o && o.id === orderId);
-      if (order) openInvoiceModal(order);
+      const idx = Number(btn.getAttribute('data-row-idx'));
+      const row = Number.isFinite(idx) ? filtered[idx] : null;
+      if (row) openChannelAuditBillModal(row);
     });
   });
 }
 
 /**
- * Generates an executive printable financial audit statement for the selected date or range
+ * Generates an executive printable financial audit statement for the selected channel and date/range (100% Read-Only)
  */
 function printCalendarReport() {
-  const bounds = getCalendarReportDateBounds();
-  const orders = getOrdersForCalendarReport();
+  const { bounds, channel, activeRep, deliveryRep, dineInRep, parcelRep } = getActiveChannelAuditBundle();
   const printContainer = document.getElementById('print-report-container');
   if (!printContainer) return;
 
-  let totalRev = 0;
-  let codRev = 0;
-  let onlineRev = 0;
-  let deliveredCount = 0;
-  let totalKms = 0;
-  const deliveredOrders = [];
-  const payoutOrders = [];
+  const netDrawer = Math.round(activeRep.netCashInDrawer || 0);
+  const netRetention = Math.round(activeRep.netRetention || 0);
 
-  orders.forEach(o => {
-    const st = String(o.status || '').toLowerCase();
-    if (st === 'delivered') {
-      deliveredCount++;
-      deliveredOrders.push(o);
-      payoutOrders.push(o);
-      const amt = Number(String(o.total || '0').replace(/[^0-9.]/g, '')) || 0;
-      totalRev += amt;
-      if (isOnlineOrderPayment(o)) onlineRev += amt;
-      else codRev += amt;
-      totalKms += Number(o.addressDetails?.distanceKm || o.distance_km || o.distanceKm || 0);
-    } else if (st === 'undelivered') {
-      payoutOrders.push(o);
-    }
-  });
+  const channelSharesHtml = channel === 'all' ? `
+    <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:18px;">
+      <div style="border:1px solid #CBD5E1; padding:10px; border-radius:6px; background:#F8FAFC;">
+        <div style="font-size:0.72rem; color:#475569; font-weight:bold;">DELIVERY CHANNEL</div>
+        <div style="font-size:1.15rem; font-weight:bold;">₹${formatInr(deliveryRep.revenue)}</div>
+        <div style="font-size:0.72rem; color:#64748B;">${deliveryRep.count} orders • Rider Pay ₹${formatInr(deliveryRep.riderPayouts)}</div>
+      </div>
+      <div style="border:1px solid #CBD5E1; padding:10px; border-radius:6px; background:#F8FAFC;">
+        <div style="font-size:0.72rem; color:#475569; font-weight:bold;">DINE-IN CHANNEL</div>
+        <div style="font-size:1.15rem; font-weight:bold;">₹${formatInr(dineInRep.revenue)}</div>
+        <div style="font-size:0.72rem; color:#64748B;">${dineInRep.count} bills • GST ₹${formatInr(dineInRep.gstTotal)} • SC ₹${formatInr(dineInRep.serviceCharge)}</div>
+      </div>
+      <div style="border:1px solid #CBD5E1; padding:10px; border-radius:6px; background:#F8FAFC;">
+        <div style="font-size:0.72rem; color:#475569; font-weight:bold;">PARCEL CHANNEL</div>
+        <div style="font-size:1.15rem; font-weight:bold;">₹${formatInr(parcelRep.revenue)}</div>
+        <div style="font-size:0.72rem; color:#64748B;">${parcelRep.count} bills • GST ₹${formatInr(parcelRep.gstTotal)} • Pkg Fee ₹${formatInr(parcelRep.parcelFee)}</div>
+      </div>
+    </div>
+  ` : '';
 
-  const payoutConfig = dataService.getPayoutConfig();
-  const registeredRiders = (typeof dataService !== 'undefined' && dataService.getRiders) ? (dataService.getRiders() || []) : [];
-  const {
-    ordersByRider,
-    totalPayouts,
-    upiPayouts,
-    cashDrawerPayouts
-  } = computePeriodPayoutDrawerSplit(payoutOrders, registeredRiders, payoutConfig, bounds);
-
-  const netDrawer = Math.round(codRev - cashDrawerPayouts);
-  const netRetention = Math.round(totalRev - totalPayouts);
+  const riderSnapshotHtml = (channel === 'all' || channel === 'delivery') ? `
+    <div style="margin-top: 20px;">
+      <h4 style="margin: 0 0 8px 0; font-size: 0.95rem; text-transform: uppercase;">Delivery Boys Settlement Breakdown</h4>
+      ${(function() {
+        const rTable = document.getElementById('report-rider-table');
+        if (!rTable) return '<p>No delivery riders.</p>';
+        const clone = rTable.cloneNode(true);
+        clone.querySelectorAll('span').forEach(s => {
+          if (s.textContent.includes('PIN:')) s.remove();
+        });
+        return clone.outerHTML;
+      })()}
+    </div>
+  ` : '';
 
   printContainer.innerHTML = `
     <div style="padding: 28px; font-family: sans-serif; color: #000; background: #FFF;">
       <div style="border-bottom: 2px solid #000; padding-bottom: 12px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: flex-end;">
         <div>
           <h1 style="margin: 0; font-size: 1.6rem; letter-spacing: -0.01em;">👑 SMM TAJ IMPERIA</h1>
-          <h3 style="margin: 4px 0 0 0; font-size: 1.1rem; color: #111;">Executive Sales & Rider Settlement Statement</h3>
+          <h3 style="margin: 4px 0 0 0; font-size: 1.1rem; color: #111;">Executive Financial Audit Statement — ${escapeHtml(activeRep.channelLabel)}</h3>
           <p style="margin: 4px 0 0 0; font-size: 0.82rem; color: #555;">Audited Horizon: <strong>${escapeHtml(bounds.label)}</strong></p>
         </div>
         <div style="text-align: right; font-size: 0.78rem; color: #666;">
@@ -6593,57 +7164,57 @@ function printCalendarReport() {
         </div>
       </div>
 
+      ${channelSharesHtml}
+
       <!-- Financial Metrics Grid -->
-      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px;">
+      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px;">
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
           <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">TOTAL SALES EARNINGS</span>
-          <span style="font-size: 1.4rem; font-weight: bold;">₹${totalRev.toLocaleString('en-IN')}</span>
-          <div style="font-size: 0.72rem; color: #666;">${deliveredCount} orders delivered</div>
+          <span style="font-size: 1.4rem; font-weight: bold;">₹${formatInr(activeRep.revenue)}</span>
+          <div style="font-size: 0.72rem; color: #666;">${activeRep.count} settled bills/orders • AOV ₹${formatInr(activeRep.aov)}</div>
         </div>
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
-          <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">CASH (COD) COLLECTED</span>
-          <span style="font-size: 1.4rem; font-weight: bold;">₹${codRev.toLocaleString('en-IN')}</span>
-          <div style="font-size: 0.72rem; color: #666;">Physical Counter Cash</div>
+          <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">CASH COLLECTED</span>
+          <span style="font-size: 1.4rem; font-weight: bold;">₹${formatInr(activeRep.cashRevenue)}</span>
+          <div style="font-size: 0.72rem; color: #666;">${activeRep.cashPercent}% of Sales</div>
         </div>
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
-          <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">ONLINE & UPI (BANK)</span>
-          <span style="font-size: 1.4rem; font-weight: bold;">₹${onlineRev.toLocaleString('en-IN')}</span>
-          <div style="font-size: 0.72rem; color: #666;">Direct in Bank Account</div>
+          <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">UPI / ONLINE / CARD</span>
+          <span style="font-size: 1.4rem; font-weight: bold;">₹${formatInr(activeRep.digitalRevenue)}</span>
+          <div style="font-size: 0.72rem; color: #666;">${activeRep.digitalPercent}% of Sales</div>
         </div>
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
           <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">PAID TO RIDERS</span>
-          <span style="font-size: 1.4rem; font-weight: bold;">₹${Math.round(totalPayouts).toLocaleString('en-IN')}</span>
-          <div style="font-size: 0.72rem; color: #666;">${totalKms.toFixed(1)} km fleet driven</div>
+          <span style="font-size: 1.4rem; font-weight: bold;">₹${formatInr(Math.round(activeRep.riderPayouts))}</span>
+          <div style="font-size: 0.72rem; color: #666;">${activeRep.fleetKms.toFixed(1)} km fleet driven</div>
         </div>
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
           <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">NET CASH IN DRAWER</span>
-          <span style="font-size: 1.4rem; font-weight: bold;">₹${netDrawer.toLocaleString('en-IN')}</span>
-          <div style="font-size: 0.72rem; color: #666;">${upiPayouts > 0 ? `Food Cash − Cash Payout (₹${Math.round(upiPayouts).toLocaleString('en-IN')} via UPI)` : 'Food Cash − Rider Pay'}</div>
+          <span style="font-size: 1.4rem; font-weight: bold;">₹${formatInr(netDrawer)}</span>
+          <div style="font-size: 0.72rem; color: #666;">Cash Collected − Cash Rider Pay</div>
         </div>
         <div style="border: 1px solid #000; padding: 12px; border-radius: 6px;">
           <span style="display: block; font-size: 0.72rem; color: #444; font-weight: bold;">NET SALES RETENTION</span>
-          <span style="font-size: 1.4rem; font-weight: bold;">₹${netRetention.toLocaleString('en-IN')}</span>
+          <span style="font-size: 1.4rem; font-weight: bold;">₹${formatInr(netRetention)}</span>
           <div style="font-size: 0.72rem; color: #666;">Sales − Rider Expenses</div>
         </div>
       </div>
 
-      <!-- Rider Settlement Table Snapshot -->
-      <div style="margin-top: 20px;">
-        <h4 style="margin: 0 0 8px 0; font-size: 0.95rem; text-transform: uppercase;">Delivery Boys Settlement Breakdown</h4>
-        ${(function() {
-          const rTable = document.getElementById('report-rider-table');
-          if (!rTable) return '<p>No delivery riders.</p>';
-          const clone = rTable.cloneNode(true);
-          clone.querySelectorAll('span').forEach(s => {
-            if (s.textContent.includes('PIN:')) s.remove();
-          });
-          return clone.outerHTML;
-        })()}
+      <div style="border: 1px solid #CBD5E1; padding: 10px 14px; border-radius: 6px; margin-bottom: 18px; font-size: 0.8rem;">
+        <strong>Taxes &amp; Charges Breakdown:</strong>
+        Subtotal ₹${formatInr(activeRep.subtotal)} &nbsp;|&nbsp;
+        GST ₹${formatInr(activeRep.gstTotal)} (CGST ₹${formatInr(activeRep.cgst)} + SGST ₹${formatInr(activeRep.sgst)}) &nbsp;|&nbsp;
+        Service Charge ₹${formatInr(activeRep.serviceCharge)} &nbsp;|&nbsp;
+        Parcel Fee ₹${formatInr(activeRep.parcelFee)} &nbsp;|&nbsp;
+        Delivery Fee ₹${formatInr(activeRep.deliveryFee)} &nbsp;|&nbsp;
+        Discounts −₹${formatInr(activeRep.discount)}
       </div>
+
+      ${riderSnapshotHtml}
 
       <!-- Dish Sales Summary Snapshot -->
       <div style="margin-top: 24px;">
-        <h4 style="margin: 0 0 8px 0; font-size: 0.95rem; text-transform: uppercase;">Menu Items Sales Summary</h4>
+        <h4 style="margin: 0 0 8px 0; font-size: 0.95rem; text-transform: uppercase;">Menu Items Sales Summary (${escapeHtml(activeRep.channelLabel)})</h4>
         ${document.getElementById('report-dishes-table')?.outerHTML || '<p>No menu items.</p>'}
       </div>
 
@@ -6664,52 +7235,61 @@ function printCalendarReport() {
 }
 
 /**
- * Exports the selected date / range orders into CSV
+ * Exports the active channel & date horizon audit records into CSV
  */
 function exportCalendarReportCSV() {
-  const bounds = getCalendarReportDateBounds();
-  const orders = getOrdersForCalendarReport();
+  const { bounds, activeRep } = getActiveChannelAuditBundle();
+  const rowsList = Array.isArray(activeRep?.auditRows) ? activeRep.auditRows : [];
 
   const headers = [
-    'Order ID',
+    'Channel',
+    'Bill / Order ID',
     'Date',
     'Time',
-    'Customer Name',
-    'Customer Phone',
-    'Delivery Address',
-    'Distance (KM)',
+    'Customer / Table',
+    'Contact / Rider / Waiter',
     'Payment Mode',
-    'Order Total (INR)',
-    'Order Status',
-    'Assigned Delivery Boy',
+    'Cash Amount (INR)',
+    'Digital UPI/Card (INR)',
+    'Item Subtotal (INR)',
+    'CGST (INR)',
+    'SGST (INR)',
+    'Service Charge (INR)',
+    'Parcel Fee (INR)',
+    'Delivery Fee (INR)',
+    'Discount (INR)',
+    'Grand Total (INR)',
+    'Status',
     'Items Summary'
   ];
 
-  const rows = orders.map(o => {
-    const cleanId = formatDisplayOrderId(o.id, o.pickupCode);
-    const dateObj = o.createdAt ? new Date(o.createdAt) : new Date();
+  const rows = rowsList.map(row => {
+    const dateObj = row.timestampMs ? new Date(row.timestampMs) : new Date();
     const dateStr = dateObj.toLocaleDateString('en-IN');
     const timeStr = dateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
-
-    const dist = Number(o.addressDetails?.distanceKm || o.distance_km || o.distanceKm || 0).toFixed(1);
-    const payment = isOnlineOrderPayment(o) ? 'Online / UPI' : 'Cash (COD)';
-    const rawTotal = Number(String(o.total || '0').replace(/[^0-9.]/g, '')) || 0;
-    const status = String(o.status || 'pending');
-    const items = Array.isArray(o.items) ? o.items : [];
+    const pay = row.paymentSplit || { mode: row.paymentMode || 'cash', cash: row.amount, digital: 0 };
+    const items = Array.isArray(row.items) ? row.items : [];
     const itemsSummary = items.map(it => `${it.quantity || 1}x ${it.name}`).join('; ');
 
     return [
-      sanitizeCsvCell(cleanId),
+      sanitizeCsvCell(row.channelLabel || ''),
+      sanitizeCsvCell(row.displayId || row.id || ''),
       sanitizeCsvCell(dateStr),
       sanitizeCsvCell(timeStr),
-      sanitizeCsvCell(o.customerName || o.customer_name || 'Customer'),
-      sanitizeCsvCell(extractPhoneFromOrder(o) || ''),
-      sanitizeCsvCell(cleanDeliveryAddress(o.deliveryAddress || o.delivery_address || '')),
-      sanitizeCsvCell(dist),
-      sanitizeCsvCell(payment),
-      sanitizeCsvCell(rawTotal),
-      sanitizeCsvCell(status),
-      sanitizeCsvCell(o.assignedRiderName || 'Unassigned'),
+      sanitizeCsvCell(row.customerOrTable || ''),
+      sanitizeCsvCell(row.secondaryMeta || ''),
+      sanitizeCsvCell(String(pay.mode || 'cash').toUpperCase()),
+      sanitizeCsvCell(pay.cash || 0),
+      sanitizeCsvCell(pay.digital || 0),
+      sanitizeCsvCell(row.subtotal || 0),
+      sanitizeCsvCell(row.cgst || 0),
+      sanitizeCsvCell(row.sgst || 0),
+      sanitizeCsvCell(row.serviceCharge || 0),
+      sanitizeCsvCell(row.parcelFee || 0),
+      sanitizeCsvCell(row.deliveryFee || 0),
+      sanitizeCsvCell(row.discount || 0),
+      sanitizeCsvCell(row.amount || 0),
+      sanitizeCsvCell(row.status || 'settled'),
       sanitizeCsvCell(itemsSummary)
     ].join(',');
   });
@@ -6719,8 +7299,9 @@ function exportCalendarReportCSV() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
+  const safeChannel = String(activeRep.channelLabel || 'All').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeLabel = bounds.label.replace(/[^a-zA-Z0-9_-]/g, '_');
-  link.setAttribute('download', `SMM_Taj_Imperia_Sales_Audit_${safeLabel}.csv`);
+  link.setAttribute('download', `SMM_Taj_Imperia_${safeChannel}_Audit_${safeLabel}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

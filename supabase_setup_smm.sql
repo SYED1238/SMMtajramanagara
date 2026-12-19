@@ -879,7 +879,6 @@ DECLARE
   v_max_allowed INTEGER := 1;
   v_rider_max INTEGER;
   v_existing_pin TEXT;
-  v_assigned_at BIGINT := 0;
   v_other_active_count INTEGER := 0;
   v_otw_count INTEGER := 0;
   v_first_otw_id TEXT;
@@ -928,25 +927,14 @@ BEGIN
       END IF;
     END IF;
 
+    -- Existing assigned rider check: strictly reject takeover (no auto-release timeout; only Kitchen Release Rider unassigns)
     IF v_existing_pin <> '' AND v_existing_pin <> COALESCE(TRIM(p_rider_pin), '') THEN
-      v_assigned_at := COALESCE(
-        v_order.rider_assigned_at,
-        FLOOR(COALESCE(NULLIF(v_order.address_details->>'riderAssignedAt', ''), '0')::NUMERIC)::BIGINT,
-        0
+      RETURN jsonb_build_object(
+        'ok', false,
+        'http_status', 409,
+        'error', 'Order is already accepted by another rider',
+        'claimedBy', v_order.assigned_rider_name
       );
-
-      IF NOT (
-        v_order.status = 'ready_for_pickup'
-        AND v_assigned_at > 0
-        AND (v_now_ms - v_assigned_at) > 900000
-      ) THEN
-        RETURN jsonb_build_object(
-          'ok', false,
-          'http_status', 409,
-          'error', 'Order is already accepted by another rider',
-          'claimedBy', v_order.assigned_rider_name
-        );
-      END IF;
     END IF;
 
     IF v_order.status <> 'ready_for_pickup' THEN

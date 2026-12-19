@@ -46,12 +46,14 @@ import {
 } from './services/dataService';
 import {
   subscribeTableRealtime,
+  subscribeKitchenStockSync,
   getCustomerSession,
   subscribeCustomerAuth,
   signInWithGoogle,
   signOutCustomer,
   updateCustomerMetadata,
 } from './services/supabaseClient';
+import { applyKitchenStockPatchToList } from '../api/_dineIn.js';
 import { syncActivePushSubscriptionForOrder } from '../notificationService.js';
 import { AppShell } from './components/AppShell';
 import { StoreStatusBanner } from './components/StoreStatusBanner';
@@ -203,6 +205,7 @@ export default function App({ onNavigatePath }) {
   const [menuLoading, setMenuLoading] = useState(true);
   const [menuLoadedOnce, setMenuLoadedOnce] = useState(false);
   const [menuError, setMenuError] = useState('');
+  const muteDishesSyncUntilRef = useRef(0);
 
   const [activeCategory, setActiveCategory] = useState(null);
   const [activeOutlet, setActiveOutlet] = useState('main');
@@ -1305,7 +1308,20 @@ export default function App({ onNavigatePath }) {
     const stopAuth = subscribeCustomerAuth(applyAuthSession);
 
     refreshLiveMenu(false);
-    const stopDishes = subscribeTableRealtime('store-dishes', 'dishes', () => refreshLiveMenu(true));
+    const stopDishes = subscribeTableRealtime('store-dishes', 'dishes', () => {
+      if (Date.now() < muteDishesSyncUntilRef.current) return;
+      refreshLiveMenu(true);
+    });
+    const stopKitchenStock = subscribeKitchenStockSync((payload) => {
+      const delIds = Array.isArray(payload?.updated_delivery_ids) ? payload.updated_delivery_ids : [];
+      if (delIds.length === 0) return;
+      muteDishesSyncUntilRef.current = Date.now() + 2500;
+      setRawDishes((prev) => applyKitchenStockPatchToList(prev, {
+        ids: delIds,
+        isAvailable: payload.is_available !== false,
+        availField: 'in_stock'
+      }));
+    });
     const stopCats = subscribeTableRealtime('store-cats', 'categories', () => refreshLiveMenu(true));
     const stopSettings = subscribeTableRealtime('store-settings', 'store_settings', () => refreshLiveMenu(true));
     const stopCorners = subscribeTableRealtime('store-corners', 'corners', () => refreshLiveMenu(true));
@@ -1328,6 +1344,7 @@ export default function App({ onNavigatePath }) {
     return () => {
       stopAuth();
       stopDishes();
+      stopKitchenStock();
       stopCats();
       stopSettings();
       stopCorners();

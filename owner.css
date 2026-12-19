@@ -6692,6 +6692,7 @@ tr.rider-row-off-duty td {
 /* Print Overrides */
 @media print {
   .owner-calendar-card,
+  .report-channel-bar-wrap,
   .report-orders-filter-row,
   .btn-owner-action,
   .owner-floating-bar,
@@ -8622,6 +8623,436 @@ body.owner-body .owner-cut-input {
     min-width: 760px;
   }
 }
+
+/* ============================================================== */
+/* 4-CHANNEL REPORTS SWITCHER BARS (All | Delivery | Dine-In | Parcel) */
+/* Aligned seamlessly with body.owner-body warm ivory + bronze theme */
+/* ============================================================== */
+.report-channel-bar-wrap {
+  background: var(--fb-ivory-elevated, #FAF7F1);
+  border: 1.5px solid #E5DCCB;
+  border-radius: var(--fb-radius-card, 22px);
+  padding: 13px 15px;
+  margin-bottom: 16px;
+  box-shadow: var(--fb-shadow-soft, 0 6px 24px rgba(25, 24, 23, 0.05));
+}
+
+.report-channel-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.report-channel-bar-label {
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fb-ink-muted, #5C544D);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.report-channel-ro-pill {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #1E40AF;
+  background: #EFF6FF;
+  border: 1px solid #BFDBFE;
+  border-radius: 9999px;
+  padding: 3px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.report-channel-bars {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.report-channel-bar {
+  appearance: none;
+  border: 1.5px solid #E5DCCB;
+  background: #FFFFFF;
+  border-radius: 16px;
+  padding: 11px 13px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: all 0.16s ease;
+  font-family: inherit;
+  color: var(--fb-charcoal, #191817);
+  position: relative;
+  min-width: 0;
+}
+
+.report-channel-bar:hover:not(.active) {
+  background: #FFFBF4;
+  border-color: var(--fb-coral, #E66B50);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(25, 24, 23, 0.06);
+}
+
+.report-channel-bar.active {
+  background: linear-gradient(135deg, #191817 0%, #2C221D 68%, #6D3425 100%);
+  border-color: #191817;
+  color: var(--fb-ivory-elevated, #FAF7F1);
+  box-shadow: 0 8px 20px rgba(25, 24, 23, 0.22);
+}
+
+.rcb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rcb-name {
+  font-size: 0.85rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  letter-spacing: -0.01em;
+}
+
+.report-channel-bar.active .rcb-name i {
+  color: var(--fb-amber, #F3B34F);
+}
+
+.rcb-badge {
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #FFF6E6;
+  border: 1px solid #F3D19C;
+  color: #9A5513;
+  flex-shrink: 0;
+}
+
+.report-channel-bar.active .rcb-badge {
+  background: rgba(243, 179, 79, 0.22);
+  border-color: rgba(243, 179, 79, 0.45);
+  color: #FDE68A;
+}
+
+.rcb-rev {
+  font-size: 1.18rem;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.rcb-sub {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--fb-ink-muted, #5C544D);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.report-channel-bar.active .rcb-sub {
+  color: rgba(250, 247, 241, 0.82);
+}
+
+.rep-mobile-orders-line {
+  display: none;
+  margin-top: 3px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #9A5513;
+}
+
+/* Tax, Charges & Cross-Channel Calculation Summary Card */
+.report-calc-breakdown-card {
+  background: #FFFFFF;
+  border: 1.5px solid #E7DEC9;
+  border-radius: var(--fb-radius-card, 22px);
+  padding: 15px 18px;
+  margin-bottom: 18px;
+  box-shadow: 0 6px 20px rgba(25, 24, 23, 0.05);
+}
+
+.report-calc-breakdown-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 11px;
+  flex-wrap: wrap;
+}
+
+.report-calc-breakdown-title {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--fb-charcoal, #191817);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.report-calc-breakdown-title i {
+  color: var(--fb-coral, #E66B50);
+}
+
+/* 3-Channel Revenue Mix Bar (All mode) */
+.report-all-mix-wrap {
+  background: #FCF9F4;
+  border: 1px solid #EBE2D3;
+  border-radius: 13px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.report-all-mix-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 7px;
+}
+
+.report-all-mix-header .mix-title {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--fb-charcoal, #191817);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.report-all-mix-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--fb-ink-muted, #5C544D);
+}
+
+.mix-leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.mix-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.mix-leg.mix-del .mix-dot,
+.mix-seg.mix-del {
+  background: #2563EB;
+}
+
+.mix-leg.mix-di .mix-dot,
+.mix-seg.mix-di {
+  background: #059669;
+}
+
+.mix-leg.mix-pr .mix-dot,
+.mix-seg.mix-pr {
+  background: #EA580C;
+}
+
+.report-all-mix-track {
+  height: 9px;
+  width: 100%;
+  border-radius: 9999px;
+  background: #EAE2D3;
+  overflow: hidden;
+  display: flex;
+}
+
+.mix-seg {
+  height: 100%;
+  transition: width 0.25s ease;
+}
+
+.report-calc-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.report-calc-cell {
+  background: #FCF9F4;
+  border: 1.5px solid #EBE2D3;
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.report-calc-cell-label {
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: var(--fb-ink-muted, #5C544D);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.report-calc-cell-val {
+  font-size: 1.02rem;
+  font-weight: 900;
+  color: var(--fb-charcoal, #191817);
+  letter-spacing: -0.01em;
+}
+
+.report-calc-cell-sub {
+  font-size: 0.69rem;
+  color: var(--fb-ink-subtle, #82786F);
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.rep-plain-math-banner {
+  margin-top: 12px;
+  background: #FFFBF4;
+  border: 1px solid #F3D19C;
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: #78350F;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.38;
+}
+
+.rep-plain-math-banner i {
+  color: #D97706;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+/* Channel Pills in Unified Audit Table & Dishes */
+.rep-ch-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 0.69rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.rep-ch-badge.ch-delivery {
+  background: #EFF6FF;
+  color: #1D4ED8;
+  border: 1px solid #BFDBFE;
+}
+
+.rep-ch-badge.ch-dine-in {
+  background: #ECFDF5;
+  color: #047857;
+  border: 1px solid #A7F3D0;
+}
+
+.rep-ch-badge.ch-parcel {
+  background: #FFF7ED;
+  color: #C2410C;
+  border: 1px solid #FED7AA;
+}
+
+@media (max-width: 1024px) {
+  .report-calc-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .report-channel-bars {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 768px) {
+  .rep-mobile-orders-line {
+    display: block;
+  }
+
+  .report-channel-bar-wrap {
+    padding: 10px 12px;
+    margin-bottom: 12px;
+  }
+
+  .report-calc-breakdown-card {
+    padding: 12px;
+    margin-bottom: 14px;
+  }
+
+  .report-calc-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .report-calc-cell {
+    padding: 8px 10px;
+    border-radius: 12px;
+  }
+
+  .report-calc-cell-val {
+    font-size: 0.94rem;
+  }
+
+  .report-orders-filter-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .report-orders-filter-row .search-input-wrap {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .report-orders-filter-row .status-pills-row {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@media (max-width: 480px) {
+  .report-channel-bars {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .report-channel-bar {
+    padding: 9px 10px;
+  }
+  .rcb-rev {
+    font-size: 1rem;
+  }
+  .report-channel-bar-label {
+    font-size: 0.66rem;
+  }
+}
+
 
 
 

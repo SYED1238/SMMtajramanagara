@@ -5,6 +5,7 @@
  */
 
 import { supabase } from './supabaseClient.js';
+import { applyKitchenStockPatchToList } from './api/_dineIn.js';
 import { CATEGORIES as TAJ_CATEGORIES, MENU_ITEMS as TAJ_MENU_ITEMS } from './src/data/tajData.js';
 import { isStaffSessionActive, ensureAdminToken } from './securityUtils.js';
 import {
@@ -1488,6 +1489,23 @@ class QuickBiteDataService {
         }
       } catch {}
     }
+    if (typeof this.teardownDineInRealtime === 'function') {
+      this.teardownDineInRealtime();
+    }
+    if (typeof this.teardownParcelRealtime === 'function') {
+      this.teardownParcelRealtime();
+    }
+    if (this.kitchenStockChannel) {
+      const ch = this.kitchenStockChannel;
+      this.kitchenStockChannel = null;
+      try {
+        if (supabase && typeof supabase.removeChannel === 'function') {
+          Promise.resolve(supabase.removeChannel(ch)).catch(() => {});
+        } else if (typeof ch.unsubscribe === 'function') {
+          Promise.resolve(ch.unsubscribe()).catch(() => {});
+        }
+      } catch {}
+    }
   }
 
   resumeRiderDutySync() {
@@ -2153,6 +2171,8 @@ class QuickBiteDataService {
               claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : (local?.claimedAt || null),
               deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : (local?.deliveredAt || null),
               pickedUpAt: remote.address_details?.pickedUpAt || (remote.picked_up_at ? parseTimestampMs(remote.picked_up_at) : (['on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? (local?.pickedUpAt || null) : null)),
+              readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || (['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? ((local?.readyAt ? parseTimestampMs(local.readyAt) : null) || (local?.addressDetails?.readyAt ? parseTimestampMs(local.addressDetails.readyAt) : null)) : null),
+              lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || (local?.lastReleasedAt ? parseTimestampMs(local.lastReleasedAt) : null) || (local?.addressDetails?.lastReleasedAt ? parseTimestampMs(local.addressDetails.lastReleasedAt) : null),
               cashCollected: remote.cash_collected !== undefined && remote.cash_collected !== null ? Number(remote.cash_collected) : local?.cashCollected,
               isPaidOnline: Boolean(remote.is_paid_online || local?.isPaidOnline),
               is_paid_online: Boolean(remote.is_paid_online || local?.is_paid_online || local?.isPaidOnline),
@@ -2251,6 +2271,8 @@ class QuickBiteDataService {
                                     local.refundStatus !== mergedOrder.refundStatus ||
                                     local.riderWaitingAtDoorstep !== mergedOrder.riderWaitingAtDoorstep ||
                                     local.cancellationReason !== mergedOrder.cancellationReason ||
+                                    (local.readyAt || null) !== (mergedOrder.readyAt || null) ||
+                                    (local.lastReleasedAt || null) !== (mergedOrder.lastReleasedAt || null) ||
                                     JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
                                     JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
                                     local.orderScope !== mergedOrder.orderScope;
@@ -2709,21 +2731,24 @@ class QuickBiteDataService {
               orders[idx].eta = payload.eta || orders[idx].eta;
               // Security Hardening: Never allow unauthenticated broadcast to mutate financial, total, or payment invariants
               if (payload.order && typeof payload.order === 'object') {
-                const safeAllowedProps = ['status', 'statusLabel', 'stepIndex', 'eta', 'cancellationReason', 'deliveredAt', 'assignedRiderPin', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderVehicle', 'riderPickupStage', 'pickedUpAt', 'riderAssignedAt', 'waitingStartedAt', 'riderWaitingAtDoorstep'];
+                const safeAllowedProps = ['status', 'statusLabel', 'stepIndex', 'eta', 'cancellationReason', 'deliveredAt', 'assignedRiderPin', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderVehicle', 'riderPickupStage', 'pickedUpAt', 'riderAssignedAt', 'readyAt', 'lastReleasedAt', 'waitingStartedAt', 'riderWaitingAtDoorstep'];
                 for (const key of safeAllowedProps) {
                   if (payload.order[key] !== undefined) orders[idx][key] = payload.order[key];
                 }
                 const incomingDetails = payload.order.addressDetails || payload.order.address_details;
-                if (payload.order.riderPickupStage !== undefined || (incomingDetails && (incomingDetails.riderLat !== undefined || incomingDetails.riderLng !== undefined))) {
+                if (payload.order.riderPickupStage !== undefined || (incomingDetails && (incomingDetails.riderLat !== undefined || incomingDetails.riderLng !== undefined || incomingDetails.readyAt !== undefined || incomingDetails.lastReleasedAt !== undefined))) {
                   orders[idx].addressDetails = {
                     ...(orders[idx].addressDetails || {}),
                     ...(payload.order.riderPickupStage !== undefined ? { riderPickupStage: payload.order.riderPickupStage } : {}),
                     ...(incomingDetails?.riderLat !== undefined ? { riderLat: Number(incomingDetails.riderLat) } : {}),
-                    ...(incomingDetails?.riderLng !== undefined ? { riderLng: Number(incomingDetails.riderLng) } : {})
+                    ...(incomingDetails?.riderLng !== undefined ? { riderLng: Number(incomingDetails.riderLng) } : {}),
+                    ...(incomingDetails?.readyAt !== undefined ? { readyAt: Number(incomingDetails.readyAt) } : {}),
+                    ...(incomingDetails?.lastReleasedAt !== undefined ? { lastReleasedAt: Number(incomingDetails.lastReleasedAt) } : {})
                   };
                 }
               }
               if (payload.action === 'rider_dropped' || payload.action === 'rider_released') {
+                const broadcastReleaseTs = Number(payload.lastReleasedAt || payload.order?.lastReleasedAt || payload.order?.addressDetails?.lastReleasedAt || payload.timestamp || Date.now());
                 delete orders[idx]._optimisticTimestamp;
                 delete orders[idx].pendingStatusSync;
                 orders[idx].assignedRiderPin = null;
@@ -2735,12 +2760,22 @@ class QuickBiteDataService {
                 orders[idx].pickedUpAt = null;
                 orders[idx].waitingStartedAt = null;
                 orders[idx].riderWaitingAtDoorstep = false;
+                orders[idx].lastReleasedAt = broadcastReleaseTs;
                 if (orders[idx].addressDetails && typeof orders[idx].addressDetails === 'object') {
                   delete orders[idx].addressDetails.riderPickupStage;
                   delete orders[idx].addressDetails.riderAssignedAt;
                   delete orders[idx].addressDetails.pickedUpAt;
                   delete orders[idx].addressDetails.waitingStartedAt;
                   orders[idx].addressDetails.riderWaitingAtDoorstep = false;
+                  orders[idx].addressDetails.lastReleasedAt = broadcastReleaseTs;
+                }
+                if (orders[idx].address_details && typeof orders[idx].address_details === 'object') {
+                  delete orders[idx].address_details.riderPickupStage;
+                  delete orders[idx].address_details.riderAssignedAt;
+                  delete orders[idx].address_details.pickedUpAt;
+                  delete orders[idx].address_details.waitingStartedAt;
+                  orders[idx].address_details.riderWaitingAtDoorstep = false;
+                  orders[idx].address_details.lastReleasedAt = broadcastReleaseTs;
                 }
               }
               this.saveOrders(orders, { action: 'status_updated', orderId: payload.orderId, order: orders[idx], prevStatus, source: 'supabase_broadcast', timestamp: payload.timestamp || Date.now() });
@@ -3011,10 +3046,56 @@ class QuickBiteDataService {
             console.log('[DataService] Kitchen cross-device broadcast channel connected.');
           }
         });
+
+      if (this.kitchenStockChannel) {
+        try {
+          supabase.removeChannel(this.kitchenStockChannel);
+        } catch {}
+        this.kitchenStockChannel = null;
+      }
+      this.kitchenStockChannel = supabase
+        .channel('kitchen_stock_sync')
+        .on('broadcast', { event: 'stock_toggled' }, (event) => {
+          this.handleKitchenStockSyncBroadcast(event?.payload);
+        })
+        .subscribe();
     } catch (err) {
       this.isSubscribingRealtime = false;
       console.warn('[QuickBite] Realtime subscription skipped:', err);
     }
+  }
+
+  handleKitchenStockSyncBroadcast(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    try {
+      const delIds = Array.isArray(payload.updated_delivery_ids) ? payload.updated_delivery_ids : [];
+      const nextAvail = payload.is_available !== false;
+      if (delIds.length > 0) {
+        this._muteDishesRealtimeUntil = Date.now() + 2500;
+        this._publicMenuBundleCache = null;
+        this._publicMenuBundleCachedAt = 0;
+        const currentDishes = this.getDishes();
+        const patched = applyKitchenStockPatchToList(currentDishes, {
+          ids: delIds,
+          isAvailable: nextAvail,
+          availField: 'in_stock',
+          stockOutMode: payload.stock_out_mode || null,
+          stockOutDate: payload.stock_out_date || null
+        });
+        if (patched !== currentDishes) {
+          this.dishesCache = patched;
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(STORAGE_KEYS.DISHES, JSON.stringify(patched));
+            }
+          } catch {}
+          this.notifyChange('dishes', { action: 'kitchen_stock_sync', payload });
+        }
+      }
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('quickbite:kitchen_stock_sync', { detail: payload }));
+      }
+    } catch {}
   }
 
   handleRealtimeOrderDelta(payload) {
@@ -3153,6 +3234,8 @@ class QuickBiteDataService {
         distanceKm: remote.distance_km ?? remote.address_details?.distanceKm ?? remote.address_details?.distance_km ?? local?.distanceKm ?? null,
         claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : (local?.claimedAt || null),
         pickedUpAt: remote.address_details?.pickedUpAt ? parseTimestampMs(remote.address_details.pickedUpAt) : (['on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? (local?.pickedUpAt || null) : null),
+        readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || (['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(effectiveStatus) ? ((local?.readyAt ? parseTimestampMs(local.readyAt) : null) || (local?.addressDetails?.readyAt ? parseTimestampMs(local.addressDetails.readyAt) : null)) : null),
+        lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || (local?.lastReleasedAt ? parseTimestampMs(local.lastReleasedAt) : null) || (local?.addressDetails?.lastReleasedAt ? parseTimestampMs(local.addressDetails.lastReleasedAt) : null),
         deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : (local?.deliveredAt || null),
         waitingStartedAt: isWaitingAtDoorstep
           ? (remote.address_details?.waitingStartedAt ? parseTimestampMs(remote.address_details.waitingStartedAt) : (local?.waitingStartedAt || Date.now()))
@@ -3239,6 +3322,8 @@ class QuickBiteDataService {
                         Boolean(local.addressDetails?.paidMidDelivery) !== Boolean(mergedOrder.addressDetails?.paidMidDelivery) ||
                         local.cfPaymentStatus !== mergedOrder.cfPaymentStatus ||
                         (local.addressDetails?.refund_status || null) !== (mergedOrder.addressDetails?.refund_status || null) ||
+                        (local.readyAt || null) !== (mergedOrder.readyAt || null) ||
+                        (local.lastReleasedAt || null) !== (mergedOrder.lastReleasedAt || null) ||
                         JSON.stringify(local.cornerStatuses || null) !== JSON.stringify(mergedOrder.cornerStatuses || null) ||
                         JSON.stringify(local.settledCorners || {}) !== JSON.stringify(mergedOrder.settledCorners || {}) ||
                         local.orderScope !== mergedOrder.orderScope;
@@ -4133,6 +4218,8 @@ class QuickBiteDataService {
               riderPickupStage: loRemoteStage || (effectiveStatus === 'on_the_way' ? 'picked_up' : null),
               claimedAt: remote.claimed_at ? (parseTimestampMs(remote.claimed_at) || lo.claimedAt) : lo.claimedAt,
               deliveredAt: remote.delivered_at ? (parseTimestampMs(remote.delivered_at) || lo.deliveredAt) : lo.deliveredAt,
+              readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || (lo.readyAt ? parseTimestampMs(lo.readyAt) : null) || null,
+              lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || (lo.lastReleasedAt ? parseTimestampMs(lo.lastReleasedAt) : null) || null,
               undeliveredAt: remote.undelivered_at
                 ? (parseTimestampMs(remote.undelivered_at) || lo.undeliveredAt)
                 : (remote.address_details?.undeliveredAt ? (parseTimestampMs(remote.address_details.undeliveredAt) || lo.undeliveredAt) : (lo.undeliveredAt || null)),
@@ -4237,6 +4324,8 @@ class QuickBiteDataService {
               assignedRiderVehicle: remote.assigned_rider_vehicle || null,
               claimedAt: remote.claimed_at ? parseTimestampMs(remote.claimed_at) : null,
               deliveredAt: remote.delivered_at ? parseTimestampMs(remote.delivered_at) : null,
+              readyAt: (remote.ready_at ? parseTimestampMs(remote.ready_at) : null) || (remote.address_details?.readyAt ? parseTimestampMs(remote.address_details.readyAt) : null) || null,
+              lastReleasedAt: (remote.last_released_at ? parseTimestampMs(remote.last_released_at) : null) || (remote.address_details?.lastReleasedAt ? parseTimestampMs(remote.address_details.lastReleasedAt) : null) || null,
               lat: remote.lat ? Number(remote.lat) : null,
               lng: remote.lng ? Number(remote.lng) : null,
               addressDetails: remote.address_details || null,
@@ -7931,6 +8020,14 @@ class QuickBiteDataService {
       order.stepIndex = requestedStepIndex;
       order.statusLabel = requestedStatusLabel;
       order.eta = requestedEta;
+      if (requestedStatus === 'ready_for_pickup') {
+        const readyTs = parseTimestampMs(order.readyAt || order.addressDetails?.readyAt || order.address_details?.readyAt) || Date.now();
+        order.readyAt = readyTs;
+        order.addressDetails = { ...(order.addressDetails || {}), readyAt: readyTs };
+        if (order.address_details && typeof order.address_details === 'object') {
+          order.address_details = { ...order.address_details, readyAt: readyTs };
+        }
+      }
     }
 
     if (extraData && typeof extraData === 'object') {
@@ -8058,7 +8155,12 @@ class QuickBiteDataService {
             const prevLocalStatus = order.status;
             const prevLocalLabel = order.statusLabel;
             delete order._optimisticTimestamp;
-            if (srvOrder.status) order.status = srvOrder.status;
+            if (srvOrder.status) {
+              order.status = srvOrder.status;
+              if (!['ready_for_pickup', 'on_the_way', 'delivered', 'undelivered'].includes(srvOrder.status) && !(srvOrder.address_details?.readyAt || srvOrder.ready_at)) {
+                order.readyAt = null;
+              }
+            }
             if (typeof srvOrder.step_index === 'number') order.stepIndex = srvOrder.step_index;
             if (srvOrder.status_label) {
               order.statusLabel = srvOrder.status_label;
@@ -8072,6 +8174,12 @@ class QuickBiteDataService {
             if (srvOrder.address_details && typeof srvOrder.address_details === 'object') {
               order.addressDetails = srvOrder.address_details;
               order.address_details = srvOrder.address_details;
+              if (srvOrder.address_details.readyAt || srvOrder.ready_at) {
+                order.readyAt = parseTimestampMs(srvOrder.address_details.readyAt || srvOrder.ready_at) || order.readyAt || null;
+              }
+              if (srvOrder.address_details.lastReleasedAt || srvOrder.last_released_at) {
+                order.lastReleasedAt = parseTimestampMs(srvOrder.address_details.lastReleasedAt || srvOrder.last_released_at) || order.lastReleasedAt || null;
+              }
             }
             if (srvOrder.delivered_at !== undefined) {
               order.deliveredAt = srvOrder.delivered_at;
@@ -12454,6 +12562,7 @@ class QuickBiteDataService {
     try {
       const res = await this._orderAction('release_rider', { orderId: cleanId, reason });
       if (res && res.success) {
+        const releaseTs = parseTimestampMs(res.order?.address_details?.lastReleasedAt || res.order?.last_released_at) || Date.now();
         if (order) {
           order.assignedRiderPin = null;
           order.assignedRiderName = null;
@@ -12461,9 +12570,18 @@ class QuickBiteDataService {
           order.assignedRiderVehicle = null;
           order.riderAssignedAt = null;
           order.riderPickupStage = null;
+          order.lastReleasedAt = releaseTs;
           if (order.addressDetails) {
             delete order.addressDetails.riderPickupStage;
             delete order.addressDetails.riderAssignedAt;
+            order.addressDetails.lastReleasedAt = releaseTs;
+          } else {
+            order.addressDetails = { lastReleasedAt: releaseTs };
+          }
+          if (order.address_details && typeof order.address_details === 'object') {
+            delete order.address_details.riderPickupStage;
+            delete order.address_details.riderAssignedAt;
+            order.address_details.lastReleasedAt = releaseTs;
           }
           this.saveOrders(list, { action: 'rider_released', orderId: order.id });
         }
@@ -12472,6 +12590,7 @@ class QuickBiteDataService {
             orderId: order?.id || orderId,
             action: 'rider_released',
             status: 'ready_for_pickup',
+            lastReleasedAt: releaseTs,
             timestamp: Date.now()
           }));
         } catch {}
@@ -12482,6 +12601,8 @@ class QuickBiteDataService {
               orderId: order?.id || orderId,
               status: 'ready_for_pickup',
               action: 'rider_released',
+              lastReleasedAt: releaseTs,
+              ...(order ? { order } : {}),
               timestamp: Date.now()
             });
           } catch {}
@@ -12491,7 +12612,7 @@ class QuickBiteDataService {
             this.sharedBroadcastChannel.send({
               type: 'broadcast',
               event: 'order_status_updated',
-              payload: { orderId: order?.id || orderId, status: 'ready_for_pickup', action: 'rider_released' }
+              payload: { orderId: order?.id || orderId, status: 'ready_for_pickup', action: 'rider_released', lastReleasedAt: releaseTs }
             }).catch(() => {});
           } catch {}
         }
@@ -13334,5 +13455,220 @@ dataService.computeBagPrepTimeRange = function (items = null, dishesOverride = n
 };
 dataService.computeEstimatedDeliveryEta = function (routeOrDistKm = null, settingsOverride = null, prepRangeOverride = null) {
   return computeEstimatedDeliveryEta(routeOrDistKm, settingsOverride || this.getSettings(), prepRangeOverride);
+};
+
+// ============================================================================
+// DINE-IN REALTIME SUBSCRIPTION (Zero Polling — WebSocket postgres_changes + broadcast)
+// ============================================================================
+dataService.dineInRealtimeChannel = null;
+dataService._dineInRealtimeListener = null;
+
+dataService.teardownDineInRealtime = function () {
+  if (this.dineInRealtimeChannel) {
+    const ch = this.dineInRealtimeChannel;
+    this.dineInRealtimeChannel = null;
+    try {
+      if (supabase && typeof supabase.removeChannel === 'function') {
+        Promise.resolve(supabase.removeChannel(ch)).catch(() => {});
+      } else if (typeof ch.unsubscribe === 'function') {
+        Promise.resolve(ch.unsubscribe()).catch(() => {});
+      }
+    } catch {}
+  }
+};
+
+dataService.setupDineInRealtime = function (onUpdate) {
+  if (typeof onUpdate === 'function') {
+    this._dineInRealtimeListener = onUpdate;
+  }
+  if (!supabase || this.portalType !== 'admin') return null;
+  if (this.dineInRealtimeChannel && this.dineInRealtimeChannel.state === 'joined') {
+    return this.dineInRealtimeChannel;
+  }
+
+  this.teardownDineInRealtime();
+  let debounceTimer = null;
+  const emit = (source, table, payload) => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      if (typeof this._dineInRealtimeListener === 'function') {
+        this._dineInRealtimeListener({ source, table, payload });
+      }
+    }, 150);
+  };
+
+  try {
+    const ch = supabase
+      .channel('smm-dine-in-realtime', { config: { broadcast: { self: false } } })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_tables' }, (p) => emit('postgres_changes', 'dine_in_tables', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_sessions' }, (p) => emit('postgres_changes', 'dine_in_sessions', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_kot_batches' }, (p) => emit('postgres_changes', 'dine_in_kot_batches', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_kot_items' }, (p) => emit('postgres_changes', 'dine_in_kot_items', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_sections' }, (p) => emit('postgres_changes', 'dine_in_sections', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_menu_overrides' }, (p) => emit('postgres_changes', 'dine_in_menu_overrides', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_categories' }, (p) => emit('postgres_changes', 'dine_in_categories', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_menu_items' }, (p) => emit('postgres_changes', 'dine_in_menu_items', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dine_in_charge_settings' }, (p) => emit('postgres_changes', 'dine_in_charge_settings', p))
+      .on('broadcast', { event: 'dine_in_sync' }, (evt) => emit('broadcast', evt?.payload?.table || 'dine_in', evt?.payload || {}));
+
+    ch.subscribe();
+    this.dineInRealtimeChannel = ch;
+    return ch;
+  } catch {
+    return null;
+  }
+};
+
+dataService.broadcastDineInSync = async function (detail = {}) {
+  try {
+    if (this.dineInRealtimeChannel && this.dineInRealtimeChannel.state === 'joined' && typeof this.dineInRealtimeChannel.send === 'function') {
+      await this.dineInRealtimeChannel.send({
+        type: 'broadcast',
+        event: 'dine_in_sync',
+        payload: { ...detail, ts: Date.now() }
+      });
+    }
+  } catch {}
+};
+
+// ============================================================================
+// PARCEL REALTIME SUBSCRIPTION (Zero Polling — Direct payload.new delta stream)
+// ============================================================================
+dataService.parcelRealtimeChannel = null;
+dataService._parcelRealtimeListener = null;
+
+dataService.teardownParcelRealtime = function () {
+  if (this.parcelRealtimeChannel) {
+    const ch = this.parcelRealtimeChannel;
+    this.parcelRealtimeChannel = null;
+    try {
+      if (supabase && typeof supabase.removeChannel === 'function') {
+        Promise.resolve(supabase.removeChannel(ch)).catch(() => {});
+      } else if (typeof ch.unsubscribe === 'function') {
+        Promise.resolve(ch.unsubscribe()).catch(() => {});
+      }
+    } catch {}
+  }
+};
+
+dataService.setupParcelRealtime = function (onUpdate) {
+  if (typeof onUpdate === 'function') {
+    this._parcelRealtimeListener = onUpdate;
+  }
+  if (!supabase || this.portalType !== 'admin') return null;
+  if (this.parcelRealtimeChannel && this.parcelRealtimeChannel.state === 'joined') {
+    return this.parcelRealtimeChannel;
+  }
+
+  this.teardownParcelRealtime();
+  const emit = (source, table, payload) => {
+    if (typeof this._parcelRealtimeListener === 'function') {
+      this._parcelRealtimeListener({ source, table, payload });
+    }
+  };
+
+  try {
+    const ch = supabase
+      .channel('smm-parcel-realtime', { config: { broadcast: { self: false } } })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'parcel_orders' }, (p) => emit('postgres_changes', 'parcel_orders', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'parcel_order_items' }, (p) => emit('postgres_changes', 'parcel_order_items', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'parcel_categories' }, (p) => emit('postgres_changes', 'parcel_categories', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'parcel_menu_items' }, (p) => emit('postgres_changes', 'parcel_menu_items', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'parcel_charge_settings' }, (p) => emit('postgres_changes', 'parcel_charge_settings', p))
+      .on('broadcast', { event: 'parcel_sync' }, (evt) => emit('broadcast', evt?.payload?.table || 'parcel', evt?.payload || {}));
+
+    ch.subscribe();
+    this.parcelRealtimeChannel = ch;
+    return ch;
+  } catch {
+    return null;
+  }
+};
+
+dataService.broadcastParcelSync = async function (detail = {}) {
+  try {
+    if (this.parcelRealtimeChannel && this.parcelRealtimeChannel.state === 'joined' && typeof this.parcelRealtimeChannel.send === 'function') {
+      await this.parcelRealtimeChannel.send({
+        type: 'broadcast',
+        event: 'parcel_sync',
+        payload: { ...detail, ts: Date.now() }
+      });
+    }
+  } catch {}
+};
+
+// ============================================================================
+// INVENTORY REALTIME SUBSCRIPTION (Zero Polling — Direct inventory_items stream)
+// ============================================================================
+dataService.inventoryRealtimeChannel = null;
+dataService._inventoryRealtimeListener = null;
+
+dataService.teardownInventoryRealtime = function () {
+  if (this.inventoryRealtimeChannel) {
+    const ch = this.inventoryRealtimeChannel;
+    this.inventoryRealtimeChannel = null;
+    try {
+      if (supabase && typeof supabase.removeChannel === 'function') {
+        Promise.resolve(supabase.removeChannel(ch)).catch(() => {});
+      } else if (typeof ch.unsubscribe === 'function') {
+        Promise.resolve(ch.unsubscribe()).catch(() => {});
+      }
+    } catch {}
+  }
+};
+
+dataService.setupInventoryRealtime = function (onUpdate) {
+  if (typeof onUpdate === 'function') {
+    this._inventoryRealtimeListener = onUpdate;
+  }
+  if (!supabase || this.portalType !== 'admin') return null;
+  if (this.inventoryRealtimeChannel && this.inventoryRealtimeChannel.state === 'joined') {
+    return this.inventoryRealtimeChannel;
+  }
+
+  this.teardownInventoryRealtime();
+  const emit = (source, table, payload) => {
+    if (typeof this._inventoryRealtimeListener === 'function') {
+      this._inventoryRealtimeListener({ source, table, payload });
+    }
+  };
+
+  try {
+    const ch = supabase
+      .channel('smm-inventory-realtime', { config: { broadcast: { self: false } } })
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'inventory_items',
+        select: [
+          'id', 'name', 'category', 'image_url', 'tracking_mode',
+          'weight_value', 'weight_unit', 'min_par_weight', 'full_weight_capacity',
+          'qty_value', 'qty_unit', 'min_par_qty', 'full_qty_capacity',
+          'unit_weight_ratio', 'stock_status', 'linked_dish_names',
+          'chef_alert_active', 'chef_alert_note', 'chef_alert_at',
+          'is_active', 'updated_at'
+        ]
+      }, (p) => emit('postgres_changes', 'inventory_items', p))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_categories' }, (p) => emit('postgres_changes', 'inventory_categories', p))
+      .on('broadcast', { event: 'inventory_sync' }, (evt) => emit('broadcast', evt?.payload?.table || 'inventory_items', evt?.payload || {}));
+
+    ch.subscribe();
+    this.inventoryRealtimeChannel = ch;
+    return ch;
+  } catch {
+    return null;
+  }
+};
+
+dataService.broadcastInventorySync = async function (detail = {}) {
+  try {
+    if (this.inventoryRealtimeChannel && this.inventoryRealtimeChannel.state === 'joined' && typeof this.inventoryRealtimeChannel.send === 'function') {
+      await this.inventoryRealtimeChannel.send({
+        type: 'broadcast',
+        event: 'inventory_sync',
+        payload: { ...detail, ts: Date.now() }
+      });
+    }
+  } catch {}
 };
 

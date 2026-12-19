@@ -1661,6 +1661,60 @@
             </div>
           </div>
 
+          <!-- 4-Channel Report Switcher Bars (All | Delivery | Dine-In | Parcel — 100% Read-Only) -->
+          <div class="report-channel-bar-wrap" id="report-channel-bar-wrap">
+            <div class="report-channel-bar-head">
+              <span class="report-channel-bar-label">
+                <i class="fa-solid fa-layer-group"></i> Select Report Channel (All Calculations Pre-Computed)
+              </span>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="report-meta-chip" id="rep-channel-sync-chip" style="font-size:0.7rem;">
+                  <i class="fa-solid fa-rotate"></i> All Channels Ready
+                </span>
+                <span class="report-channel-ro-pill">
+                  <i class="fa-solid fa-lock"></i> 100% Read-Only Audit
+                </span>
+              </div>
+            </div>
+            <div class="report-channel-bars" id="report-channel-bars" role="tablist" aria-label="Report channel selector">
+              <button type="button" class="report-channel-bar active" id="btn-rep-channel-all" data-rep-channel="all" role="tab" aria-selected="true">
+                <div class="rcb-top">
+                  <span class="rcb-name"><i class="fa-solid fa-layer-group"></i> All</span>
+                  <span class="rcb-badge" id="rep-bar-all-badge">100%</span>
+                </div>
+                <div class="rcb-rev" id="rep-bar-all-rev">₹0</div>
+                <div class="rcb-sub" id="rep-bar-all-sub">0 total settled bills</div>
+              </button>
+
+              <button type="button" class="report-channel-bar" id="btn-rep-channel-delivery" data-rep-channel="delivery" role="tab" aria-selected="false">
+                <div class="rcb-top">
+                  <span class="rcb-name"><i class="fa-solid fa-motorcycle"></i> Delivery</span>
+                  <span class="rcb-badge" id="rep-bar-delivery-badge">0%</span>
+                </div>
+                <div class="rcb-rev" id="rep-bar-delivery-rev">₹0</div>
+                <div class="rcb-sub" id="rep-bar-delivery-sub">0 delivered orders</div>
+              </button>
+
+              <button type="button" class="report-channel-bar" id="btn-rep-channel-dine-in" data-rep-channel="dine_in" role="tab" aria-selected="false">
+                <div class="rcb-top">
+                  <span class="rcb-name"><i class="fa-solid fa-utensils"></i> Dine-In</span>
+                  <span class="rcb-badge" id="rep-bar-dinein-badge">0%</span>
+                </div>
+                <div class="rcb-rev" id="rep-bar-dinein-rev">₹0</div>
+                <div class="rcb-sub" id="rep-bar-dinein-sub">0 settled tables</div>
+              </button>
+
+              <button type="button" class="report-channel-bar" id="btn-rep-channel-parcel" data-rep-channel="parcel" role="tab" aria-selected="false">
+                <div class="rcb-top">
+                  <span class="rcb-name"><i class="fa-solid fa-bag-shopping"></i> Parcel</span>
+                  <span class="rcb-badge" id="rep-bar-parcel-badge">0%</span>
+                </div>
+                <div class="rcb-rev" id="rep-bar-parcel-rev">₹0</div>
+                <div class="rcb-sub" id="rep-bar-parcel-sub">0 settled parcels</div>
+              </button>
+            </div>
+          </div>
+
           <!-- Dynamic Report Content Area (Updated upon selecting date or date range) -->
           <div class="report-dynamic-content" id="report-dynamic-content">
             <!-- Active Horizon Banner -->
@@ -1670,6 +1724,7 @@
                 <div>
                   <div class="horizon-type-tag" id="report-banner-type-tag">SINGLE DAY REPORT</div>
                   <h3 class="horizon-date-heading" id="report-banner-date-heading">Wednesday, 04 November 2026</h3>
+                  <div class="rep-mobile-orders-line" id="rep-mobile-orders-line">0 Settled Bills</div>
                 </div>
               </div>
               <div class="horizon-meta-group">
@@ -1685,7 +1740,7 @@
               <div class="report-kpi-card card-revenue">
                 <div class="report-kpi-top">
                   <span class="report-kpi-icon icon-gold"><i class="fa-solid fa-indian-rupee-sign"></i></span>
-                  <span class="report-kpi-title">TOTAL SALES EARNINGS</span>
+                  <span class="report-kpi-title" id="rep-title-revenue">TOTAL SALES EARNINGS</span>
                 </div>
                 <div class="report-kpi-val" id="rep-total-revenue">₹0</div>
                 <div class="report-kpi-sub">
@@ -1699,7 +1754,7 @@
               <div class="report-kpi-card card-cash">
                 <div class="report-kpi-top">
                   <span class="report-kpi-icon icon-amber"><i class="fa-solid fa-money-bill-wave"></i></span>
-                  <span class="report-kpi-title">CASH (COD) COLLECTED</span>
+                  <span class="report-kpi-title" id="rep-title-cash">CASH (COD) COLLECTED</span>
                 </div>
                 <div class="report-kpi-val num-amber" id="rep-cod-revenue">₹0</div>
                 <div class="report-kpi-sub">
@@ -1713,7 +1768,7 @@
               <div class="report-kpi-card card-online">
                 <div class="report-kpi-top">
                   <span class="report-kpi-icon icon-teal"><i class="fa-solid fa-credit-card"></i></span>
-                  <span class="report-kpi-title">UPI & ONLINE (BANK)</span>
+                  <span class="report-kpi-title" id="rep-title-online">UPI & ONLINE (BANK)</span>
                 </div>
                 <div class="report-kpi-val num-teal" id="rep-online-revenue">₹0</div>
                 <div class="report-kpi-sub">
@@ -1727,7 +1782,7 @@
               <div class="report-kpi-card card-rider">
                 <div class="report-kpi-top">
                   <span class="report-kpi-icon icon-purple"><i class="fa-solid fa-motorcycle"></i></span>
-                  <span class="report-kpi-title">PAID TO RIDERS</span>
+                  <span class="report-kpi-title" id="rep-title-rider">PAID TO RIDERS</span>
                 </div>
                 <div class="report-kpi-val num-purple" id="rep-rider-payouts">₹0</div>
                 <div class="report-kpi-sub">
@@ -1741,7 +1796,7 @@
               <div class="report-kpi-card card-drawer">
                 <div class="report-kpi-top">
                   <span class="report-kpi-icon icon-emerald"><i class="fa-solid fa-vault"></i></span>
-                  <span class="report-kpi-title">NET CASH IN DRAWER</span>
+                  <span class="report-kpi-title" id="rep-title-drawer">NET CASH IN DRAWER</span>
                 </div>
                 <div class="report-kpi-val num-emerald" id="rep-drawer-net">₹0</div>
                 <div class="report-kpi-sub">
@@ -1753,11 +1808,11 @@
               <div class="report-kpi-card card-retention">
                 <div class="report-kpi-top">
                   <span class="report-kpi-icon icon-blue"><i class="fa-solid fa-scale-balanced"></i></span>
-                  <span class="report-kpi-title">NET SALES RETENTION</span>
+                  <span class="report-kpi-title" id="rep-title-retention">NET SALES RETENTION</span>
                 </div>
                 <div class="report-kpi-val num-blue" id="rep-net-retention">₹0</div>
                 <div class="report-kpi-sub">
-                  <span>Sales minus Rider Delivery Pay</span>
+                  <span id="rep-retention-sub">Sales minus Rider Delivery Pay</span>
                 </div>
               </div>
             </div>
@@ -1765,15 +1820,80 @@
             <!-- Cash vs Online Visual Split -->
             <div class="report-ratio-card">
               <div class="ratio-bar-header">
-                <span class="ratio-title"><i class="fa-solid fa-chart-pie"></i> Payment Mode Breakdown (Cash vs UPI)</span>
+                <span class="ratio-title"><i class="fa-solid fa-chart-pie"></i> Payment Mode Breakdown (Cash vs Digital)</span>
                 <div class="ratio-legend">
-                  <span class="legend-item legend-cash"><span class="legend-square"></span> COD Cash: <strong id="rep-legend-cash">₹0 (0%)</strong></span>
-                  <span class="legend-item legend-online"><span class="legend-square"></span> Online & UPI: <strong id="rep-legend-online">₹0 (0%)</strong></span>
+                  <span class="legend-item legend-cash"><span class="legend-square"></span> <span id="rep-ratio-cash-label">Cash</span>: <strong id="rep-legend-cash">₹0 (0%)</strong></span>
+                  <span class="legend-item legend-online"><span class="legend-square"></span> <span id="rep-ratio-online-label">UPI / Online / Card</span>: <strong id="rep-legend-online">₹0 (0%)</strong></span>
                 </div>
               </div>
               <div class="ratio-bar-track">
                 <div class="ratio-segment segment-cash" id="rep-bar-cash" style="width: 50%;"></div>
                 <div class="ratio-segment segment-online" id="rep-bar-online" style="width: 50%;"></div>
+              </div>
+            </div>
+
+            <!-- Detailed Tax, Charges & Channel Audit Calculations Strip -->
+            <div class="report-calc-breakdown-card" id="report-calc-breakdown-card">
+              <div class="report-calc-breakdown-header">
+                <span class="report-calc-breakdown-title">
+                  <i class="fa-solid fa-calculator"></i> Tax, Fees, Discounts &amp; Settlement Audit Math
+                </span>
+                <span class="report-meta-chip" id="rep-calc-mode-chip" style="font-size:0.7rem;">All Channels Combined</span>
+              </div>
+
+              <!-- 3-Channel Share Visual Bar (Visible in 'All' Mode) -->
+              <div class="report-all-mix-wrap" id="report-all-mix-wrap">
+                <div class="report-all-mix-header">
+                  <span class="mix-title"><i class="fa-solid fa-chart-simple"></i> Channel Revenue Mix</span>
+                  <div class="report-all-mix-legend">
+                    <span class="mix-leg mix-del"><span class="mix-dot"></span> Delivery: <strong id="rep-mix-del-txt">₹0 (0%)</strong></span>
+                    <span class="mix-leg mix-di"><span class="mix-dot"></span> Dine-In: <strong id="rep-mix-di-txt">₹0 (0%)</strong></span>
+                    <span class="mix-leg mix-pr"><span class="mix-dot"></span> Parcel: <strong id="rep-mix-pr-txt">₹0 (0%)</strong></span>
+                  </div>
+                </div>
+                <div class="report-all-mix-track">
+                  <div class="mix-seg mix-del" id="rep-mix-bar-del" style="width: 34%;"></div>
+                  <div class="mix-seg mix-di" id="rep-mix-bar-di" style="width: 33%;"></div>
+                  <div class="mix-seg mix-pr" id="rep-mix-bar-pr" style="width: 33%;"></div>
+                </div>
+              </div>
+
+              <div class="report-calc-grid">
+                <div class="report-calc-cell">
+                  <span class="report-calc-cell-label">Item Subtotal</span>
+                  <span class="report-calc-cell-val" id="rep-calc-subtotal">₹0</span>
+                  <span class="report-calc-cell-sub" id="rep-calc-subtotal-sub">Before taxes &amp; charges</span>
+                </div>
+                <div class="report-calc-cell">
+                  <span class="report-calc-cell-label">GST (CGST + SGST)</span>
+                  <span class="report-calc-cell-val" id="rep-calc-gst">₹0</span>
+                  <span class="report-calc-cell-sub" id="rep-calc-gst-sub">CGST ₹0 + SGST ₹0</span>
+                </div>
+                <div class="report-calc-cell">
+                  <span class="report-calc-cell-label">Service / Extra Charges</span>
+                  <span class="report-calc-cell-val" id="rep-calc-sc">₹0</span>
+                  <span class="report-calc-cell-sub" id="rep-calc-sc-sub">Dine-In Service + Extras</span>
+                </div>
+                <div class="report-calc-cell">
+                  <span class="report-calc-cell-label" id="rep-calc-fees-label">Delivery + Parcel Fees</span>
+                  <span class="report-calc-cell-val" id="rep-calc-fees">₹0</span>
+                  <span class="report-calc-cell-sub" id="rep-calc-fees-sub">Delivery ₹0 • Parcel ₹0</span>
+                </div>
+                <div class="report-calc-cell">
+                  <span class="report-calc-cell-label">Discounts Given</span>
+                  <span class="report-calc-cell-val num-emerald" id="rep-calc-discount">₹0</span>
+                  <span class="report-calc-cell-sub" id="rep-calc-discount-sub">Coupons &amp; bill discounts</span>
+                </div>
+                <div class="report-calc-cell">
+                  <span class="report-calc-cell-label">Digital / Split Detail</span>
+                  <span class="report-calc-cell-val" id="rep-calc-payments">₹0</span>
+                  <span class="report-calc-cell-sub" id="rep-calc-payments-sub">Split Bills: 0 • Round-off: ₹0</span>
+                </div>
+              </div>
+
+              <div class="rep-plain-math-banner" id="rep-plain-math-banner">
+                <i class="fa-solid fa-circle-info"></i>
+                <span>All sales, cash, UPI/card, GST, fees &amp; net drawer calculations update automatically (100% Read-Only).</span>
               </div>
             </div>
 
@@ -1849,7 +1969,7 @@
                     <thead>
                       <tr>
                         <th>Menu Item</th>
-                        <th>Category</th>
+                        <th>Channels</th>
                         <th class="text-center">Quantity Sold</th>
                         <th class="text-right">Unit Price</th>
                         <th class="text-right">Total Revenue</th>
@@ -1879,12 +1999,12 @@
                 <div class="rep-bar-left">
                   <span class="rep-bar-icon-bubble icon-blue"><i class="fa-solid fa-receipt"></i></span>
                   <div>
-                    <h3 class="rep-bar-title">Orders Audit Log & Receipts (<span id="rep-orders-count-label">0</span>)</h3>
-                    <span class="rep-bar-sub" id="rep-bar-preview-orders">0 Orders in Horizon</span>
+                    <h3 class="rep-bar-title">Bills &amp; Orders Audit Log (<span id="rep-orders-count-label">0</span>)</h3>
+                    <span class="rep-bar-sub" id="rep-bar-preview-orders">0 Records in Horizon</span>
                   </div>
                 </div>
                 <div class="rep-bar-right">
-                  <span class="rep-tap-hint">Tap to view & search orders</span>
+                  <span class="rep-tap-hint">Tap to view &amp; search read-only bills</span>
                   <i class="fa-solid fa-chevron-down rep-chevron" id="chevron-orders"></i>
                 </div>
               </div>
@@ -1893,13 +2013,14 @@
                 <div class="report-orders-filter-row" style="margin-bottom: 12px; padding: 12px 14px 0 14px;">
                   <div class="search-input-wrap">
                     <i class="fa-solid fa-magnifying-glass"></i>
-                    <input type="text" id="report-orders-search" placeholder="Search order ID, customer, rider, phone...">
+                    <input type="text" id="report-orders-search" placeholder="Search invoice, order ID, table, token, customer, rider...">
                   </div>
                   <div class="status-pills-row" id="report-status-pills">
                     <button type="button" class="order-filter-pill active" data-rep-status="all">All</button>
-                    <button type="button" class="order-filter-pill" data-rep-status="delivered">Delivered</button>
-                    <button type="button" class="order-filter-pill" data-rep-status="cash">Cash (COD)</button>
-                    <button type="button" class="order-filter-pill" data-rep-status="online">UPI/Online</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="delivered">Settled / Delivered</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="cash">Cash</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="online">UPI / Card / Online</button>
+                    <button type="button" class="order-filter-pill" data-rep-status="split">Split</button>
                     <button type="button" class="order-filter-pill" data-rep-status="cancelled">Cancelled</button>
                   </div>
                 </div>
@@ -1908,15 +2029,15 @@
                   <table class="owner-table" id="report-orders-table">
                     <thead>
                       <tr>
-                        <th>Order ID</th>
+                        <th>Channel &amp; Bill #</th>
                         <th>Time</th>
-                        <th>Customer & Phone</th>
+                        <th>Customer / Table</th>
                         <th>Items Ordered</th>
                         <th>Payment Mode</th>
-                        <th>Assigned Rider</th>
+                        <th>Rider / Waiter / Counter</th>
                         <th class="text-right">Total Amount</th>
                         <th class="text-center">Status</th>
-                        <th class="text-center">Invoice</th>
+                        <th class="text-center">View</th>
                       </tr>
                     </thead>
                     <tbody id="report-orders-tbody">

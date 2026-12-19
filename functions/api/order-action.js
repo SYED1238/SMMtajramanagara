@@ -178,9 +178,11 @@ function computeOrdersVersion(orders) {
     if (!o) continue;
     const stage = o.address_details?.riderPickupStage || o.riderPickupStage || '';
     const waitTs = o.address_details?.waitingStartedAt || '';
+    const readyTs = o.address_details?.readyAt || o.ready_at || '';
+    const relTs = o.address_details?.lastReleasedAt || o.last_released_at || '';
     const cornerSig = serializeCornerStatusesForVersion(o);
     const scope = getEffectiveOrderScope(o);
-    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${scope}|${cornerSig}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.payment_status || ''}|${o.is_paid_online ? 1 : 0}|${o.address_details?.paidMidDelivery ? 1 : 0}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
+    const str = `${o.id || ''}|${o.status || ''}|${o.status_label || ''}|${o.eta || ''}|${o.cancellation_reason || ''}|${stage}|${waitTs}|${readyTs}|${relTs}|${scope}|${cornerSig}|${o.delivered_at || ''}|${o.payment_method || ''}|${o.payment_status || ''}|${o.is_paid_online ? 1 : 0}|${o.address_details?.paidMidDelivery ? 1 : 0}|${o.doorstep_upi ? 1 : 0}|${o.cash_collected ?? ''}|${o.updated_at || o.created_at || ''}|${o.assigned_rider_pin || o.assigned_rider_id || ''}`;
     for (let j = 0; j < str.length; j++) {
       hash = ((hash << 5) + hash) + str.charCodeAt(j);
       hash = hash & hash;
@@ -1396,9 +1398,16 @@ function computeKitchenPollOrderMetrics(row, storeSettings = null) {
     }
   }
 
+  const rawReadyAt = Number(row?.ready_at ?? row?.readyAt ?? row?.address_details?.readyAt ?? row?.addressDetails?.readyAt ?? 0);
+  const readyAt = Number.isFinite(rawReadyAt) && rawReadyAt > 0 ? rawReadyAt : null;
+  const rawLastReleasedAt = Number(row?.last_released_at ?? row?.lastReleasedAt ?? row?.address_details?.lastReleasedAt ?? row?.addressDetails?.lastReleasedAt ?? 0);
+  const lastReleasedAt = Number.isFinite(rawLastReleasedAt) && rawLastReleasedAt > 0 ? rawLastReleasedAt : null;
+
   return {
     delivery_distance_km: deliveryDistanceKm,
-    estimated_rider_payout: estimatedRiderPayout
+    estimated_rider_payout: estimatedRiderPayout,
+    ready_at: readyAt,
+    last_released_at: lastReleasedAt
   };
 }
 
@@ -2707,6 +2716,9 @@ export async function onRequest(context) {
             }
           }
         }
+        if (lobby.nextOrderStatus === 'ready_for_pickup' && (existing.status !== 'ready_for_pickup' || !nextAddr.readyAt)) {
+          nextAddr.readyAt = Number(nextAddr.readyAt) || Date.now();
+        }
         const updated = {
           ...existing,
           status: lobby.nextOrderStatus,
@@ -2928,6 +2940,10 @@ export async function onRequest(context) {
             finalTestStepIndex = lobby.nextStepIndex;
             testAddressDetails.cornerStatuses = lobby.cornerStatuses;
           }
+        }
+
+        if (finalTestStatus === 'ready_for_pickup' && (existing.status !== 'ready_for_pickup' || !testAddressDetails.readyAt)) {
+          testAddressDetails.readyAt = Number(testAddressDetails.readyAt) || Date.now();
         }
 
         const resolvedTestCancelReason = status === 'delivered'
@@ -3328,10 +3344,13 @@ export async function onRequest(context) {
         existing.assigned_rider_phone = null;
         existing.assigned_rider_vehicle = null;
         existing.rider_assigned_at = null;
-        if (existing.address_details) {
-          delete existing.address_details.riderPickupStage;
-          delete existing.address_details.riderAssignedAt;
-        }
+        existing.address_details = {
+          ...(existing.address_details || {}),
+          lastReleasedAt: Date.now(),
+          lastReleasedFromStatus: 'ready_for_pickup'
+        };
+        delete existing.address_details.riderPickupStage;
+        delete existing.address_details.riderAssignedAt;
         return jsonResponse({ success: true, order: existing }, 200, Object.fromEntries(corsHeaders.entries()));
       }
 
@@ -3485,7 +3504,9 @@ export async function onRequest(context) {
             payment_method: row.payment_method || '',
             doorstep_upi: Boolean(row.doorstep_upi),
             delivery_distance_km: row.delivery_distance_km ?? null,
-            estimated_rider_payout: row.estimated_rider_payout ?? null
+            estimated_rider_payout: row.estimated_rider_payout ?? null,
+            ready_at: row.ready_at ?? null,
+            last_released_at: row.last_released_at ?? null
           } : {})
         }));
 
@@ -3612,53 +3633,8 @@ export async function onRequest(context) {
 
         let combined = activeOrders || [];
 
-        // Lazy 15-minute Auto-Release for Abandoned Stage-1 Claims (Zero Cron Overhead)
-        const RIDER_PICKUP_TIMEOUT_MS = 15 * 60 * 1000;
-        const nowMs = Date.now();
-        const expiredOrders = combined.filter(o =>
-          o.status === 'ready_for_pickup' &&
-          Boolean(String(o.assigned_rider_pin || '').trim()) &&
-          (nowMs - Number(o.rider_assigned_at || o.address_details?.riderAssignedAt || 0)) > RIDER_PICKUP_TIMEOUT_MS &&
-          Number(o.rider_assigned_at || o.address_details?.riderAssignedAt || 0) > 0
-        );
-
-        if (expiredOrders.length > 0) {
-          await Promise.allSettled(
-            expiredOrders.map(async (expOrd) => {
-              const cleanedAddr = { ...(expOrd.address_details || {}) };
-              delete cleanedAddr.riderPickupStage;
-              delete cleanedAddr.riderAssignedAt;
-              return sb
-                .from('orders')
-                .update({
-                  assigned_rider_pin: null,
-                  assigned_rider_name: null,
-                  assigned_rider_phone: null,
-                  assigned_rider_vehicle: null,
-                  rider_assigned_at: null,
-                  address_details: cleanedAddr
-                })
-                .eq('id', expOrd.id)
-                .eq('status', 'ready_for_pickup');
-            })
-          );
-
-          const expiredSet = new Set(expiredOrders.map(o => o.id));
-          combined.forEach(o => {
-            if (expiredSet.has(o.id)) {
-              o.assigned_rider_pin = null;
-              o.assigned_rider_name = null;
-              o.assigned_rider_phone = null;
-              o.assigned_rider_vehicle = null;
-              o.rider_assigned_at = null;
-              if (o.address_details) {
-                delete o.address_details.riderPickupStage;
-                delete o.address_details.riderAssignedAt;
-              }
-            }
-          });
-          await purgeKitchenPollEdgeCache(request, context);
-        }
+        // No automatic rider unassignment/release: an assigned Stage-1 rider stays assigned
+        // until Kitchen explicitly calls release_rider (or rider taps Release Order).
 
         sharedActiveOrdersSnapshot = combined;
         sharedActiveOrdersSnapshotAt = now;
@@ -4481,6 +4457,12 @@ export async function onRequest(context) {
           updatePayload.address_details = cleanedAddr;
         }
 
+        if ((updatePayload.status || status) === 'ready_for_pickup' && (existing.status !== 'ready_for_pickup' || !existing.address_details?.readyAt)) {
+          const baseReadyAddr = { ...(updatePayload.address_details || existing.address_details || {}) };
+          baseReadyAddr.readyAt = Number(baseReadyAddr.readyAt) || Date.now();
+          updatePayload.address_details = baseReadyAddr;
+        }
+
         if (safeDrop !== undefined || safeDropNote !== undefined) {
           updatePayload.address_details = {
             ...(updatePayload.address_details || existing.address_details || {}),
@@ -4955,6 +4937,8 @@ export async function onRequest(context) {
               delete nextAddr.riderAssignedAt;
               nextAddr.rejectedByCorner = actorCornerId;
               nextAddr.rejectionReason = mergedStatuses?.[actorCornerId]?.rejectionReason || 'Item(s) out of stock at corner';
+            } else if (lobby.nextOrderStatus === 'ready_for_pickup' && (existing.status !== 'ready_for_pickup' || !nextAddr.readyAt)) {
+              nextAddr.readyAt = Number(nextAddr.readyAt) || Date.now();
             }
 
             const updatePayload = {
@@ -5147,17 +5131,11 @@ export async function onRequest(context) {
           }
 
           const existingPin = String(existing.assigned_rider_pin || '').trim();
-          const STAGE1_TIMEOUT_MS = 15 * 60 * 1000;
-          const assignedAtMs = Number(existing.rider_assigned_at || (existing.address_details && existing.address_details.riderAssignedAt) || 0);
-          const isStage1Expired = assignedAtMs > 0 && (Date.now() - assignedAtMs) > STAGE1_TIMEOUT_MS;
-
           if (existingPin && existingPin !== effectivePin) {
-            if (!isStage1Expired) {
-              return jsonResponse({
-                error: 'Order is already accepted by another rider',
-                claimedBy: existing.assigned_rider_name || null
-              }, 409, Object.fromEntries(corsHeaders.entries()));
-            }
+            return jsonResponse({
+              error: 'Order is already accepted by another rider',
+              claimedBy: existing.assigned_rider_name || null
+            }, 409, Object.fromEntries(corsHeaders.entries()));
           }
 
           if (isRider && effectivePin && Array.isArray(existing.dropped_rider_pins)) {
@@ -5250,7 +5228,7 @@ export async function onRequest(context) {
 
           if (isRider) {
             const safePin = String(effectivePin || '').replace(/[^0-9]/g, '');
-            query = query.or(`assigned_rider_pin.is.null,assigned_rider_pin.eq.,assigned_rider_pin.eq.${safePin}${isStage1Expired && existingPin ? `,assigned_rider_pin.eq.${existingPin}` : ''}`);
+            query = query.or(`assigned_rider_pin.is.null,assigned_rider_pin.eq.,assigned_rider_pin.eq.${safePin}`);
           }
 
           const { data: updatedList, error: updateErr } = await query.select();
@@ -5546,7 +5524,11 @@ export async function onRequest(context) {
           }, 409, Object.fromEntries(corsHeaders.entries()));
         }
 
-        const cleanedAddr = { ...(existing.address_details || {}) };
+        const cleanedAddr = {
+          ...(existing.address_details || {}),
+          lastReleasedAt: Date.now(),
+          lastReleasedFromStatus: 'ready_for_pickup'
+        };
         delete cleanedAddr.riderPickupStage;
         delete cleanedAddr.riderAssignedAt;
 

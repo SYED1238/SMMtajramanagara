@@ -211,14 +211,19 @@ test('STUCK ORDER RECOVERY, RIDER RELEASE FLOW & TRAP PREVENTION SUITE (SMM Taj 
     assert.equal(cancelledOrder.cancellation_reason, 'Rider No-Show: food cold on shelf');
   });
 
-  await t.test('4. Address Details Multi-Row Overwrite Guard', () => {
+  await t.test('4. No Auto-Release Invariant (kitchen_poll & Migration 35)', () => {
     const apiCode = fs.readFileSync(path.join(process.cwd(), 'api', 'order-action.js'), 'utf8');
     const fnCode = fs.readFileSync(path.join(process.cwd(), 'functions', 'api', 'order-action.js'), 'utf8');
+    const mig35Sql = fs.readFileSync(path.join(process.cwd(), 'supabase_migration_35_no_auto_release_rider.sql'), 'utf8');
+    const rollback35Sql = fs.readFileSync(path.join(process.cwd(), 'supabase_rollback_35_no_auto_release_rider.sql'), 'utf8');
 
     for (const code of [apiCode, fnCode]) {
       assert.doesNotMatch(code, /\.in\('id',\s*expiredOrderIds\)/, 'Must never batch update address_details across multiple rows using .in(expiredOrderIds)');
-      assert.match(code, /expiredOrders\.map\(async\s*\(expOrd\)/, 'Must update each expired order individually using its own address_details');
+      assert.doesNotMatch(code, /RIDER_PICKUP_TIMEOUT_MS|expiredOrders\s*=/, 'kitchen_poll must never auto-release assigned riders on a timeout');
     }
+    assert.doesNotMatch(mig35Sql, /900000/, 'Migration 35 RPC must not include 900000ms auto-takeover timeout');
+    assert.match(mig35Sql, /rider_assign_or_claim_order/, 'Migration 35 must update rider_assign_or_claim_order');
+    assert.match(rollback35Sql, /900000/, 'Rollback 35 must restore previous RPC cleanly');
   });
 
   await t.test('5. dataService Explicit-Null Merge Bug & UI/SQL Guards', async () => {
@@ -229,11 +234,8 @@ test('STUCK ORDER RECOVERY, RIDER RELEASE FLOW & TRAP PREVENTION SUITE (SMM Taj 
     assert.ok(dataServiceCode.includes('dropAssignedOrder'), 'dataService must expose dropAssignedOrder');
 
     const setupSql = fs.readFileSync(path.join(process.cwd(), 'supabase_setup_smm.sql'), 'utf8');
-    assert.match(
-      setupSql,
-      /v_assigned_at\s*>\s*0\s*AND\s*\(v_now_ms\s*-\s*v_assigned_at\)\s*>\s*900000/,
-      'rider_assign_or_claim_order in supabase_setup_smm.sql must guard v_assigned_at > 0 before checking 900000 ms timeout'
-    );
+    assert.match(setupSql, /CREATE OR REPLACE FUNCTION public\.rider_assign_or_claim_order/, 'supabase_setup_smm.sql must define rider_assign_or_claim_order');
+    assert.doesNotMatch(setupSql, /\(v_now_ms\s*-\s*v_assigned_at\)\s*>\s*900000/, 'rider_assign_or_claim_order in supabase_setup_smm.sql must not auto-takeover after 900000 ms');
   });
 
   await t.test('6. Stage-2 Release Order (on_the_way -> ready_for_pickup) Dual-API Parity, Cooldown & Migrations 33/34', async () => {

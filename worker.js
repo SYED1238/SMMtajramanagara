@@ -10,8 +10,11 @@ import { onRequest as cashfreePayout } from './functions/api/cashfree-payout.js'
 import { onRequest as cashfreeWebhook } from './functions/api/cashfree-webhook.js';
 import { onRequest as checkout } from './functions/api/checkout.js';
 import { onRequest as customerEmail } from './functions/api/customer-email.js';
+import { onRequest as dineIn } from './functions/api/dine-in.js';
+import { onRequest as inventory } from './functions/api/inventory.js';
 import { onRequest as olaMaps } from './functions/api/ola-maps.js';
 import { onRequest as orderAction } from './functions/api/order-action.js';
+import { onRequest as parcel } from './functions/api/parcel.js';
 import { onRequest as pushSubscribe } from './functions/api/push-subscribe.js';
 import { onRequest as r2Audio } from './functions/api/r2-audio.js';
 import { onRequest as deleteAccount } from './functions/api/delete-account.js';
@@ -31,8 +34,11 @@ const API_ROUTES = {
   '/api/checkout': checkout,
   '/api/customer-email': customerEmail,
   '/api/delete-account': deleteAccount,
+  '/api/dine-in': dineIn,
+  '/api/inventory': inventory,
   '/api/ola-maps': olaMaps,
   '/api/order-action': orderAction,
+  '/api/parcel': parcel,
   '/api/push-subscribe': pushSubscribe,
   '/api/r2-audio': r2Audio,
   '/api/r2-delete': r2Delete,
@@ -44,6 +50,8 @@ const API_ROUTES = {
 
 const CLEAN_HTML_ROUTES = {
   '/admin': '/admin.html',
+  '/waiter': '/waiter.html',
+  '/kitchen-in': '/kitchen-in.html',
   '/owner': '/owner.html',
   '/delivery': '/delivery.html',
   '/corner': '/corner.html',
@@ -201,7 +209,7 @@ export default {
         const mappedUrl = new URL(url.toString());
         mappedUrl.pathname = mappedHtml;
         const assetRes = await env.ASSETS.fetch(new Request(mappedUrl.toString(), request));
-        if (['/admin', '/owner', '/delivery', '/corner'].includes(cleanPath)) {
+        if (['/admin', '/waiter', '/kitchen-in', '/owner', '/delivery', '/corner'].includes(cleanPath)) {
           const out = new Response(assetRes.body, assetRes);
           out.headers.set('X-Robots-Tag', 'noindex, nofollow');
           return out;

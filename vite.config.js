@@ -16,8 +16,11 @@ const API_FILES = {
   '/api/checkout': 'checkout.js',
   '/api/customer-email': 'customer-email.js',
   '/api/delete-account': 'delete-account.js',
+  '/api/dine-in': 'dine-in.js',
+  '/api/inventory': 'inventory.js',
   '/api/ola-maps': 'ola-maps.js',
   '/api/order-action': 'order-action.js',
+  '/api/parcel': 'parcel.js',
   '/api/push-subscribe': 'push-subscribe.js',
   '/api/r2-audio': 'r2-audio.js',
   '/api/r2-delete': 'r2-delete.js',
@@ -29,6 +32,8 @@ const API_FILES = {
 
 const CLEAN_HTML_ROUTES = {
   '/admin': '/admin.html',
+  '/waiter': '/waiter.html',
+  '/kitchen-in': '/kitchen-in.html',
   '/owner': '/owner.html',
   '/delivery': '/delivery.html',
   '/corner': '/corner.html',
@@ -89,11 +94,16 @@ function localApiAndMpaDevPlugin(envVars) {
         if (!fileName) return next();
 
         try {
-          if (!moduleCache.has(fileName)) {
-            const modPath = path.resolve(process.cwd(), 'functions/api', fileName);
-            moduleCache.set(fileName, await import(pathToFileURL(modPath).href));
+          const modPath = path.resolve(process.cwd(), 'functions/api', fileName);
+          let mod = null;
+          if (typeof server?.ssrLoadModule === 'function') {
+            mod = await server.ssrLoadModule(modPath);
+          } else {
+            if (!moduleCache.has(fileName)) {
+              moduleCache.set(fileName, await import(pathToFileURL(modPath).href));
+            }
+            mod = moduleCache.get(fileName);
           }
-          const mod = moduleCache.get(fileName);
           const origin = `http://${req.headers.host || 'localhost:5174'}`;
           const method = (req.method || 'GET').toUpperCase();
           const hasBody = !['GET', 'HEAD'].includes(method);
@@ -191,6 +201,8 @@ export default defineConfig(({ mode }) => {
         input: {
           main: path.resolve(rootDir, 'index.html'),
           admin: path.resolve(rootDir, 'admin.html'),
+          waiter: path.resolve(rootDir, 'waiter.html'),
+          kitchenIn: path.resolve(rootDir, 'kitchen-in.html'),
           delivery: path.resolve(rootDir, 'delivery.html'),
           owner: path.resolve(rootDir, 'owner.html'),
           corner: path.resolve(rootDir, 'corner.html'),

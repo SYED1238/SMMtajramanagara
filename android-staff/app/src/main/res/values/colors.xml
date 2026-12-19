@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="smm_warm_cream">#F7F3EC</color>
+    <color name="smm_olive_gold">#2F3B1F</color>
+    <color name="smm_olive_accent">#384329</color>
+    <color name="smm_gold_trim">#D4AA5E</color>
+    <color name="smm_ink">#141413</color>
+    <color name="smm_muted">#6B665D</color>
+    <color name="smm_banner_bg">#FFF8E7</color>
+    <color name="smm_banner_stroke">#E5D2A6</color>
+    <color name="smm_card_bg">#FFFFFF</color>
+    <color name="smm_maroon">#341320</color>
+</resources>

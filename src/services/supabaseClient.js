@@ -125,3 +125,27 @@ export function subscribeTableRealtime(channelName, table, onEvent, filter = und
     } catch {}
   };
 }
+
+/**
+ * Subscribes to Kitchen-In lightweight stock sync broadcasts ('kitchen_stock_sync')
+ * so Customer & Admin portals patch availability in-place with zero full-menu re-fetches.
+ */
+export function subscribeKitchenStockSync(onStockEvent) {
+  if (!supabase || typeof onStockEvent !== 'function') {
+    return () => {};
+  }
+  const channel = supabase
+    .channel('kitchen_stock_sync')
+    .on('broadcast', { event: 'stock_toggled' }, (evt) => {
+      try {
+        if (evt?.payload) onStockEvent(evt.payload);
+      } catch {}
+    })
+    .subscribe();
+
+  return () => {
+    try {
+      supabase.removeChannel(channel);
+    } catch {}
+  };
+}

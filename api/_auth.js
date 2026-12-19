@@ -146,7 +146,7 @@ export function createAdminToken(customExpiresInMs = TOKEN_MAX_AGE_MS, role = 'a
     actualEnv = null;
   }
   const now = Date.now();
-  const validRole = ['owner', 'rider', 'corner', 'admin'].includes(role) ? role : 'admin';
+  const validRole = ['owner', 'rider', 'corner', 'admin', 'waiter'].includes(role) ? role : 'admin';
   const rawFirstIat = Number(extra?.firstIat);
   const firstIat = Number.isFinite(rawFirstIat) && rawFirstIat > 0 ? Math.min(rawFirstIat, now) : now;
   const payload = {

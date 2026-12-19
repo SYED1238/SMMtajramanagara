@@ -32,6 +32,9 @@ import {
   KITCHEN_ALARM_MODES
 } from './notificationService.js';
 import { createBackNavigationManager } from './navigationBackService.js';
+import { createDineInController } from './adminDineIn.js';
+import { createParcelController } from './adminParcel.js';
+import { createInventoryController } from './adminInventory.js';
 import {
   escapeHtml,
   sanitizeUrl,
@@ -502,11 +505,19 @@ const initAdminApp = () => {
           kitchenBootLoaderEl.classList.remove('is-active', 'is-complete', 'is-exiting');
           kitchenBootLoaderEl.setAttribute('aria-hidden', 'true');
           kitchenBootLoaderEl.setAttribute('aria-busy', 'false');
-          try {
-            scanAndDetectNewOrders();
-            checkOverduePendingOrders();
-          } catch {}
-          showToast('🔓 Manager Access Granted', 'success');
+      try {
+        scanAndDetectNewOrders();
+        checkOverduePendingOrders();
+      } catch {}
+      try {
+        dineInController?.bootstrap(true);
+        dineInController?.startRealtime();
+        parcelController?.bootstrap(true);
+        parcelController?.startRealtime();
+        inventoryController?.bootstrap(true);
+        inventoryController?.startRealtime();
+      } catch {}
+      showToast('🔓 Manager Access Granted', 'success');
         }, exitMs));
       }, holdMs));
     }
@@ -641,6 +652,14 @@ const initAdminApp = () => {
         dataService.syncCodBlocksFromSupabase().then(() => renderOrders()).catch(() => {});
       }
       syncAdminCorners();
+      try {
+        dineInController?.bootstrap(true);
+        dineInController?.startRealtime();
+        parcelController?.bootstrap(true);
+        parcelController?.startRealtime();
+        inventoryController?.bootstrap(true);
+        inventoryController?.startRealtime();
+      } catch {}
       if (typeof modalDishBackdrop !== 'undefined' && modalDishBackdrop?.classList.contains('open') && typeof renderPresetGalleryStrip === 'function') {
         renderPresetGalleryStrip(dishImageUrl?.value || dishPreviewImg?.src || '').catch(() => {});
       }
@@ -666,6 +685,8 @@ const initAdminApp = () => {
 
   function lockAdminPortal(message, toastType = 'info') {
     abortKitchenBootLoader();
+    try { inventoryController?.flushPendingAdminSteps?.({ useKeepalive: true }); } catch {}
+    try { dineInController?.teardown(); } catch {}
     clearStaffSession('admin');
     clearStaffSession('owner');
     try {
@@ -676,6 +697,8 @@ const initAdminApp = () => {
       stopKitchenAlarm(false);
     }
     if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+    if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+    stopKitchenNoRiderAlarm(false);
     stopActiveOrderSpeech();
     releaseWakeLock();
     if (adminLockOverlay) {
@@ -842,7 +865,22 @@ const initAdminApp = () => {
   // ========================================================
   // STATE
   // ========================================================
+  function normalizeAdminWorkspace(ws) {
+    if (ws === 'dine-in' || ws === 'dine_in') return 'dine-in';
+    if (ws === 'parcel') return 'parcel';
+    if (ws === 'inventory') return 'inventory';
+    return 'delivery';
+  }
+
+  const WORKSPACE_STORAGE_KEY = 'admin_active_workspace';
+  let activeWorkspace = 'delivery'; // 'delivery' | 'dine-in' | 'parcel' | 'inventory'
   let activeView = 'view-orders'; // 'view-orders' | 'view-menu'
+  try {
+    const savedWs = normalizeAdminWorkspace(localStorage.getItem(WORKSPACE_STORAGE_KEY));
+    if (savedWs === 'delivery' || savedWs === 'dine-in' || savedWs === 'parcel' || savedWs === 'inventory') {
+      activeWorkspace = savedWs;
+    }
+  } catch {}
   let activeCategoryFilter = 'all';
   let dishSearchQuery = '';
   let activeOrderFilter = 'accepted';
@@ -855,7 +893,38 @@ const initAdminApp = () => {
   const ADMIN_ORDERS_PER_PAGE = 25;
   let currentDishGdriveFileId = '';
 
-  // DOM Elements - Navigation
+  // DOM Elements - Navigation & 4-Mode Workspace Switcher
+  const wsBtnDelivery = document.getElementById('ws-btn-delivery');
+  const wsBtnDineIn = document.getElementById('ws-btn-dine-in');
+  const wsBtnParcel = document.getElementById('ws-btn-parcel');
+  const wsBtnInventory = document.getElementById('ws-btn-inventory');
+  const wsBadgeDelivery = document.getElementById('ws-badge-delivery');
+  const wsBadgeDineIn = document.getElementById('ws-badge-dinein');
+  const wsBadgeParcel = document.getElementById('ws-badge-parcel');
+  const wsBadgeInventory = document.getElementById('ws-badge-inventory');
+  const wsBadgeInventoryCount = document.getElementById('ws-badge-inventory-count');
+  const wsInventoryPulseDot = document.getElementById('ws-inventory-pulse-dot');
+  const adminFloatingBar = document.getElementById('admin-floating-bar');
+  const adminCapsuleDelivery = document.getElementById('admin-capsule-delivery');
+  const adminCapsuleDineIn = document.getElementById('admin-capsule-dinein');
+  const adminCapsuleParcel = document.getElementById('admin-capsule-parcel');
+  const adminCapsuleInventory = document.getElementById('admin-capsule-inventory');
+  const viewDineInTables = document.getElementById('view-dinein-tables');
+  const viewDineInMenu = document.getElementById('view-dinein-menu');
+  const viewDineInGst = document.getElementById('view-dinein-gst');
+  const viewDineInBill = document.getElementById('view-dinein-bill');
+  const viewDineInWaiters = document.getElementById('view-dinein-waiters');
+  const viewParcel = document.getElementById('view-parcel');
+  const viewParcelMenu = document.getElementById('view-parcel-menu');
+  const viewParcelGst = document.getElementById('view-parcel-gst');
+  const viewParcelBill = document.getElementById('view-parcel-bill');
+  const viewInventoryStock = document.getElementById('view-inventory-stock');
+  const viewInventoryPurchases = document.getElementById('view-inventory-purchases');
+  const viewInventoryWastage = document.getElementById('view-inventory-wastage');
+  const viewInventoryAlerts = document.getElementById('view-inventory-alerts');
+  const btnParcelToDineIn = document.getElementById('btn-parcel-to-dinein');
+  const btnParcelToDelivery = document.getElementById('btn-parcel-to-delivery');
+
   const viewMenu = document.getElementById('view-menu');
   const viewOrders = document.getElementById('view-orders');
   const viewHours = document.getElementById('view-hours');
@@ -1850,6 +1919,11 @@ const initAdminApp = () => {
   const overdueBannerSub = document.getElementById('overdue-banner-sub');
   const btnOverdueQuickAccept = document.getElementById('btn-overdue-quick-accept');
   const btnOverdueQuickView = document.getElementById('btn-overdue-quick-view');
+  const noRiderAlertBanner = document.getElementById('no-rider-alert-banner');
+  const noRiderBannerTitle = document.getElementById('no-rider-banner-title');
+  const noRiderBannerSub = document.getElementById('no-rider-banner-sub');
+  const btnNoRiderStopAlarm = document.getElementById('btn-no-rider-stop-alarm');
+  const btnNoRiderView = document.getElementById('btn-no-rider-view');
 
   // KPI Elements
   const kpiTotalOrders = document.getElementById('kpi-total-orders');
@@ -1864,9 +1938,154 @@ const initAdminApp = () => {
   const toastContainer = document.getElementById('toast-container');
 
   // ========================================================
-  // 1. FOUR-BUTTON SIGNATURE CAPSULE NAVIGATION SYSTEM
+  // 1. FOUR-BUTTON SIGNATURE CAPSULE NAVIGATION & 3-MODE WORKSPACE SWITCHER
   // ========================================================
+  function updateDineInWorkspaceBadge(occupiedCount) {
+    if (!wsBadgeDineIn) return;
+    const num = Number(occupiedCount) || 0;
+    wsBadgeDineIn.textContent = String(num);
+    wsBadgeDineIn.style.display = num > 0 ? 'inline-flex' : 'none';
+  }
+
+  function updateParcelWorkspaceBadge(count) {
+    if (!wsBadgeParcel) return;
+    const num = Math.max(0, Number(count) || 0);
+    wsBadgeParcel.textContent = String(num);
+    wsBadgeParcel.style.display = num > 0 ? 'inline-flex' : 'none';
+  }
+
+  function updateInventoryWorkspaceBadge({ count = 0, hasCritical = false } = {}) {
+    if (!wsBadgeInventory) return;
+    const num = Math.max(0, Number(count) || 0);
+    if (wsBadgeInventoryCount) wsBadgeInventoryCount.textContent = String(num);
+    wsBadgeInventory.style.display = num > 0 ? 'inline-flex' : 'none';
+    wsBadgeInventory.classList.toggle('is-critical', Boolean(hasCritical && num > 0));
+    if (wsInventoryPulseDot) {
+      wsInventoryPulseDot.style.display = (hasCritical && num > 0) ? 'inline-block' : 'none';
+    }
+  }
+
+  let dineInController = null;
+  let parcelController = null;
+  let inventoryController = null;
+
+  function applyWorkspaceVisibility() {
+    activeWorkspace = normalizeAdminWorkspace(activeWorkspace);
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.dataset.adminWorkspace = activeWorkspace;
+    }
+
+    [
+      { btn: wsBtnDelivery, ws: 'delivery' },
+      { btn: wsBtnDineIn, ws: 'dine-in' },
+      { btn: wsBtnParcel, ws: 'parcel' },
+      { btn: wsBtnInventory, ws: 'inventory' }
+    ].forEach(({ btn, ws }) => {
+      if (!btn) return;
+      const isCurrent = activeWorkspace === ws;
+      btn.classList.toggle('active', isCurrent);
+      btn.setAttribute('aria-selected', isCurrent ? 'true' : 'false');
+    });
+
+    const isDelivery = activeWorkspace === 'delivery';
+    const isDineIn = activeWorkspace === 'dine-in';
+    const isParcel = activeWorkspace === 'parcel';
+    const isInventory = activeWorkspace === 'inventory';
+
+    if (adminFloatingBar) {
+      adminFloatingBar.classList.remove('is-ws-hidden');
+      adminFloatingBar.style.display = '';
+    }
+    if (adminCapsuleDelivery) {
+      adminCapsuleDelivery.classList.toggle('is-ws-hidden', !isDelivery);
+      adminCapsuleDelivery.style.display = isDelivery ? 'flex' : 'none';
+    }
+    if (adminCapsuleDineIn) {
+      adminCapsuleDineIn.classList.toggle('is-ws-hidden', !isDineIn);
+      adminCapsuleDineIn.style.display = isDineIn ? 'flex' : 'none';
+    }
+    if (adminCapsuleParcel) {
+      adminCapsuleParcel.classList.toggle('is-ws-hidden', !isParcel);
+      adminCapsuleParcel.style.display = isParcel ? 'flex' : 'none';
+    }
+    if (adminCapsuleInventory) {
+      adminCapsuleInventory.classList.toggle('is-ws-hidden', !isInventory);
+      adminCapsuleInventory.style.display = isInventory ? 'flex' : 'none';
+    }
+
+    if (!isDelivery) {
+      [viewMenu, viewOrders, viewHours, viewOffers, viewDelivery, viewCorners].forEach(v => v && v.classList.remove('active'));
+    }
+    if (!isDineIn) {
+      [viewDineInTables, viewDineInMenu, viewDineInGst, viewDineInBill, viewDineInWaiters].forEach(v => v && v.classList.remove('active'));
+    }
+    if (!isParcel) {
+      [viewParcel, viewParcelMenu, viewParcelGst, viewParcelBill].forEach(v => v && v.classList.remove('active'));
+    }
+    if (!isInventory) {
+      [viewInventoryStock, viewInventoryPurchases, viewInventoryWastage, viewInventoryAlerts].forEach(v => v && v.classList.remove('active'));
+    }
+  }
+
+  function switchWorkspace(targetWorkspace, opts = {}) {
+    const nextWs = normalizeAdminWorkspace(targetWorkspace);
+    if (activeWorkspace === 'inventory' && nextWs !== 'inventory') {
+      try { inventoryController?.flushPendingAdminSteps?.({ useKeepalive: false }); } catch {}
+    }
+    activeWorkspace = nextWs;
+    try {
+      localStorage.setItem(WORKSPACE_STORAGE_KEY, nextWs);
+    } catch {}
+
+    applyWorkspaceVisibility();
+
+    if (nextWs === 'delivery') {
+      switchView(activeView || 'view-orders', false);
+    } else if (nextWs === 'dine-in') {
+      if (dineInController) {
+        dineInController.renderActiveView();
+        dineInController.bootstrap(true);
+        dineInController.startRealtime();
+      } else if (viewDineInTables) {
+        viewDineInTables.classList.add('active');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (nextWs === 'parcel') {
+      if (parcelController) {
+        parcelController.renderActiveView();
+        parcelController.bootstrap(true);
+        parcelController.startRealtime();
+      } else if (viewParcel) {
+        viewParcel.classList.add('active');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (nextWs === 'inventory') {
+      const targetSubTab = opts?.subTab || inventoryController?.getActiveView?.() || 'view-inventory-stock';
+      if (inventoryController) {
+        inventoryController.switchInventoryView(targetSubTab);
+        inventoryController.bootstrap(true);
+        inventoryController.startRealtime();
+      } else if (viewInventoryStock) {
+        viewInventoryStock.classList.add('active');
+      }
+    }
+  }
+
+  wsBtnDelivery?.addEventListener('click', () => switchWorkspace('delivery'));
+  wsBtnDineIn?.addEventListener('click', () => switchWorkspace('dine-in'));
+  wsBtnParcel?.addEventListener('click', () => switchWorkspace('parcel'));
+  wsBtnInventory?.addEventListener('click', () => switchWorkspace('inventory'));
+  btnParcelToDineIn?.addEventListener('click', () => switchWorkspace('dine-in'));
+  btnParcelToDelivery?.addEventListener('click', () => switchWorkspace('delivery'));
+
   function switchView(targetView, recordStep = true) {
+    if (activeWorkspace !== 'delivery') {
+      activeView = targetView;
+      try {
+        sessionStorage.setItem('quickbite_admin_tab', targetView);
+      } catch {}
+      return;
+    }
     const previousView = activeView;
     activeView = targetView;
     if (previousView !== targetView) {
@@ -2015,6 +2234,10 @@ const initAdminApp = () => {
     if (capsuleOrderBadge) capsuleOrderBadge.textContent = activeCount;
     if (capsuleBtnOrders && capsuleBtnOrders.classList) {
       capsuleBtnOrders.classList.toggle('has-live-orders', activeCount > 0);
+    }
+    if (wsBadgeDelivery) {
+      wsBadgeDelivery.textContent = String(activeCount);
+      wsBadgeDelivery.style.display = activeCount > 0 ? 'inline-flex' : 'none';
     }
     updateAppBadge(activeCount);
 
@@ -5766,9 +5989,284 @@ const initAdminApp = () => {
   const alertedOverdueOrderIds = new Set();
   let lastRelativeTimestampRenderAt = Date.now();
 
+  // ========================================================
+  // READY ORDERS WITH NO RIDER > 5 MINUTES (10s ALARM x 5 WAVES)
+  // ========================================================
+  const KITCHEN_NO_RIDER_WAVES_KEY = 'quickbite_kitchen_no_rider_waves';
+  const NO_RIDER_REMINDER_INTERVAL_MS = 5 * 60 * 1000;
+  const NO_RIDER_MAX_WAVES = 5;
+  const KITCHEN_NO_RIDER_ALARM_DURATION_MS = 10 * 1000;
+  let kitchenNoRiderTimeout = null;
+  let kitchenNoRiderChimeInterval = null;
+  let isKitchenNoRiderAlarmActive = false;
+
+  function parseTimestampFlexibleAdmin(val) {
+    if (!val) return 0;
+    const num = Number(val);
+    if (Number.isFinite(num) && num > 1000000000) return num;
+    const parsed = new Date(val).getTime();
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function loadKitchenNoRiderWavesMap() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(KITCHEN_NO_RIDER_WAVES_KEY) || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const now = Date.now();
+      const cleaned = {};
+      Object.keys(raw).forEach((k) => {
+        if (now - Number(raw[k] || 0) < 24 * 60 * 60 * 1000) {
+          cleaned[k] = Number(raw[k]);
+        }
+      });
+      return cleaned;
+    } catch {
+      return {};
+    }
+  }
+
+  function isKitchenNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return false;
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isNoRiderWaveAlerted === 'function') {
+        if (window.AndroidNative.isNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave))) {
+          return true;
+        }
+      }
+    } catch {}
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    const map = loadKitchenNoRiderWavesMap();
+    return Boolean(map[key]);
+  }
+
+  function markKitchenNoRiderWaveAlerted(cleanId, anchorMs, wave) {
+    if (!cleanId || !anchorMs || wave <= 0) return;
+    const key = `${cleanId}:${anchorMs}:${wave}`;
+    try {
+      const map = loadKitchenNoRiderWavesMap();
+      map[key] = Date.now();
+      localStorage.setItem(KITCHEN_NO_RIDER_WAVES_KEY, JSON.stringify(map));
+    } catch {}
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.markNoRiderWaveAlerted === 'function') {
+        window.AndroidNative.markNoRiderWaveAlerted(cleanId, Number(anchorMs), Number(wave));
+      }
+    } catch {}
+  }
+
+  function clearNoRiderReminderTimersOnly() {
+    if (kitchenNoRiderTimeout) {
+      clearTimeout(kitchenNoRiderTimeout);
+      kitchenNoRiderTimeout = null;
+    }
+    if (kitchenNoRiderChimeInterval) {
+      clearInterval(kitchenNoRiderChimeInterval);
+      kitchenNoRiderChimeInterval = null;
+    }
+    isKitchenNoRiderAlarmActive = false;
+    if (btnNoRiderStopAlarm) {
+      btnNoRiderStopAlarm.style.display = 'none';
+    }
+  }
+
+  function stopKitchenNoRiderAlarm(fromUserClick = false) {
+    const wasActive = isKitchenNoRiderAlarmActive;
+    clearNoRiderReminderTimersOnly();
+    // Never silence a continuous new-order alarm if one is actively ringing
+    if (isKitchenAlarmRinging) return;
+    if (wasActive || fromUserClick) {
+      stopKitchenAlarmAudio();
+      if (fromUserClick) {
+        try {
+          if (typeof window !== 'undefined' && window.AndroidNative) {
+            if (typeof window.AndroidNative.silenceAlarmWithoutAck === 'function') {
+              window.AndroidNative.silenceAlarmWithoutAck();
+            } else if (typeof window.AndroidNative.stopAlarm === 'function') {
+              window.AndroidNative.stopAlarm();
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  function startKitchenNoRiderTenSecondAlarm() {
+    // Do not interrupt or shorten a continuous incoming-order siren
+    if (isKitchenAlarmRinging) return;
+    try {
+      if (typeof window !== 'undefined' && window.AndroidNative && typeof window.AndroidNative.isAlarmRinging === 'function') {
+        if (window.AndroidNative.isAlarmRinging() && ringingOrdersQueue.length > 0) return;
+      }
+    } catch {}
+
+    clearNoRiderReminderTimersOnly();
+    isKitchenNoRiderAlarmActive = true;
+    if (btnNoRiderStopAlarm) {
+      btnNoRiderStopAlarm.style.display = 'inline-flex';
+    }
+
+    const hasAndroidNative = typeof window !== 'undefined' && Boolean(window.AndroidNative);
+    let nativeStarted = false;
+    if (hasAndroidNative && typeof window.AndroidNative.startTimedAlarm === 'function') {
+      try {
+        window.AndroidNative.startTimedAlarm(KITCHEN_NO_RIDER_ALARM_DURATION_MS);
+        nativeStarted = true;
+      } catch (e) {
+        console.warn('[Admin] Native startTimedAlarm failed:', e);
+      }
+    }
+
+    if (!nativeStarted) {
+      const soundMode = getKitchenAlarmSoundMode();
+      if (soundMode === KITCHEN_ALARM_MODES.CLASSIC_CHIME) {
+        stopKitchenAlarmAudio();
+        playKitchenChime();
+        kitchenNoRiderChimeInterval = setInterval(() => {
+          if (isKitchenNoRiderAlarmActive && !isKitchenAlarmRinging) {
+            playKitchenChime();
+          } else {
+            clearInterval(kitchenNoRiderChimeInterval);
+            kitchenNoRiderChimeInterval = null;
+          }
+        }, 1600);
+      } else {
+        startKitchenAlarmAudio({
+          onFallback: () => {
+            if (!isKitchenNoRiderAlarmActive || isKitchenAlarmRinging) return;
+            playKitchenChime();
+            if (kitchenNoRiderChimeInterval) clearInterval(kitchenNoRiderChimeInterval);
+            kitchenNoRiderChimeInterval = setInterval(() => {
+              if (isKitchenNoRiderAlarmActive && !isKitchenAlarmRinging) {
+                playKitchenChime();
+              } else {
+                clearInterval(kitchenNoRiderChimeInterval);
+                kitchenNoRiderChimeInterval = null;
+              }
+            }, 1600);
+          }
+        });
+      }
+    }
+
+    kitchenNoRiderTimeout = setTimeout(() => {
+      stopKitchenNoRiderAlarm(false);
+    }, KITCHEN_NO_RIDER_ALARM_DURATION_MS);
+  }
+
+  function updateNoRiderBanner(noRiderEntries) {
+    if (!noRiderAlertBanner) return;
+    if (!Array.isArray(noRiderEntries) || noRiderEntries.length === 0) {
+      noRiderAlertBanner.style.display = 'none';
+      return;
+    }
+
+    const sorted = [...noRiderEntries].sort((a, b) => b.elapsedMs - a.elapsedMs);
+    const firstEntry = sorted[0];
+    const first = firstEntry.order;
+    const firstDisplayId = formatDisplayOrderId(first.id, first.pickupCode);
+    const waitMins = Math.max(5, Math.floor(firstEntry.elapsedMs / 60000));
+
+    noRiderAlertBanner.style.display = 'flex';
+    if (noRiderBannerTitle) {
+      noRiderBannerTitle.textContent = sorted.length === 1
+        ? `⏳ No Rider Assigned • Order ${firstDisplayId} (${waitMins}m wait • alert ${firstEntry.wave}/${NO_RIDER_MAX_WAVES})`
+        : `⏳ ${sorted.length} Ready Orders Waiting With No Rider (${waitMins}m oldest)`;
+    }
+    if (noRiderBannerSub) {
+      noRiderBannerSub.textContent = `Re-ringing all on-duty riders every 5 mins (max 5 alerts). If a rider claims & delays pickup, press Release Rider on the card.`;
+    }
+    if (btnNoRiderStopAlarm) {
+      btnNoRiderStopAlarm.style.display = isKitchenNoRiderAlarmActive ? 'inline-flex' : 'none';
+      btnNoRiderStopAlarm.onclick = (e) => {
+        e.stopPropagation();
+        stopKitchenNoRiderAlarm(true);
+      };
+    }
+    if (btnNoRiderView) {
+      btnNoRiderView.onclick = (e) => {
+        e.stopPropagation();
+        switchView('view-orders');
+        openOrderManageModal(first.id);
+      };
+    }
+  }
+
+  function checkReadyNoRiderOrders() {
+    if (!isStaffSessionActive('admin') && !isStaffSessionActive('owner')) {
+      if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+      stopKitchenNoRiderAlarm(false);
+      return false;
+    }
+
+    const orders = dataService.getOrders();
+    const now = Date.now();
+    const noRiderEntries = [];
+
+    orders.forEach((o) => {
+      if (!o || !isMainKitchenOrderVisible(o)) return;
+      if (o.status !== 'ready_for_pickup') return;
+      const assignedPin = String(o.assignedRiderPin || o.assigned_rider_pin || '').trim();
+      if (assignedPin) return;
+
+      const readyAtMs = parseTimestampFlexibleAdmin(o.readyAt || o.ready_at || o.addressDetails?.readyAt || o.address_details?.readyAt);
+      const relAtMs = parseTimestampFlexibleAdmin(o.lastReleasedAt || o.last_released_at || o.addressDetails?.lastReleasedAt || o.address_details?.lastReleasedAt);
+      const anchorMs = Math.max(readyAtMs, relAtMs);
+      if (!anchorMs || now < anchorMs) return;
+
+      const elapsedMs = now - anchorMs;
+      if (elapsedMs < NO_RIDER_REMINDER_INTERVAL_MS || elapsedMs > 2 * 60 * 60 * 1000) return;
+
+      const wave = Math.min(NO_RIDER_MAX_WAVES, Math.floor(elapsedMs / NO_RIDER_REMINDER_INTERVAL_MS));
+      if (wave < 1) return;
+
+      noRiderEntries.push({
+        order: o,
+        cleanId: String(o.id || '').replace(/^#/, ''),
+        anchorMs,
+        elapsedMs,
+        wave
+      });
+    });
+
+    if (noRiderEntries.length === 0 && isKitchenNoRiderAlarmActive) {
+      stopKitchenNoRiderAlarm(false);
+    }
+
+    let newlyTriggeredWave = false;
+    noRiderEntries.forEach((entry) => {
+      if (!isKitchenNoRiderWaveAlerted(entry.cleanId, entry.anchorMs, entry.wave)) {
+        markKitchenNoRiderWaveAlerted(entry.cleanId, entry.anchorMs, entry.wave);
+        newlyTriggeredWave = true;
+
+        const dispId = formatDisplayOrderId(entry.order.id, entry.order.pickupCode);
+        const waitMins = Math.max(5, Math.floor(entry.elapsedMs / 60000));
+        sendSystemNotification({
+          title: `⏰ No Rider Assigned (${entry.wave}/${NO_RIDER_MAX_WAVES}) • Order ${dispId}`,
+          body: `Ready parcel waiting ${waitMins}m for a rider (${entry.order.customerName || 'Guest'}) — re-ringing on-duty riders.`,
+          tag: `kitchen-no-rider-${entry.cleanId}-w${entry.wave}`,
+          soundType: 'kitchen_no_rider_reminder',
+          onClick: () => {
+            switchView('view-orders');
+            openOrderManageModal(entry.order.id);
+          }
+        });
+        showToast(`⏰ No rider for ${dispId} (${waitMins}m • ${entry.wave}/${NO_RIDER_MAX_WAVES}). 10s Kitchen reminder + re-ringing riders.`, 'warning');
+      }
+    });
+
+    if (newlyTriggeredWave) {
+      startKitchenNoRiderTenSecondAlarm();
+    }
+
+    updateNoRiderBanner(noRiderEntries);
+    return newlyTriggeredWave;
+  }
+
   function checkOverduePendingOrders() {
     if (!isStaffSessionActive('admin') && !isStaffSessionActive('owner')) {
       if (pendingOverdueAlertBanner) pendingOverdueAlertBanner.style.display = 'none';
+      if (noRiderAlertBanner) noRiderAlertBanner.style.display = 'none';
+      stopKitchenNoRiderAlarm(false);
       return;
     }
 
@@ -5824,10 +6322,11 @@ const initAdminApp = () => {
 
     // Update banner UI
     updateOverdueBanner(overdueOrders);
+    const noRiderNewlyTriggered = checkReadyNoRiderOrders();
 
     // If active view is orders and newly triggered (or periodic 60s ticker), re-render
     const shouldPeriodicRender = (now - lastRelativeTimestampRenderAt >= 60000) && orders.some(o => ['pending', 'accepted', 'cooking', 'ready_for_pickup', 'on_the_way'].includes(o.status));
-    if ((newlyTriggered || shouldPeriodicRender) && activeView === 'view-orders') {
+    if ((newlyTriggered || noRiderNewlyTriggered || shouldPeriodicRender) && activeView === 'view-orders') {
       lastRelativeTimestampRenderAt = now;
       renderOrders();
     }
@@ -9074,6 +9573,7 @@ const initAdminApp = () => {
       clearTimeout(soundTestTimeout);
       soundTestTimeout = null;
     }
+    clearNoRiderReminderTimersOnly();
     if (!order || !order.id) return;
     const cleanId = String(order.id).trim();
 
@@ -9398,6 +9898,9 @@ const initAdminApp = () => {
       const targetOrder = (normDisplayedId && ringingOrdersQueue.find(o => o && String(o.id || '').trim().replace(/^#/, '') === normDisplayedId)) || ringingOrdersQueue[0] || ringingOrdersQueue[ringingOrdersQueue.length - 1];
       const targetId = targetOrder?.id || rawBannerId || displayedId;
       stopKitchenAlarm(true, { orderId: targetId });
+      if (activeWorkspace !== 'delivery') {
+        switchWorkspace('delivery');
+      }
       if (activeOrderDateFilter !== 'today') {
         setAdminOrderDateFilter('today', '', { skipRender: true, skipAutoHistory: true });
       }
@@ -9982,11 +10485,26 @@ const initAdminApp = () => {
       soundType: getKitchenAlarmSoundMode() === KITCHEN_ALARM_MODES.R2_CUSTOM ? 'custom_r2' : 'kitchen_alarm',
       data: { orderId: orderData.id, url: '/admin.html' },
       onClick: () => {
+        if (activeWorkspace !== 'delivery') {
+          switchWorkspace('delivery');
+        }
         switchView('view-orders');
       }
     });
     flashTabTitle(`🚨 NEW ORDER ${dispId}!`);
-    showToast(`🔔 New incoming order ${dispId} received! (${orderData.customerName || 'Guest'} - ${orderData.total || ''})`, 'success');
+    if (activeWorkspace !== 'delivery') {
+      showToast(`🛵 New online delivery ${dispId} (${orderData.customerName || 'Guest'} • ${orderData.total || ''})`, 'warning', {
+        duration: 9000,
+        dedupeKey: `cross_ws_delivery_${cleanId}`,
+        actionLabel: 'Switch to Delivery',
+        onAction: () => {
+          switchWorkspace('delivery');
+          switchView('view-orders');
+        }
+      });
+    } else {
+      showToast(`🔔 New incoming order ${dispId} received! (${orderData.customerName || 'Guest'} - ${orderData.total || ''})`, 'success');
+    }
 
     renderOrders();
     updateOrderBadges();
@@ -10255,6 +10773,17 @@ const initAdminApp = () => {
               soundType: getKitchenAlarmSoundMode() === KITCHEN_ALARM_MODES.R2_CUSTOM ? 'custom_r2' : 'kitchen_alarm'
             });
             flashTabTitle(`🚨 NEW ORDER ${freshDispId}!`);
+            if (activeWorkspace !== 'delivery') {
+              showToast(`🛵 New online delivery ${freshDispId} (${freshAccepted.customerName || 'Guest'} • ${freshAccepted.total || ''})`, 'warning', {
+                duration: 9000,
+                dedupeKey: `cross_ws_delivery_${normId}`,
+                actionLabel: 'Switch to Delivery',
+                onAction: () => {
+                  switchWorkspace('delivery');
+                  switchView('view-orders');
+                }
+              });
+            }
           }
         });
       }
@@ -10407,6 +10936,7 @@ const initAdminApp = () => {
       } else {
         renderCategories();
       }
+      dineInController?.onDishesUpdated?.();
     }
     if (e.detail?.type === 'dishes') {
       if (activeReorderDrag) {
@@ -10414,6 +10944,7 @@ const initAdminApp = () => {
       } else {
         renderDishes();
       }
+      dineInController?.onDishesUpdated?.();
     }
     if (e.detail?.type === 'corners' || e.detail?.type === 'corner_pricing') {
       if (typeof populateCornerSelects === 'function') populateCornerSelects();
@@ -10438,6 +10969,19 @@ const initAdminApp = () => {
     updateOrderBadges();
   });
 
+  window.addEventListener('quickbite:kitchen_stock_sync', (e) => {
+    const p = e?.detail || {};
+    const nextAvail = p.is_available !== false;
+    dineInController?.applyKitchenStockPatch?.({ ids: p.updated_dine_in_ids || [], isAvailable: nextAvail, stockOutMode: p.stock_out_mode || null, stockOutDate: p.stock_out_date || null });
+    parcelController?.applyKitchenStockPatch?.({ ids: p.updated_parcel_ids || [], isAvailable: nextAvail, stockOutMode: p.stock_out_mode || null, stockOutDate: p.stock_out_date || null });
+    const itemName = String(p.item_name || 'Dish').trim() || 'Dish';
+    const modeLabel = p.stock_out_mode === 'today' ? 'OUT FOR TODAY (Back 1 AM)' : 'OUT OF STOCK';
+    showToast(
+      nextAvail ? `✓ Kitchen marked ${itemName} BACK IN STOCK` : `⚠️ Kitchen marked ${itemName} ${modeLabel}`,
+      nextAvail ? 'success' : 'warning'
+    );
+  });
+
 // Cross-tab sync handled via DataService quickbite_data_changed event listener and storage triggers
 
   // ========================================================
@@ -10450,7 +10994,7 @@ const initAdminApp = () => {
     if (!rawMsg) return null;
 
     const now = Date.now();
-    const dedupeKey = `${type}:${rawMsg}`;
+    const dedupeKey = opts?.dedupeKey ? `${type}:${opts.dedupeKey}` : `${type}:${rawMsg}`;
     if (now - (recentKitchenToasts.get(dedupeKey) || 0) < 1500) {
       return null;
     }
@@ -10478,8 +11022,6 @@ const initAdminApp = () => {
     closeBtn.textContent = '×';
 
     toast.appendChild(msgSpan);
-    toast.appendChild(closeBtn);
-    container.appendChild(toast);
 
     let dismissed = false;
     let timer = null;
@@ -10492,6 +11034,21 @@ const initAdminApp = () => {
         if (toast.parentNode) toast.remove();
       }, 220);
     };
+
+    if (opts && opts.actionLabel && typeof opts.onAction === 'function') {
+      const actionBtn = document.createElement('button');
+      actionBtn.type = 'button';
+      actionBtn.className = 'kitchen-toast-action-btn';
+      actionBtn.textContent = String(opts.actionLabel);
+      actionBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try { opts.onAction(); } finally { dismiss(); }
+      });
+      toast.appendChild(actionBtn);
+    }
+
+    toast.appendChild(closeBtn);
+    container.appendChild(toast);
 
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -14374,6 +14931,84 @@ const initAdminApp = () => {
   checkOverduePendingOrders();
   startOverdueChecker();
 
+  dineInController = createDineInController({
+    dataService,
+    cloudflareR2Service,
+    compressImageFile,
+    cleanCategoryIconDataUrl,
+    normalizePortionVariants,
+    normalizeComboItems,
+    showToast,
+    escapeHtml,
+    sanitizeUrl,
+    backNav,
+    ensureAdminToken,
+    isStaffSessionActive,
+    isActiveWorkspace: () => activeWorkspace === 'dine-in',
+    onOccupiedCountChange: updateDineInWorkspaceBadge
+  });
+
+  parcelController = createParcelController({
+    dataService,
+    cloudflareR2Service,
+    compressImageFile,
+    showToast,
+    escapeHtml,
+    sanitizeUrl,
+    backNav,
+    ensureAdminToken,
+    isStaffSessionActive,
+    isActiveWorkspace: () => activeWorkspace === 'parcel',
+    onBadgeCountChange: updateParcelWorkspaceBadge
+  });
+
+  inventoryController = createInventoryController({
+    dataService,
+    showToast,
+    escapeHtml,
+    sanitizeUrl,
+    cloudflareR2Service,
+    compressImageFile,
+    backNav,
+    ensureAdminToken,
+    isStaffSessionActive,
+    isActiveWorkspace: () => activeWorkspace === 'inventory',
+    onBadgeCountChange: updateInventoryWorkspaceBadge,
+    getMenuDishNames: () => (dataService.getDishes() || []).map(d => d?.name).filter(Boolean),
+    onChefAlert: (item) => {
+      const isOos = item?.stock_status === 'out_of_stock';
+      const label = isOos
+        ? `🚨 Kitchen Alert: ${item.name} marked OUT OF STOCK`
+        : `⚠️ Kitchen Alert: ${item.name} running LOW`;
+      showToast(label, isOos ? 'error' : 'warning', {
+        duration: 9500,
+        dedupeKey: `inv_chef_alert_${item.id}_${item.stock_status}`,
+        actionLabel: 'Open Inventory',
+        onAction: () => {
+          switchWorkspace('inventory', { subTab: 'view-inventory-alerts' });
+        }
+      });
+    }
+  });
+
+  // Apply persisted workspace on initial load (Delivery | Dine-In | Parcel | Inventory)
+  applyWorkspaceVisibility();
+  if (activeWorkspace === 'dine-in') {
+    dineInController.renderActiveView();
+  } else if (activeWorkspace === 'parcel') {
+    parcelController.renderActiveView();
+  } else if (activeWorkspace === 'inventory') {
+    inventoryController.switchInventoryView(inventoryController.getActiveView?.() || 'view-inventory-stock');
+  }
+  if (isStaffSessionActive('admin') || isStaffSessionActive('owner')) {
+    dineInController.bootstrap(true);
+    dineInController.startRealtime();
+    parcelController.bootstrap(true);
+    parcelController.startRealtime();
+    inventoryController.bootstrap(true);
+    inventoryController.startRealtime();
+  }
+
   const initialHash = window.location.hash.toLowerCase();
   if (initialHash === '#hours' || initialHash === '#rush') {
     switchView('view-hours');
@@ -14460,7 +15095,23 @@ const initAdminApp = () => {
     close: () => closeCategoryDetailInternal()
   });
   backNav.registerFallbackChecker({
-    isOpen: () => activeView && activeView !== 'view-orders',
+    isOpen: () => Boolean(parcelController && parcelController.isAnyModalOpen && parcelController.isAnyModalOpen()),
+    close: () => parcelController?.closeTopModal && parcelController.closeTopModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => Boolean(inventoryController && inventoryController.isAnyModalOpen && inventoryController.isAnyModalOpen()),
+    close: () => inventoryController?.closeTopModal && inventoryController.closeTopModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => Boolean(dineInController && dineInController.isAnyModalOpen && dineInController.isAnyModalOpen()),
+    close: () => dineInController?.closeTopModal && dineInController.closeTopModal()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => Boolean(dineInController && dineInController.isDrawerOpen()),
+    close: () => dineInController?.closeTableDrawer()
+  });
+  backNav.registerFallbackChecker({
+    isOpen: () => activeWorkspace === 'delivery' && activeView && activeView !== 'view-orders',
     close: () => switchView('view-orders', false)
   });
   markPortalAppBooted();

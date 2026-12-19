@@ -14,6 +14,7 @@ const KNOWN_API_ROUTES = new Set([
   '/api/checkout',
   '/api/customer-email',
   '/api/delete-account',
+  '/api/inventory',
   '/api/ola-maps',
   '/api/order-action',
   '/api/push-subscribe',

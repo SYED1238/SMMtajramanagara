@@ -148,8 +148,9 @@ class CloudflareR2Service {
     const lowerOrig = String(originalFileName || '').toLowerCase();
     const isCorner = folder === 'corners' || lowerOrig.startsWith('corner_') || lowerOrig.startsWith('main_corner_');
     const isCategory = !isCorner && (folder === 'categories' || lowerOrig.startsWith('category_'));
+    const isInventory = !isCorner && !isCategory && lowerOrig.startsWith('inv_');
     const folderName = isCorner ? 'corners' : (isCategory ? 'categories' : 'dishes');
-    const filePrefix = isCorner ? 'corner_' : (isCategory ? 'category_' : 'dish_');
+    const filePrefix = isCorner ? 'corner_' : (isCategory ? 'category_' : (isInventory ? 'inv_' : 'dish_'));
     let key = '';
 
     try {
@@ -190,7 +191,10 @@ class CloudflareR2Service {
         }
         arrayBuffer = bytes.buffer;
         const ext = (mimeType.split('/')[1] || 'jpg').replace(/[^a-z0-9]/gi, '') || 'jpg';
-        const cleanName = (originalFileName || '')
+        const strippedOrig = isInventory
+          ? (originalFileName || '').replace(/^inv_/i, '')
+          : (originalFileName || '');
+        const cleanName = strippedOrig
           .replace(/\.[^/.]+$/, '')
           .replace(/[^a-zA-Z0-9_-]/g, '_')
           .slice(0, 45);
